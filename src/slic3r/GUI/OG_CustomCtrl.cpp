@@ -117,7 +117,7 @@ void OG_CustomCtrl::init_ctrl_lines()
             height = m_bmp_blinking_sz.GetHeight() + m_v_gap;
             ctrl_lines.emplace_back(CtrlLine(height, this, line, true));
         }
-        else if (opt_group->label_width != 0 && (!line.label.IsEmpty() || option_set.front().opt.gui_type == ConfigOptionDef::GUIType::legend) )
+        else if (opt_group->label_width != 0 && (!line.label.IsEmpty() || (!option_set.empty() && option_set.front().opt.gui_type == ConfigOptionDef::GUIType::legend)) )
         {
             wxSize label_sz = GetTextExtent(line.label);
             if (opt_group->split_multi_line) {
@@ -406,7 +406,8 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
             // BBS: markdown tip
             focusedLine = &line;
             markdowntip = line.og_line.label.empty()
-                ? line.og_line.get_options().front().opt_id : into_u8(line.og_line.label);
+                ? (line.og_line.get_options().empty() ? std::string() : line.og_line.get_options().front().opt_id)
+                : into_u8(line.og_line.label);
             markdowntip.erase(0, markdowntip.find_last_of('#') + 1);
             // BBS
             break;
@@ -1002,7 +1003,10 @@ wxCoord OG_CustomCtrl::CtrlLine::draw_text(wxDC &dc, wxPoint pos, const wxString
 
         if (ctrl->opt_group->split_multi_line && !is_main) { // BBS
             const std::vector<Option> &option_set = og_line.get_options();
-            pos.y = pos.y + lround(((height - ctrl->m_v_gap + ctrl->m_v_gap2) / option_set.size() - size.y) / 2);
+            if (!option_set.empty())
+                pos.y = pos.y + lround(((height - ctrl->m_v_gap + ctrl->m_v_gap2) / option_set.size() - size.y) / 2);
+            else
+                pos.y = pos.y + lround((height - size.y) / 2);
         } else {
             pos.y = pos.y + lround((height - size.y) / 2);
         }

@@ -359,7 +359,7 @@ void OptionsGroup::activate_line(Line& line)
     }
 
     auto option_set     = line.get_options();
-    bool is_legend_line = option_set.front().opt.gui_type == ConfigOptionDef::GUIType::legend;
+    bool is_legend_line = !option_set.empty() && option_set.front().opt.gui_type == ConfigOptionDef::GUIType::legend;
 
     if (!custom_ctrl && m_use_custom_ctrl) {
         custom_ctrl = new OG_CustomCtrl(is_legend_line || !staticbox ? this->parent() : static_cast<wxWindow*>(this->stb), this);
@@ -964,13 +964,17 @@ bool ConfigOptionsGroup::update_visibility(ConfigOptionMode mode)
     int coef            = 0;
     int hidden_row_cnt  = 0;
     const int cols      = m_grid_sizer->GetCols();
-    Line* line          = &m_lines.front();
-    size_t line_opt_end = line->get_options().size();
+    size_t line_idx     = 0;
+    while (line_idx < m_lines.size() && m_lines[line_idx].get_options().empty())
+        ++line_idx;
+    size_t line_opt_end = line_idx < m_lines.size() ? m_lines[line_idx].get_options().size() : 0;
     for (auto opt_mode : m_options_mode) {
-        const bool show = opt_mode <= mode && line->toggle_visible;
-        if (--line_opt_end == 0) {
-            ++line;
-            line_opt_end = line->get_options().size();
+        const bool show = opt_mode <= mode && (line_idx >= m_lines.size() || m_lines[line_idx].toggle_visible);
+        if (line_opt_end > 0 && --line_opt_end == 0) {
+            ++line_idx;
+            while (line_idx < m_lines.size() && m_lines[line_idx].get_options().empty())
+                ++line_idx;
+            line_opt_end = line_idx < m_lines.size() ? m_lines[line_idx].get_options().size() : 0;
         }
         if (!show) {
             hidden_row_cnt++;
