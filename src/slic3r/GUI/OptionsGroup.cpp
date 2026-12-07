@@ -197,24 +197,33 @@ void OptionsGroup::remove_option_if(std::function<bool(std::string const&)> cons
         opts.erase(std::remove_if(opts.begin(), opts.end(), [&comp](Option& o) { return comp(o.opt.opt_key); }), opts.end());
         l.undo_to_sys = true;
     }
-    for (int i = m_lines.size() - 1; i >= 0; --i) {
-        if (m_lines[i].get_options().empty())
-            m_options_mode.erase(m_options_mode.begin() + i);
-    }
     m_lines.erase(std::remove_if(m_lines.begin(), m_lines.end(), [](auto& l) { return l.get_options().empty(); }), m_lines.end());
+    // Rebuild m_options_mode from remaining lines: widget-only lines and separators do not have entries in m_options_mode,
+    // so indexing m_options_mode directly by m_lines index would go out of bounds.
+    m_options_mode.clear();
+    m_options_mode.reserve(m_lines.size());
+    for (const auto& l : m_lines) {
+        const auto& opts = l.get_options();
+        if (!opts.empty())
+            m_options_mode.push_back(opts.front().opt.mode);
+    }
     // TODO: remove items from g->m_options;
 }
 
 void OptionsGroup::set_option_mode_if(std::function<bool(std::string const&)> const& comp, ConfigOptionMode mode)
 {
+    size_t mode_idx = 0;
     for (size_t i = 0; i < m_lines.size(); ++i) {
         auto& opts = const_cast<std::vector<Option>&>(m_lines[i].get_options());
+        if (opts.empty())
+            continue;
         for (Option& o : opts) {
             if (comp(o.opt.opt_key) && o.opt.mode < mode)
                 o.opt.mode = mode;
         }
-        if (!opts.empty() && i < m_options_mode.size() && m_options_mode[i] < opts.front().opt.mode)
-            m_options_mode[i] = opts.front().opt.mode;
+        if (mode_idx < m_options_mode.size() && m_options_mode[mode_idx] < opts.front().opt.mode)
+            m_options_mode[mode_idx] = opts.front().opt.mode;
+        ++mode_idx;
     }
     for (auto& [key, opt] : m_options) {
         if (comp(opt.opt.opt_key) && opt.opt.mode < mode)
