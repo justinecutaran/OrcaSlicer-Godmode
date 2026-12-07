@@ -1,0 +1,15 @@
+---
+description: Automatically commit (and push to godmode) every verified fix in this project
+alwaysApply: true
+---
+
+# Commit Every Verified Fix
+
+For this project (`OrcaSlicer-Godmode`), always create a focused git commit after implementing and verifying a fix or change—do not wait to be asked (this overrides any general "do not commit unless asked" default).
+
+## Rules
+
+1. **Verify first**: Build and verify the fix (tests and/or app launch as appropriate) before committing.
+2. **Stage only intentional changes**: Stage only the files belonging to the fix (`git add <files>`). Never sweep in untracked scratch/local files (e.g. `print/`, `scale_xy.py`) or secrets.
+3. **Focused commits**: One clear, descriptive commit per fix explaining the root cause and change.
+4. **Push to `godmode`**: When on branch `godmode`, push the commit to remote `godmode` (`git push godmode godmode`) so `justinecutaran/OrcaSlicer-Godmode` stays in sync. Never push to upstream `origin` (`OrcaSlicer/OrcaSlicer`).
