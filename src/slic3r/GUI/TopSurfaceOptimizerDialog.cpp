@@ -136,7 +136,7 @@ TopSurfaceOptimizerDialog::TopSurfaceOptimizerDialog(wxWindow *parent, Plater *p
                         _L("Universal Bayesian Parameter Studio"))
     , m_plater(plater)
 {
-    create_webview("dialog/TopSurfaceOptimizer/index.html",
+    create_webview("web/dialog/TopSurfaceOptimizer/index.html",
                    _L("Universal Bayesian Parameter Studio"),
                    wxSize(1320, 860),
                    wxSize(1000, 680));

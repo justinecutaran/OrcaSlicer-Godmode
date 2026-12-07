@@ -144,7 +144,7 @@ StartSequenceStudioDialog::StartSequenceStudioDialog(
     , m_config_snapshot(std::move(config_snapshot))
     , m_printer_meta(printer_meta)
 {
-    create_webview("dialog/StartSequenceStudio/index.html",
+    create_webview("web/dialog/StartSequenceStudio/index.html",
                    _L("Start Sequence Studio & 3D Simulator"),
                    wxSize(1360, 860),
                    wxSize(1024, 680));

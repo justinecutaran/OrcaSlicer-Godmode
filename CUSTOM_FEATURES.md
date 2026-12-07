@@ -414,3 +414,10 @@ Partitions unsupported bridge surfaces along their bridging scanlines into **Sho
 - Key files: `src/libslic3r/BridgeTierPartition.hpp`, `src/libslic3r/BridgeTierPartition.cpp`, `src/libslic3r/Surface.hpp`, `src/libslic3r/ExtrusionEntity.hpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/length-tiered-bridges.md`.
 - Tests: `tests/libslic3r/test_length_tiered_bridges.cpp`, `tests/fff_print/test_length_tiered_bridges.cpp`.
 
+---
+
+## Verified Fixes
+
+- **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
+
+
