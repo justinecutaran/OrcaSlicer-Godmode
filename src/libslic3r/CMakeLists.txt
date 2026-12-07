@@ -359,6 +359,8 @@ set(lisbslic3r_sources
     Layer.cpp
     Layer.hpp
     LayerRegion.cpp
+    BridgeTierPartition.hpp
+    BridgeTierPartition.cpp
     LayOnFace.cpp
     LayOnFace.hpp
     libslic3r.cpp

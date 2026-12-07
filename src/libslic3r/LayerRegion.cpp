@@ -5,6 +5,7 @@
 #include "Exception.hpp"
 #include "Layer.hpp"
 #include "BridgeDetector.hpp"
+#include "BridgeTierPartition.hpp"
 #include "ClipperUtils.hpp"
 #include "Geometry.hpp"
 #include "Line.hpp"
@@ -754,13 +755,107 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
             align_offset_rad = std::atan2((double)m(1, 0), (double)m(0, 0));
         }
 
-        bridges.surfaces = (custom_angle_deg > 0.0 && !relative_angle) ?
-            expand_merge_surfaces(this->fill_surfaces.surfaces, stBottomBridge, expansion_zones, closing_radius, custom_angle_rad + align_offset_rad) :
-            expand_bridges_detect_orientations(this->fill_surfaces.surfaces, expansion_zones, closing_radius);
-        if (custom_angle_deg > 0.0 && relative_angle) {
-            for (Surface &bridge_surface : bridges.surfaces) {
-                if (bridge_surface.bridge_angle >= 0)
-                    bridge_surface.bridge_angle += custom_angle_rad;
+        if (region_config.enable_length_tiered_bridges.value) {
+            double bridge_thickness = 0.;
+            ExPolygons bridge_expolygons = fill_surfaces_extract_expolygons(this->fill_surfaces.surfaces, { stBottomBridge }, bridge_thickness);
+            if (!bridge_expolygons.empty()) {
+                struct BridgeWithAngle {
+                    ExPolygon expolygon;
+                    double    angle;
+                };
+                std::vector<BridgeWithAngle> detected;
+                if (custom_angle_deg > 0.0 && !relative_angle) {
+                    const double fixed_ang = custom_angle_rad + align_offset_rad;
+                    detected.reserve(bridge_expolygons.size());
+                    for (ExPolygon &ep : bridge_expolygons)
+                        detected.push_back(BridgeWithAngle{ std::move(ep), fixed_ang });
+                } else {
+                    ExpansionResult pre_exp{ expand_expolygons(bridge_expolygons, expansion_zones) };
+                    std::vector<Bridge> grouped{ get_grouped_bridges(std::move(bridge_expolygons), pre_exp.expansions) };
+                    std::sort(pre_exp.anchors.begin(), pre_exp.anchors.end(), Algorithm::lower_by_src_and_boundary);
+                    detect_bridge_directions(pre_exp.anchors, grouped, expansion_zones);
+                    detected.reserve(grouped.size());
+                    for (Bridge &b : grouped) {
+                        double ang = b.angle ? *b.angle : -1.0;
+                        if (custom_angle_deg > 0.0 && relative_angle && ang >= 0.0)
+                            ang += custom_angle_rad;
+                        detected.push_back(BridgeWithAngle{ std::move(b.expolygon), ang });
+                    }
+                    for (ExpansionZone &ez : expansion_zones)
+                        ez.expanded_into = false;
+                }
+
+                BridgeTierPartitionParams tier_params;
+                tier_params.short_max_mm      = region_config.bridge_tier_short_max_len.value;
+                tier_params.medium_max_mm     = region_config.bridge_tier_medium_max_len.value;
+                tier_params.scan_spacing_mm   = std::max(0.15, double(this->flow(frSolidInfill).spacing()));
+                tier_params.min_band_width_mm = std::max(0.90, 2.0 * tier_params.scan_spacing_mm);
+                tier_params.hysteresis_mm     = 0.35;
+
+                struct TaggedFrag {
+                    ExPolygon expolygon;
+                    double    angle;
+                    int8_t    tier;
+                };
+                std::vector<TaggedFrag> frags;
+                for (const BridgeWithAngle &ba : detected) {
+                    const double scan_angle = (ba.angle >= 0.0) ? ba.angle : 0.0;
+                    std::vector<TieredBridgeFragment> parts = partition_bridge_by_span_length(ba.expolygon, scan_angle, tier_params);
+                    for (TieredBridgeFragment &part : parts) {
+                        if (!part.expolygon.empty())
+                            frags.push_back(TaggedFrag{ std::move(part.expolygon), ba.angle, part.tier });
+                    }
+                }
+
+                if (!frags.empty()) {
+                    ExPolygons frag_polys;
+                    frag_polys.reserve(frags.size());
+                    for (const TaggedFrag &f : frags)
+                        frag_polys.push_back(f.expolygon);
+
+                    ExpansionResult frag_exp{ expand_expolygons(frag_polys, expansion_zones) };
+                    std::sort(frag_exp.expansions.begin(), frag_exp.expansions.end(), [](const auto &l, const auto &r) {
+                        return l.src_id < r.src_id || (l.src_id == r.src_id && l.boundary_id < r.boundary_id);
+                    });
+
+                    Polygons claimed;
+                    auto it_exp = frag_exp.expansions.begin();
+                    for (uint32_t k = 0; k < uint32_t(frags.size()); ++k) {
+                        Polygons acc = to_polygons(frags[k].expolygon);
+                        while (it_exp != frag_exp.expansions.end() && it_exp->src_id < k)
+                            ++it_exp;
+                        while (it_exp != frag_exp.expansions.end() && it_exp->src_id == k) {
+                            append(acc, to_polygons(it_exp->expolygon));
+                            ++it_exp;
+                        }
+                        ExPolygons merged = closing_ex(acc, closing_radius);
+                        if (!claimed.empty())
+                            merged = diff_ex(merged, claimed);
+                        Surface templ{ stBottomBridge, {} };
+                        templ.bridge_angle = frags[k].angle;
+                        templ.bridge_tier  = frags[k].tier;
+                        for (ExPolygon &ex : merged) {
+                            if (ex.empty())
+                                continue;
+                            append(claimed, to_polygons(ex));
+                            bridges.surfaces.emplace_back(templ, std::move(ex));
+                        }
+                    }
+
+                    for (ExpansionZone &ez : expansion_zones)
+                        if (ez.expanded_into)
+                            ez.expolygons = diff_ex(ez.expolygons, bridges.surfaces);
+                }
+            }
+        } else {
+            bridges.surfaces = (custom_angle_deg > 0.0 && !relative_angle) ?
+                expand_merge_surfaces(this->fill_surfaces.surfaces, stBottomBridge, expansion_zones, closing_radius, custom_angle_rad + align_offset_rad) :
+                expand_bridges_detect_orientations(this->fill_surfaces.surfaces, expansion_zones, closing_radius);
+            if (custom_angle_deg > 0.0 && relative_angle) {
+                for (Surface &bridge_surface : bridges.surfaces) {
+                    if (bridge_surface.bridge_angle >= 0)
+                        bridge_surface.bridge_angle += custom_angle_rad;
+                }
             }
         }
         BOOST_LOG_TRIVIAL(trace) << "Processing external surface, detecting bridges - done";

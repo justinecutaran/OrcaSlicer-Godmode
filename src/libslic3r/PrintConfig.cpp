@@ -1891,6 +1891,140 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(1));
 
+    // Scanline-Partitioned Length-Tiered Bridges
+    def = this->add("enable_length_tiered_bridges", coBool);
+    def->label = L("Enable length-tiered bridges");
+    def->category = L("Quality");
+    def->tooltip = L("Partition unsupported bridge surfaces into Short, Medium, and Long span tiers along bridge scanlines and apply independent speed, flow, density, line width, acceleration, fan speed, and thick-bridge settings per tier.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("bridge_tier_apply_to_internal", coBool);
+    def->label = L("Apply length tiers to internal bridges");
+    def->category = L("Quality");
+    def->tooltip = L("Also partition internal bridges (bridges over sparse infill) by span length and apply tier settings.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("bridge_tier_short_max_len", coFloat);
+    def->label = L("Short bridge max span");
+    def->category = L("Quality");
+    def->tooltip = L("Bridge spans up to this length use the Short bridge tier.");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 100.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(5.0));
+
+    def = this->add("bridge_tier_medium_max_len", coFloat);
+    def->label = L("Medium bridge max span");
+    def->category = L("Quality");
+    def->tooltip = L("Bridge spans longer than Short bridge max span and up to this length use the Medium tier; longer spans use the Long tier.");
+    def->sidetext = L("mm");
+    def->min = 1.0;
+    def->max = 300.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(20.0));
+
+    def = this->add("bridge_fan_prespin_ms", coInt);
+    def->label = L("Bridge tier fan pre-spin");
+    def->category = L("Quality");
+    def->tooltip = L("Lookahead time in milliseconds to spin up the part cooling fan before entering a tiered bridge that requests a higher fan speed. Set to 0 to disable pre-spin.");
+    def->sidetext = L("ms");
+    def->min = 0;
+    def->max = 1500;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    {
+        struct BridgeTierDefSpec {
+            const char *prefix;
+            const char *title;
+            double      default_speed;
+            double      default_flow;
+            double      default_density;
+            int         default_fan;
+            bool        default_thick;
+        };
+        const BridgeTierDefSpec tier_specs[] = {
+            { "short",  "Short bridge",  80.0, 1.00, 100.0, -1,  false },
+            { "medium", "Medium bridge", 50.0, 0.95, 100.0,  80, true  },
+            { "long",   "Long bridge",   30.0, 0.85,  95.0, 100, true  },
+        };
+        for (const auto &ts : tier_specs) {
+            const std::string p = std::string("bridge_") + ts.prefix + "_";
+            const std::string t = std::string(ts.title);
+
+            def = this->add(p + "speed", coFloat);
+            def->label = t + " speed";
+            def->category = L("Quality");
+            def->tooltip = L("Extrusion speed for this bridge span tier. Set to 0 to inherit the base bridge speed.");
+            def->sidetext = L("mm/s");
+            def->min = 0.;
+            def->max = 1000.;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionFloat(ts.default_speed));
+
+            def = this->add(p + "flow", coFloat);
+            def->label = t + " flow ratio";
+            def->category = L("Quality");
+            def->tooltip = L("Extrusion flow ratio for this bridge span tier. Set to 0 to inherit the base bridge flow ratio.");
+            def->min = 0.;
+            def->max = 2.0;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionFloat(ts.default_flow));
+
+            def = this->add(p + "density", coPercent);
+            def->label = t + " density";
+            def->category = L("Quality");
+            def->tooltip = L("Bridge infill density for this bridge span tier. Set to 0 to inherit the base bridge density.");
+            def->sidetext = L("%");
+            def->min = 0.;
+            def->max = 150.;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionPercent(ts.default_density));
+
+            def = this->add(p + "line_width", coFloatOrPercent);
+            def->label = t + " line width";
+            def->category = L("Quality");
+            def->tooltip = L("Line width for this bridge span tier (mm or % of nozzle diameter). Set to 0 to inherit the base bridge line width.");
+            def->sidetext = L("mm or %");
+            def->ratio_over = "nozzle_diameter";
+            def->min = 0.;
+            def->max = 200.;
+            def->max_literal = 10.;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+            def = this->add(p + "acceleration", coFloat);
+            def->label = t + " acceleration";
+            def->category = L("Quality");
+            def->tooltip = L("Acceleration for this bridge span tier. Set to 0 to inherit the base bridge/default acceleration.");
+            def->sidetext = L("mm/s²");
+            def->min = 0.;
+            def->max = 100000.;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionFloat(0.));
+
+            def = this->add(p + "fan_speed", coInt);
+            def->label = t + " fan speed";
+            def->category = L("Quality");
+            def->tooltip = L("Part cooling fan percentage for this bridge span tier (0-100%). Set to -1 to keep the base layer fan speed without a fan spike.");
+            def->sidetext = L("%");
+            def->min = -1;
+            def->max = 100;
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionInt(ts.default_fan));
+
+            def = this->add(p + "thick_bridges", coBool);
+            def->label = t + " thick bridges";
+            def->category = L("Quality");
+            def->tooltip = L("Use thick (rounded) bridge extrusions for this bridge span tier.");
+            def->mode = comAdvanced;
+            def->set_default_value(new ConfigOptionBool(ts.default_thick));
+        }
+    }
+
     def = this->add("top_solid_infill_flow_ratio", coFloats);
     def->label = L("Top surface flow ratio");
     def->category = L("Advanced");
@@ -13470,7 +13604,7 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
 #define PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION(r, data, CLASS_NAME) Slic3r::CLASS_NAME::initialize_cache();
 #define PRINT_CONFIG_CACHE_INITIALIZE(CLASSES_SEQ)     BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_DEFINITION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))     int print_config_static_initializer() {         /* For some reason it's important this function doesn't get optimized out, so this should work. */         static volatile int ret = 1;         BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))         return ret;     }
 PRINT_CONFIG_CACHE_INITIALIZE((
-    PrintObjectConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
+    PrintObjectConfig, PrintRegionBridgeTierConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
     SLAMaterialConfig, SLAPrintConfig, SLAPrintObjectConfig, SLAPrinterConfig, SLAFullPrintConfig))
 static int print_config_static_initialized = print_config_static_initializer();
 
@@ -13485,7 +13619,7 @@ static int print_config_static_initialized = print_config_static_initializer();
         visit_option_pairs(*dst, *this, [](const char*, ConfigOption &a, const ConfigOption &b) { a.set(&b); return true; }); \
         return true; \
     }
-BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_APPLY_TO_DEFINITION, _, (PrintObjectConfig)(PrintRegionConfig)(MachineEnvelopeConfig)(GCodeConfig)
+BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_APPLY_TO_DEFINITION, _, (PrintObjectConfig)(PrintRegionBridgeTierConfig)(MachineEnvelopeConfig)(GCodeConfig)
     (SLAMaterialConfig)(SLAPrintConfig)(SLAPrintObjectConfig)(SLAPrinterConfig))
 #undef PRINT_CONFIG_APPLY_TO_DEFINITION
 

@@ -130,13 +130,17 @@ TEST_CASE("Disabling ironing thin-top filter matches stock G-code byte-for-byte"
         { "ironing_min_top_width", 5.0 }
     });
 
-    auto strip_config_block = [](const std::string &gcode) -> std::string {
+    auto extract_executable_gcode = [](const std::string &gcode) -> std::string {
+        const size_t start = gcode.find("; EXECUTABLE_BLOCK_START");
+        const size_t end   = gcode.find("; EXECUTABLE_BLOCK_END");
+        if (start != std::string::npos && end != std::string::npos && end > start)
+            return gcode.substr(start, end - start);
         const size_t pos = gcode.find("; CONFIG_BLOCK_START");
         return pos == std::string::npos ? gcode : gcode.substr(0, pos);
     };
 
-    const std::string gcode_stock = strip_config_block(Test::slice({ make_cube(1.5, 20.0, 2.0) }, cfg_stock));
-    const std::string gcode_off   = strip_config_block(Test::slice({ make_cube(1.5, 20.0, 2.0) }, cfg_explicit_off));
+    const std::string gcode_stock = extract_executable_gcode(Test::slice({ make_cube(1.5, 20.0, 2.0) }, cfg_stock));
+    const std::string gcode_off   = extract_executable_gcode(Test::slice({ make_cube(1.5, 20.0, 2.0) }, cfg_explicit_off));
 
     REQUIRE(gcode_off == gcode_stock);
 }

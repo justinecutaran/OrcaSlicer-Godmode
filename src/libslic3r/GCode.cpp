@@ -3469,6 +3469,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     m_last_layer_accumulated_mass = 0.0;
     m_is_role_based_fan_on.fill(false);
     m_role_based_fan_marker_layer.fill(-1);
+    m_bridge_tier_fan_active_speed = -2;
+    m_bridge_tier_fan_marker_layer = -1;
 
     m_fan_mover.reset();
     m_ordering_cache.clear();
@@ -9850,6 +9852,34 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     gcode += this->unretract();
     m_config.apply(m_calib_config);
 
+    const bool is_tiered_bridge = (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
+                                  path.bridge_tier >= 0 && path.bridge_tier <= 2 &&
+                                  m_config.enable_length_tiered_bridges.value;
+    const auto bridge_tier_speed_override = [&]() -> double {
+        if (!is_tiered_bridge) return 0.;
+        return (path.bridge_tier == 0) ? m_config.bridge_short_speed.value :
+               (path.bridge_tier == 1) ? m_config.bridge_medium_speed.value :
+                                         m_config.bridge_long_speed.value;
+    };
+    const auto bridge_tier_accel_override = [&]() -> double {
+        if (!is_tiered_bridge) return 0.;
+        return (path.bridge_tier == 0) ? m_config.bridge_short_acceleration.value :
+               (path.bridge_tier == 1) ? m_config.bridge_medium_acceleration.value :
+                                         m_config.bridge_long_acceleration.value;
+    };
+    const auto bridge_tier_flow_override = [&]() -> double {
+        if (!is_tiered_bridge) return 0.;
+        return (path.bridge_tier == 0) ? m_config.bridge_short_flow.value :
+               (path.bridge_tier == 1) ? m_config.bridge_medium_flow.value :
+                                         m_config.bridge_long_flow.value;
+    };
+    const auto bridge_tier_fan_override = [&]() -> int {
+        if (!is_tiered_bridge) return -2;
+        return (path.bridge_tier == 0) ? m_config.bridge_short_fan_speed.value :
+               (path.bridge_tier == 1) ? m_config.bridge_medium_fan_speed.value :
+                                         m_config.bridge_long_fan_speed.value;
+    };
+
     // Orca: optimize for Klipper, set acceleration and jerk in one command
     unsigned int acceleration_i = 0;
     double jerk = 0;
@@ -9857,8 +9887,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     const size_t nozzle = get_nozzle_config_index(m_writer.filament()->id());
     if (m_config.default_acceleration.get_at(nozzle) > 0) {
         const ExtrusionRole role = path.role();
-        const double bridge_acceleration = is_bridge(role) ?
-            m_config.bridge_acceleration.get_at(nozzle).get_abs_value(m_config.outer_wall_acceleration.get_at(nozzle)) : 0.;
+        const double tier_bridge_accel = bridge_tier_accel_override();
+        const double bridge_acceleration = tier_bridge_accel > 0. ? tier_bridge_accel :
+            (is_bridge(role) ? m_config.bridge_acceleration.get_at(nozzle).get_abs_value(m_config.outer_wall_acceleration.get_at(nozzle)) : 0.);
         const double sparse_infill_acceleration = role == erInternalInfill ?
             m_config.sparse_infill_acceleration.get_at(nozzle).get_abs_value(m_config.default_acceleration.get_at(nozzle)) : 0.;
         const double internal_solid_infill_acceleration = role == erSolidInfill ?
@@ -9936,7 +9967,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     } else if (path.role() == erBottomSurface) {
         _mm3_per_mm *= m_config.bottom_solid_infill_flow_ratio;
     } else if (path.role() == erInternalBridgeInfill) {
-        _mm3_per_mm *= m_config.internal_bridge_flow;
+        if (!(is_tiered_bridge && bridge_tier_flow_override() > 0.))
+            _mm3_per_mm *= m_config.internal_bridge_flow;
     } else if (path.role() == erBrim) {
         _mm3_per_mm *= m_config.brim_flow_ratio;
     } else if (sloped) {
@@ -9994,11 +10026,13 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(speed));
             }
         } else if(path.role() == erInternalBridgeInfill) {
-            speed = m_config.internal_bridge_speed.get_at(nozzle).get_abs_value(m_config.bridge_speed.get_at(nozzle));
+            const double tier_spd = bridge_tier_speed_override();
+            speed = tier_spd > 0. ? tier_spd : m_config.internal_bridge_speed.get_at(nozzle).get_abs_value(m_config.bridge_speed.get_at(nozzle));
         } else if (path.role() == erBridgeInfill && m_config.enable_wave_overhangs.value) {
             speed = m_config.wave_overhang_speed.value;
         } else if (path.role() == erOverhangPerimeter || path.role() == erSupportTransition || path.role() == erBridgeInfill) {
-            speed = NOZZLE_CONFIG(bridge_speed);
+            const double tier_spd = bridge_tier_speed_override();
+            speed = tier_spd > 0. ? tier_spd : NOZZLE_CONFIG(bridge_speed);
         } else if (path.role() == erInternalInfill) {
             speed = NOZZLE_CONFIG(sparse_infill_speed);
         } else if (path.role() == erSolidInfill) {
@@ -10158,7 +10192,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
         (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers);
 
-    if (need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
+    if (need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() && !is_tiered_bridge &&
         (is_bridge(path.role()) || is_perimeter(path.role()))) {
             bool is_external = is_external_perimeter(path.role());
             double ref_speed   = is_external ? NOZZLE_CONFIG(outer_wall_speed) : NOZZLE_CONFIG(inner_wall_speed);
@@ -10379,7 +10413,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     auto overhang_fan_threshold = FILAMENT_CONFIG(overhang_fan_threshold);
     auto enable_overhang_bridge_fan = FILAMENT_CONFIG(enable_overhang_bridge_fan);
 
-    if (enable_overhang_bridge_fan &&
+    if (enable_overhang_bridge_fan && !is_tiered_bridge &&
         (path.role() == erBridgeInfill || path.role() == erOverhangPerimeter ||
          (overhang_fan_threshold == Overhang_threshold_none && is_external_perimeter(path.role()))))
         path_overhang_fan_active = true;
@@ -10425,7 +10459,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         }
     };
     auto apply_role_based_fan_speed = [
-        &path, &append_role_based_fan_marker,
+        this, &gcode, &path, &append_role_based_fan_marker, is_tiered_bridge,
+        tier_fan_speed           = bridge_tier_fan_override(),
         supp_interface_fan_speed = FILAMENT_CONFIG(support_material_interface_fan_speed),
         ironing_fan_speed        = FILAMENT_CONFIG(ironing_fan_speed)
     ] {
@@ -10433,6 +10468,22 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                                      supp_interface_fan_speed >= 0 && path.role() == erSupportMaterialInterface);
         append_role_based_fan_marker(erIroning, "_IRONING"sv,
                                      ironing_fan_speed >= 0 && path.role() == erIroning);
+        if (is_tiered_bridge) {
+            if (m_bridge_tier_fan_active_speed != tier_fan_speed || m_bridge_tier_fan_marker_layer != m_layer_index) {
+                if (m_bridge_tier_fan_active_speed != -2 && m_bridge_tier_fan_marker_layer == m_layer_index)
+                    gcode += ";_BRIDGE_TIER_FAN_END\n";
+                gcode += ";_BRIDGE_TIER_FAN_START ";
+                gcode += std::to_string(tier_fan_speed);
+                gcode += "\n";
+                m_bridge_tier_fan_active_speed = tier_fan_speed;
+                m_bridge_tier_fan_marker_layer = m_layer_index;
+            }
+        } else if (m_bridge_tier_fan_active_speed != -2) {
+            if (m_bridge_tier_fan_marker_layer == m_layer_index)
+                gcode += ";_BRIDGE_TIER_FAN_END\n";
+            m_bridge_tier_fan_active_speed = -2;
+            m_bridge_tier_fan_marker_layer = -1;
+        }
     };
 
     // Farthest-point timelapse inline hook. When the photo head reaches (within 0.5 mm of) the
@@ -10516,7 +10567,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                     append_role_based_fan_marker(erOverhangPerimeter, "_OVERHANG"sv, path_overhang_fan_active);
 
                     // ORCA: Add support for separate internal bridge fan speed control
-                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, path.role() == erInternalBridgeInfill);
+                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_tiered_bridge && path.role() == erInternalBridgeInfill);
                 }
 
                 apply_role_based_fan_speed();
@@ -10686,7 +10737,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                     pre_fan_enabled = cur_fan_enabled;
 
                     // ORCA: Add support for separate internal bridge fan speed control
-                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, path.role() == erInternalBridgeInfill);
+                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_tiered_bridge && path.role() == erInternalBridgeInfill);
                 }
 
                 apply_role_based_fan_speed();

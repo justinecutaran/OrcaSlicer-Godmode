@@ -1294,6 +1294,8 @@ private: \
 #define PRINT_CONFIG_CLASS_DERIVED_HASH(r, data, elem) boost::hash_combine(seed, static_cast<const elem*>(this)->hash());
 #define PRINT_CONFIG_CLASS_DERIVED_EQUAL(r, data, elem) \
     if (! (*static_cast<const elem*>(this) == static_cast<const elem&>(rhs))) return false;
+#define PRINT_CONFIG_CLASS_DERIVED_APPLY_TO_ITEM(r, data, elem) this->elem::apply_to(target);
+#define PRINT_CONFIG_CLASS_DERIVED_APPLY_TO(CLASSES_PARENTS_TUPLE) BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CLASS_DERIVED_APPLY_TO_ITEM, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_PARENTS_TUPLE))
 
 // Generic version, with or without new parameters. Don't use this directly.
 #define PRINT_CONFIG_CLASS_DERIVED_DEFINE1(CLASS_NAME, CLASSES_PARENTS_TUPLE, PARAMETER_DEFINITION, PARAMETER_VISIT) \
@@ -1302,9 +1304,15 @@ class CLASS_NAME : PRINT_CONFIG_CLASS_DERIVED_CLASS_LIST(CLASSES_PARENTS_TUPLE) 
     CLASS_NAME() : PRINT_CONFIG_CLASS_DERIVED_INITIALIZER(CLASSES_PARENTS_TUPLE, 0) { assert(s_cache_##CLASS_NAME.initialized()); *this = s_cache_##CLASS_NAME.defaults(); } \
 public: \
     PARAMETER_DEFINITION \
-    template<typename F> void for_each_option_pair(const CLASS_NAME &rhs, F &&f) const { PARAMETER_VISIT } \
-    /* Its parents each apply themselves to a target member by member, so this one keeps the lookup by name. */ \
-    bool apply_to(ConfigBase &/*target*/) const override { return false; } \
+    template<typename F> void for_each_option_pair(const CLASS_NAME &rhs, F &&f) const { visit_option_pairs(*this, rhs, f); } \
+    bool apply_to(ConfigBase &target) const override { \
+        auto *dst = dynamic_cast<CLASS_NAME*>(&target); \
+        if (dst == nullptr) \
+            return false; \
+        PRINT_CONFIG_CLASS_DERIVED_APPLY_TO(CLASSES_PARENTS_TUPLE) \
+        visit_option_pairs(*dst, *this, [](const char*, ConfigOption &a, const ConfigOption &b) { a.set(&b); return true; }); \
+        return true; \
+    } \
     size_t hash() const throw() \
     { \
         size_t seed = 0; \
@@ -1326,6 +1334,11 @@ protected: \
         PRINT_CONFIG_CLASS_DERIVED_INITCACHE(CLASSES_PARENTS_TUPLE) \
         this->for_each_option_pair(*this, [&cache, base_ptr](const char *key, const auto &a, const auto&) { cache.opt_add(key, base_ptr, a); return true; }); \
     } \
+private: \
+    template<typename Self, typename F> static void visit_option_pairs(Self &self, const CLASS_NAME &rhs, F &&f) { \
+        (void)self; (void)rhs; (void)f; \
+        PARAMETER_VISIT \
+    } \
 };
 // Variant without adding new parameters.
 #define PRINT_CONFIG_CLASS_DERIVED_DEFINE0(CLASS_NAME, CLASSES_PARENTS_TUPLE) \
@@ -1334,7 +1347,7 @@ protected: \
 #define PRINT_CONFIG_CLASS_DERIVED_DEFINE(CLASS_NAME, CLASSES_PARENTS_TUPLE, PARAMETER_DEFINITION_SEQ) \
     PRINT_CONFIG_CLASS_DERIVED_DEFINE1(CLASS_NAME, CLASSES_PARENTS_TUPLE, \
         BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CLASS_ELEMENT_DEFINITION, _, PARAMETER_DEFINITION_SEQ), \
-        BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CLASS_ELEMENT_VISIT, _, PARAMETER_DEFINITION_SEQ))
+        BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CLASS_ELEMENT_VISIT_SELF, _, PARAMETER_DEFINITION_SEQ))
 
 // This object is mapped to Perl as Slic3r::Config::PrintObject.
 PRINT_CONFIG_CLASS_DEFINE(
@@ -1530,9 +1543,43 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionString,              imex_head_filament_map))
 )
 
-// This object is mapped to Perl as Slic3r::Config::PrintRegion.
+// Length-tiered bridge options split into a base class so PrintRegionConfig stays
+// well under MSVC's Boost.PP nested-macro expansion limit.
 PRINT_CONFIG_CLASS_DEFINE(
+    PrintRegionBridgeTierConfig,
+
+    ((ConfigOptionBool,                 enable_length_tiered_bridges))
+    ((ConfigOptionBool,                 bridge_tier_apply_to_internal))
+    ((ConfigOptionFloat,                bridge_tier_short_max_len))
+    ((ConfigOptionFloat,                bridge_tier_medium_max_len))
+    ((ConfigOptionFloat,                bridge_short_speed))
+    ((ConfigOptionFloat,                bridge_medium_speed))
+    ((ConfigOptionFloat,                bridge_long_speed))
+    ((ConfigOptionFloat,                bridge_short_flow))
+    ((ConfigOptionFloat,                bridge_medium_flow))
+    ((ConfigOptionFloat,                bridge_long_flow))
+    ((ConfigOptionPercent,              bridge_short_density))
+    ((ConfigOptionPercent,              bridge_medium_density))
+    ((ConfigOptionPercent,              bridge_long_density))
+    ((ConfigOptionFloatOrPercent,       bridge_short_line_width))
+    ((ConfigOptionFloatOrPercent,       bridge_medium_line_width))
+    ((ConfigOptionFloatOrPercent,       bridge_long_line_width))
+    ((ConfigOptionFloat,                bridge_short_acceleration))
+    ((ConfigOptionFloat,                bridge_medium_acceleration))
+    ((ConfigOptionFloat,                bridge_long_acceleration))
+    ((ConfigOptionInt,                  bridge_short_fan_speed))
+    ((ConfigOptionInt,                  bridge_medium_fan_speed))
+    ((ConfigOptionInt,                  bridge_long_fan_speed))
+    ((ConfigOptionBool,                 bridge_short_thick_bridges))
+    ((ConfigOptionBool,                 bridge_medium_thick_bridges))
+    ((ConfigOptionBool,                 bridge_long_thick_bridges))
+    ((ConfigOptionInt,                  bridge_fan_prespin_ms))
+)
+
+// This object is mapped to Perl as Slic3r::Config::PrintRegion.
+PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     PrintRegionConfig,
+    (PrintRegionBridgeTierConfig),
 
     ((ConfigOptionInts,  print_extruder_id))
     ((ConfigOptionStrings,  print_extruder_variant))
@@ -2535,6 +2582,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE0(
 #undef PRINT_CONFIG_CLASS_DERIVED_DEFINE1
 #undef PRINT_CONFIG_CLASS_DERIVED_HASH
 #undef PRINT_CONFIG_CLASS_DERIVED_EQUAL
+#undef PRINT_CONFIG_CLASS_DERIVED_APPLY_TO_ITEM
+#undef PRINT_CONFIG_CLASS_DERIVED_APPLY_TO
 #undef PRINT_CONFIG_CLASS_DERIVED_INITCACHE_ITEM
 #undef PRINT_CONFIG_CLASS_DERIVED_INITCACHE
 #undef PRINT_CONFIG_CLASS_DERIVED_INITIALIZER

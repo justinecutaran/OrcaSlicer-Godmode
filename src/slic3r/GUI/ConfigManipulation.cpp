@@ -1389,6 +1389,16 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("wave_overhang_max_distance", has_wave_overhangs, -1, wave_reason);
     toggle_line("wave_overhang_flow_ratio", has_wave_overhangs, -1, wave_reason);
     toggle_line("wave_overhang_speed", has_wave_overhangs, -1, wave_reason);
+
+    const bool has_tiered_bridges = config->opt_bool("enable_length_tiered_bridges");
+    const wxString tiered_bridge_reason = _L("Enable length-tiered bridges to edit this setting.");
+    for (const char *el : {
+        "bridge_tier_apply_to_internal", "bridge_tier_short_max_len", "bridge_tier_medium_max_len", "bridge_fan_prespin_ms",
+        "bridge_short_speed", "bridge_short_flow", "bridge_short_density", "bridge_short_line_width", "bridge_short_acceleration", "bridge_short_fan_speed", "bridge_short_thick_bridges",
+        "bridge_medium_speed", "bridge_medium_flow", "bridge_medium_density", "bridge_medium_line_width", "bridge_medium_acceleration", "bridge_medium_fan_speed", "bridge_medium_thick_bridges",
+        "bridge_long_speed", "bridge_long_flow", "bridge_long_density", "bridge_long_line_width", "bridge_long_acceleration", "bridge_long_fan_speed", "bridge_long_thick_bridges"
+    })
+        toggle_line(el, has_tiered_bridges, -1, tiered_bridge_reason);
     toggle_line("timelapse_type", is_BBL_Printer, -1, _L("This setting requires a Bambu Lab printer."));
 
 

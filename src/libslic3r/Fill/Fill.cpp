@@ -273,6 +273,8 @@ struct SurfaceFillParams
     bool 			bridge;
     // Non-negative for a bridge.
     float 			bridge_angle = 0.f;
+    // Length-tiered bridge tier (-1 = untiered/legacy, 0 = Short, 1 = Medium, 2 = Long).
+    int8_t          bridge_tier = -1;
 
     // FillParams
     float       	density = 0.f;
@@ -360,6 +362,7 @@ struct SurfaceFillParams
 		RETURN_COMPARE_NON_EQUAL(flow.height());
 		RETURN_COMPARE_NON_EQUAL(flow.nozzle_diameter());
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, bridge);
+		RETURN_COMPARE_NON_EQUAL(bridge_tier);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, extrusion_role);
 		RETURN_COMPARE_NON_EQUAL(role_speed);
         RETURN_COMPARE_NON_EQUAL(lateral_lattice_angle_1);
@@ -396,6 +399,7 @@ struct SurfaceFillParams
 				this->fixed_angle             == rhs.fixed_angle             &&
 				this->bridge                  == rhs.bridge                  &&
 				this->bridge_angle            == rhs.bridge_angle            &&
+				this->bridge_tier             == rhs.bridge_tier             &&
 				this->density                 == rhs.density                 &&
 				this->multiline               == rhs.multiline               &&
 //				this->dont_adjust             == rhs.dont_adjust             &&
@@ -1106,11 +1110,43 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 
                 // Calculate the actual flow we'll be using for this infill.
 		        params.bridge = is_bridge || Fill::use_bridge_flow(params.pattern);
+                params.bridge_tier = (surface.is_bridge() && surface.bridge_tier >= 0 && surface.bridge_tier <= 2 && region_config.enable_length_tiered_bridges.value)
+                    ? surface.bridge_tier : int8_t(-1);
                 const bool is_thick_bridge = surface.is_bridge() && (surface.is_internal_bridge() ? object_config.thick_internal_bridges : object_config.thick_bridges);
-				params.flow   = params.bridge ?
-					//Orca: enable thick bridge based on config
-					layerm.bridging_flow(extrusion_role, is_thick_bridge) :
-					layerm.flow(extrusion_role, (surface.thickness == -1) ? layer.height : surface.thickness);
+                if (params.bridge && params.bridge_tier >= 0) {
+                    const ConfigOptionFloatOrPercent &tier_w_opt = (params.bridge_tier == 0) ? region_config.bridge_short_line_width :
+                                                                   (params.bridge_tier == 1) ? region_config.bridge_medium_line_width :
+                                                                                               region_config.bridge_long_line_width;
+                    const double tier_flow_val = (params.bridge_tier == 0) ? region_config.bridge_short_flow.value :
+                                                 (params.bridge_tier == 1) ? region_config.bridge_medium_flow.value :
+                                                                             region_config.bridge_long_flow.value;
+                    const bool tier_thick      = (params.bridge_tier == 0) ? region_config.bridge_short_thick_bridges.value :
+                                                 (params.bridge_tier == 1) ? region_config.bridge_medium_thick_bridges.value :
+                                                                             region_config.bridge_long_thick_bridges.value;
+
+                    const PrintObject &po = *layer.object();
+                    const float nozzle_d = float(nozzle_diameter_for_filament(po.print()->config(), layerm.region().extruder(extrusion_role), po.print()->is_BBL_printer()));
+                    const ConfigOptionFloatOrPercent &eff_w_opt = (tier_w_opt.value > 0.) ? tier_w_opt : region_config.bridge_line_width;
+                    const double eff_w = eff_w_opt.get_abs_value(nozzle_d);
+                    const double eff_flow_ratio = (tier_flow_val > 0.) ? tier_flow_val : region_config.bridge_flow.value;
+
+                    if (tier_thick) {
+                        float thread_d = (eff_w > 0.) ? float(eff_w) : nozzle_d;
+                        if (eff_flow_ratio > 0.)
+                            thread_d *= float(std::sqrt(eff_flow_ratio));
+                        params.flow = Flow::bridging_flow(thread_d, nozzle_d);
+                    } else {
+                        Flow base_flow = layerm.flow(extrusion_role);
+                        if (eff_w > 0.)
+                            base_flow = Flow(float(eff_w), base_flow.height(), nozzle_d);
+                        params.flow = base_flow.with_flow_ratio(eff_flow_ratio);
+                    }
+                } else {
+				    params.flow   = params.bridge ?
+					    //Orca: enable thick bridge based on config
+					    layerm.bridging_flow(extrusion_role, is_thick_bridge) :
+					    layerm.flow(extrusion_role, (surface.thickness == -1) ? layer.height : surface.thickness);
+                }
 
 				params.role_speed = 0;
                 if (params.extrusion_role == erBridgeInfill)
@@ -1123,6 +1159,13 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                     params.role_speed = region_config.top_surface_speed.get_at(layer.get_extruder_id(params.extruder));
                 else if (params.extrusion_role == erSolidInfill)
                     params.role_speed = region_config.internal_solid_infill_speed.get_at(layer.get_extruder_id(params.extruder));
+                if (params.bridge_tier >= 0 && (params.extrusion_role == erBridgeInfill || params.extrusion_role == erInternalBridgeInfill)) {
+                    const double tier_spd = (params.bridge_tier == 0) ? region_config.bridge_short_speed.value :
+                                            (params.bridge_tier == 1) ? region_config.bridge_medium_speed.value :
+                                                                        region_config.bridge_long_speed.value;
+                    if (tier_spd > 0.)
+                        params.role_speed = float(tier_spd);
+                }
 				// Calculate flow spacing for infill pattern generation.
 		        if (surface.is_solid() || is_bridge) {
 		            params.spacing = params.flow.spacing();
@@ -1565,6 +1608,16 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
                 params.density = f->print_object_config->internal_bridge_density.get_abs_value(1.0);
                 params.dont_adjust = true;
             }
+            if (surface_fill.params.bridge_tier >= 0 && layerm->region().config().enable_length_tiered_bridges.value) {
+                const PrintRegionConfig &rcfg = layerm->region().config();
+                const double tier_dens = (surface_fill.params.bridge_tier == 0) ? rcfg.bridge_short_density.get_abs_value(1.0) :
+                                         (surface_fill.params.bridge_tier == 1) ? rcfg.bridge_medium_density.get_abs_value(1.0) :
+                                                                                  rcfg.bridge_long_density.get_abs_value(1.0);
+                if (tier_dens > 0.) {
+                    params.density     = float(tier_dens);
+                    params.dont_adjust = true;
+                }
+            }
             // Orca: Elephant foot compensation for solid layers above bottommost by infill density manipulation.
             float elefant_density = f->print_object_config->elefant_foot_layers_density.get_abs_value(1.0);
             if (!is_approx(elefant_density, 1.0f) && surface_fill.surface.is_solid_infill()) {
@@ -1573,9 +1626,31 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
                     params.density = 1.0f - (1.0f - elefant_density) * (elefant_layers - (f->layer_id - 1)) / elefant_layers; // Reverse calculation - The higher layer number means the higher density. Counting starts from the second layer.
             }
             // make fill
+            const size_t prev_entity_count = m_regions[surface_fill.region_id]->fills.entities.size();
 			f->fill_surface_extrusion(&surface_fill.surface,
 				params,
 				m_regions[surface_fill.region_id]->fills.entities);
+            if (surface_fill.params.bridge_tier >= 0) {
+                auto tag_entity = [](auto &&self, ExtrusionEntity *entity, int8_t tier) -> void {
+                    if (!entity)
+                        return;
+                    if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(entity)) {
+                        for (ExtrusionEntity *child : coll->entities)
+                            self(self, child, tier);
+                    } else if (auto *p = dynamic_cast<ExtrusionPath *>(entity)) {
+                        p->bridge_tier = tier;
+                    } else if (auto *mp = dynamic_cast<ExtrusionMultiPath *>(entity)) {
+                        for (ExtrusionPath &p : mp->paths)
+                            p.bridge_tier = tier;
+                    } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(entity)) {
+                        for (ExtrusionPath &p : loop->paths)
+                            p.bridge_tier = tier;
+                    }
+                };
+                auto &entities = m_regions[surface_fill.region_id]->fills.entities;
+                for (size_t ei = prev_entity_count; ei < entities.size(); ++ei)
+                    tag_entity(tag_entity, entities[ei], surface_fill.params.bridge_tier);
+            }
 		}
     }
 

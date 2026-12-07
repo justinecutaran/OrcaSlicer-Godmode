@@ -11,6 +11,7 @@
 #include "BeltTransform.hpp"
 
 #include "BoundingBox.hpp"
+#include "BridgeTierPartition.hpp"
 #include "ClipperUtils.hpp"
 #include "ConnectedBodies.hpp"
 #include "Geometry.hpp"
@@ -1714,6 +1715,22 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
             || opt_key == "internal_bridge_density"
+            || opt_key == "enable_length_tiered_bridges"
+            || opt_key == "bridge_tier_apply_to_internal"
+            || opt_key == "bridge_tier_short_max_len"
+            || opt_key == "bridge_tier_medium_max_len"
+            || opt_key == "bridge_short_flow"
+            || opt_key == "bridge_medium_flow"
+            || opt_key == "bridge_long_flow"
+            || opt_key == "bridge_short_density"
+            || opt_key == "bridge_medium_density"
+            || opt_key == "bridge_long_density"
+            || opt_key == "bridge_short_line_width"
+            || opt_key == "bridge_medium_line_width"
+            || opt_key == "bridge_long_line_width"
+            || opt_key == "bridge_short_thick_bridges"
+            || opt_key == "bridge_medium_thick_bridges"
+            || opt_key == "bridge_long_thick_bridges"
             || opt_key == "min_bridge_sliver_width"
             || opt_key == "enable_wave_overhangs"
             || opt_key == "wave_overhang_spacing_ratio"
@@ -1902,7 +1919,17 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "wipe_inward"
             || opt_key == "wipe_inward_distance"
             || opt_key == "spiral_starting_flow_ratio"
-            || opt_key == "spiral_finishing_flow_ratio") {
+            || opt_key == "spiral_finishing_flow_ratio"
+            || opt_key == "bridge_short_speed"
+            || opt_key == "bridge_medium_speed"
+            || opt_key == "bridge_long_speed"
+            || opt_key == "bridge_short_acceleration"
+            || opt_key == "bridge_medium_acceleration"
+            || opt_key == "bridge_long_acceleration"
+            || opt_key == "bridge_short_fan_speed"
+            || opt_key == "bridge_medium_fan_speed"
+            || opt_key == "bridge_long_fan_speed"
+            || opt_key == "bridge_fan_prespin_ms") {
             invalidated |= m_print->invalidate_step(psGCodeExport);
         } else if (
                opt_key == "flush_into_infill"
@@ -4320,6 +4347,47 @@ void PrintObject::bridge_over_infill()
     // ===========================================================================================
     // === ORCA: End of second bridging pass =====================================================
     // ===========================================================================================
+
+    // Optional length-tiered partitioning for internal bridges (stInternalBridge).
+    for (Layer *layer : this->layers()) {
+        for (LayerRegion *region : layer->regions()) {
+            const PrintRegionConfig &rcfg = region->region().config();
+            if (!rcfg.enable_length_tiered_bridges.value || !rcfg.bridge_tier_apply_to_internal.value)
+                continue;
+            const bool has_internal = std::any_of(
+                region->fill_surfaces.surfaces.begin(),
+                region->fill_surfaces.surfaces.end(),
+                [](const Surface &s) { return s.surface_type == stInternalBridge; });
+            if (!has_internal)
+                continue;
+
+            BridgeTierPartitionParams tier_params;
+            tier_params.short_max_mm      = rcfg.bridge_tier_short_max_len.value;
+            tier_params.medium_max_mm     = rcfg.bridge_tier_medium_max_len.value;
+            tier_params.scan_spacing_mm   = std::max(0.15, double(region->flow(frSolidInfill).spacing()));
+            tier_params.min_band_width_mm = std::max(0.90, 2.0 * tier_params.scan_spacing_mm);
+            tier_params.hysteresis_mm     = 0.35;
+
+            Surfaces rebuilt;
+            rebuilt.reserve(region->fill_surfaces.surfaces.size());
+            for (Surface &surf : region->fill_surfaces.surfaces) {
+                if (surf.surface_type != stInternalBridge) {
+                    rebuilt.emplace_back(std::move(surf));
+                    continue;
+                }
+                const double scan_angle = (surf.bridge_angle >= 0.0) ? surf.bridge_angle : 0.0;
+                std::vector<TieredBridgeFragment> frags = partition_bridge_by_span_length(surf.expolygon, scan_angle, tier_params);
+                for (TieredBridgeFragment &frag : frags) {
+                    if (frag.expolygon.empty())
+                        continue;
+                    Surface s(surf, std::move(frag.expolygon));
+                    s.bridge_tier = frag.tier;
+                    rebuilt.emplace_back(std::move(s));
+                }
+            }
+            region->fill_surfaces.surfaces = std::move(rebuilt);
+        }
+    }
 
     BOOST_LOG_TRIVIAL(info) << "Bridge over infill - End" << log_memory_info();
 

@@ -97,11 +97,14 @@ struct CoolingLine
         TYPE_BELT_BAND_END             = 1 << 22,
         // Support base/transition extrusions exempted from minimum layer time slowdown.
         TYPE_SUPPORT_NO_SLOWDOWN       = 1 << 23,
+        // Length-tiered bridge fan control markers.
+        TYPE_BRIDGE_TIER_FAN_START     = 1 << 24,
+        TYPE_BRIDGE_TIER_FAN_END       = 1 << 25,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
         type(type), line_start(line_start), line_end(line_end),
-        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false) {}
+        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false), bridge_tier_fan_speed(-2) {}
 
     bool adjustable(bool slowdown_external_perimeters) const {
         return (this->type & TYPE_ADJUSTABLE) &&
@@ -128,6 +131,8 @@ struct CoolingLine
     float   time_max;
     // If marked with the "slowdown" flag, the line has been slowed down.
     bool    slowdown;
+    // Requested bridge tier fan speed (-1 = keep base fan, 0..100 = explicit %, -2 = unused).
+    int     bridge_tier_fan_speed;
 };
 
 // Calculate the required per extruder time stretches.
@@ -564,6 +569,15 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.type = CoolingLine::TYPE_BELT_BAND_START;
         } else if (boost::starts_with(sline, ";_BELT_BAND_END")) {
             line.type = CoolingLine::TYPE_BELT_BAND_END;
+        } else if (boost::starts_with(sline, ";_BRIDGE_TIER_FAN_START")) {
+            line.type = CoolingLine::TYPE_BRIDGE_TIER_FAN_START;
+            constexpr size_t prefix_len = 23; // strlen(";_BRIDGE_TIER_FAN_START")
+            const char *p = sline.c_str() + prefix_len;
+            while (*p == ' ' || *p == '\t')
+                ++p;
+            line.bridge_tier_fan_speed = (*p != '\0') ? std::clamp(std::atoi(p), -1, 100) : -1;
+        } else if (boost::starts_with(sline, ";_BRIDGE_TIER_FAN_END")) {
+            line.type = CoolingLine::TYPE_BRIDGE_TIER_FAN_END;
         } else if (boost::starts_with(sline, "G4 ")) {
             // Parse the wait time.
             line.type = CoolingLine::TYPE_G4;
@@ -764,11 +778,13 @@ std::string CoolingBuffer::apply_layer_cooldown(
     int  supp_interface_fan_speed = 0;
     bool ironing_fan_control= false; // ORCA: Add support for ironing fan speed control
     int  ironing_fan_speed   = 0; // ORCA: Add support for ironing fan speed control
+    bool bridge_tier_fan_control = false;
     auto change_extruder_set_fan = [ this, layer_id, layer_time, &new_gcode, part_cooling_fan_min_pwm,
         &overhang_fan_control, &overhang_fan_speed,
         &internal_bridge_fan_control, &internal_bridge_fan_speed,
         &supp_interface_fan_control, &supp_interface_fan_speed,
-        &ironing_fan_control, &ironing_fan_speed
+        &ironing_fan_control, &ironing_fan_speed,
+        &bridge_tier_fan_control
     ](bool immediately_apply) {
 #define EXTRUDER_CONFIG(OPT) m_config.OPT.get_at(m_current_extruder)
         // The per-variant options take the extruder variant the filament prints with on this layer
@@ -809,6 +825,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             supp_interface_fan_control  = false;
             ironing_fan_speed           = initial_layer_fan_speed;
             ironing_fan_control         = false;
+            bridge_tier_fan_control     = false;
             // additional_fan_speed_new is left at its configured value (auxiliary fan is independent of the
             // part-cooling override).
         } else if (int(layer_id) >= close_fan_the_first_x_layers) {
@@ -866,6 +883,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             // ORCA: Add support for ironing fan speed control
             ironing_fan_speed   = EXTRUDER_CONFIG(ironing_fan_speed);
             ironing_fan_control = ironing_fan_speed >= 0;
+            bridge_tier_fan_control = true;
 #undef EXTRUDER_CONFIG
             
         } else {
@@ -879,6 +897,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
             internal_bridge_fan_speed = 0; // ORCA: Add support for separate internal bridge fan speed control
             ironing_fan_control = false; // ORCA: Add support for ironing fan speed control
             ironing_fan_speed = 0; // ORCA: Add support for ironing fan speed control
+            bridge_tier_fan_control = false;
         }
         // A tool change may keep the same configured base fan speed while the physical fan is
         // still running at the previous filament's overhang speed. Restore the base speed before
@@ -911,12 +930,58 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // Belt printers: a band still open from the previous layer has to take the fan back from
     // the layer-level speed issued just above.
     bool need_set_fan = m_belt_band_active;
+    bool bridge_tier_fan_active = false;
+    int  bridge_tier_fan_speed_req = -2;
 
-    for (const CoolingLine *line : lines) {
+    // Optional lookahead pre-spin for tiered bridges requesting a fan increase.
+    std::unordered_map<size_t, int> prespin_fan_at_line;
+    const int prespin_ms = m_gcodegen.config().bridge_fan_prespin_ms.value;
+    if (prespin_ms > 0) {
+        const float prespin_sec = 0.001f * float(prespin_ms);
+        const size_t barrier_mask = CoolingLine::TYPE_SET_TOOL |
+                                    CoolingLine::TYPE_BRIDGE_TIER_FAN_START |
+                                    CoolingLine::TYPE_BRIDGE_TIER_FAN_END |
+                                    CoolingLine::TYPE_OVERHANG_FAN_START |
+                                    CoolingLine::TYPE_OVERHANG_FAN_END |
+                                    CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START |
+                                    CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END;
+        for (size_t idx = 0; idx < lines.size(); ++idx) {
+            if ((lines[idx]->type & CoolingLine::TYPE_BRIDGE_TIER_FAN_START) && lines[idx]->bridge_tier_fan_speed >= 0) {
+                float accum = 0.f;
+                size_t k = idx;
+                // GCode emits `G1 F... ;_EXTRUDE_SET_SPEED` immediately before `;_BRIDGE_TIER_FAN_START`,
+                // and CoolingBuffer accumulates the bridge's own future extrusion time onto that line.
+                // Skip that header line without counting its future bridge time as prior pre-spin time.
+                if (k > 0 && (lines[k - 1]->type & CoolingLine::TYPE_ADJUSTABLE))
+                    --k;
+                while (k > 0 && accum < prespin_sec) {
+                    if (lines[k - 1]->type & barrier_mask)
+                        break;
+                    --k;
+                    accum += lines[k]->time;
+                }
+                if (k < idx) {
+                    auto it = prespin_fan_at_line.find(k);
+                    if (it == prespin_fan_at_line.end() || lines[idx]->bridge_tier_fan_speed > it->second)
+                        prespin_fan_at_line[k] = lines[idx]->bridge_tier_fan_speed;
+                }
+            }
+        }
+    }
+
+    for (size_t line_idx = 0; line_idx < lines.size(); ++line_idx) {
+        const CoolingLine *line = lines[line_idx];
         const char *line_start  = gcode.c_str() + line->line_start;
         const char *line_end    = gcode.c_str() + line->line_end;
         if (line_start > pos)
             new_gcode.append(pos, line_start - pos);
+        if (bridge_tier_fan_control && !m_belt_band_active && !prespin_fan_at_line.empty()) {
+            auto it_ps = prespin_fan_at_line.find(line_idx);
+            if (it_ps != prespin_fan_at_line.end() && it_ps->second > m_current_fan_speed) {
+                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, it_ps->second, part_cooling_fan_min_pwm);
+                m_current_fan_speed = it_ps->second;
+            }
+        }
         if (line->type & CoolingLine::TYPE_SET_TOOL) {
             unsigned int new_extruder = 0;
             auto ret = std::from_chars(line_start + m_toolchange_prefix.size(), line_end, new_extruder);
@@ -984,6 +1049,14 @@ std::string CoolingBuffer::apply_layer_cooldown(
         } else if (line->type & CoolingLine::TYPE_BELT_BAND_END) {
             m_belt_band_active = false;
             need_set_fan       = true;
+        } else if (line->type & CoolingLine::TYPE_BRIDGE_TIER_FAN_START) {
+            bridge_tier_fan_active    = true;
+            bridge_tier_fan_speed_req = line->bridge_tier_fan_speed;
+            need_set_fan              = true;
+        } else if (line->type & CoolingLine::TYPE_BRIDGE_TIER_FAN_END) {
+            bridge_tier_fan_active    = false;
+            bridge_tier_fan_speed_req = -2;
+            need_set_fan              = true;
         }
         else if (line->type & CoolingLine::TYPE_EXTRUDE_END) {
             // Just remove this comment.
@@ -1087,6 +1160,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 // layers of a flat bed do. Leaving the band falls through to the branches below.
                 set_fan(0);
                 fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
+            } else if (bridge_tier_fan_control && bridge_tier_fan_active) {
+                set_fan(bridge_tier_fan_speed_req >= 0 ? bridge_tier_fan_speed_req : m_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
                 set_fan(overhang_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate internal bridge fan speed control
