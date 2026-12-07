@@ -249,18 +249,22 @@ Counteracts top-edge mushrooming / lateral bulge and hole shrinkage caused by no
 
 ---
 
-## 16. Top Surface Optimizer Calibration Helper (Box-Behnken RSM → Bayesian GP)
+## 16. Universal Bayesian Parameter Studio & C++ Contextual Bayesian Optimizer
 
-- **Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** and SpeedDial action `calib_top_surface_optimizer`. Runs as a modeless `WebViewHostDialog` so plates can be sliced and inspected alongside the optimizer.
-- **3-Factor Experimental Design & Surrogate Engine (`resources/web/dialog/TopSurfaceOptimizer/optimizer_math.js`):**
-  - **Round 1 (Box-Behnken Design):** Generates a 13-tile 3-factor Box-Behnken design across **Top Surface Line Width** (`top_surface_line_width`), **Top Solid Infill Flow Ratio** (`top_solid_infill_flow_ratio`), and **Top Surface Speed** (`top_surface_speed`).
-  - **Quadratic Response Surface Model (RSM):** Fits a 10-term quadratic OLS surface with \(R^2\) goodness-of-fit and renders interactive 2D contour heatmaps.
-  - **Bayesian Optimization Rounds:** Fits a Matérn-5/2 Gaussian Process surrogate (Cholesky solver) and proposes focused follow-up tile batches via Expected Improvement / UCB + Kriging Believer batch acquisition.
-- **Plater & Preset Integration (`TopSurfaceOptimizerDialog`, `Plater::calib_top_surface_tiles()`):**
-  - Spawns grid-arranged, uniquely labeled (`TSO_01`, `TSO_02`, …) test tiles on the active plate with exact per-object overrides and `IroningType::NoIroning` so un-ironed top surface quality is measured cleanly.
-  - Auto-saves sessions to `data_dir()/top_surface_optimizer_session.json` and applies winning parameters directly to the active Process preset in one click.
-- Key files: `src/slic3r/GUI/TopSurfaceOptimizerDialog.hpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.cpp`, `src/slic3r/GUI/Plater.hpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/MainFrame.hpp`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `src/slic3r/CMakeLists.txt`, `resources/web/dialog/TopSurfaceOptimizer/*`.
-- Tests: `resources/web/dialog/TopSurfaceOptimizer/optimizer_math.test.js` (Node).
+- **Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** (opens **Universal Bayesian Parameter Studio**) and SpeedDial action `calib_top_surface_optimizer`. Runs as a modeless `WebViewHostDialog` so plates can be sliced and inspected alongside the optimizer.
+- **Universal C++ Bayesian Optimization Engine (`src/libslic3r/BayesianOptimizer.hpp/.cpp`):**
+  - Pure C++17 / Eigen3 N-dimensional mixed-type optimizer supporting `Continuous`, `Integer` (with optional step quantization), `Categorical`, and **Context** (`is_context = true`) axes.
+  - **Dimension-adaptive Initial DoE:** Stratified grid (`D=1`), Central Composite Design (`D=2, n=9`), exact 3-factor Box-Behnken (`D=3, n=13`, preserving the original Top Surface workflow), and deterministic Sobol low-discrepancy sequences for all higher dimensions (`D >= 4`).
+  - **ARD Matérn-5/2 Gaussian Process:** Maximizes log marginal likelihood to learn per-parameter length scales (Automatic Relevance Determination) with Cholesky jitter escalation and deterministic isotropic fallback.
+  - **Scalable Batch & Contextual Optimization:** Global Sobol search + multi-start local refinement + Kriging Believer parallel batching (Expected Improvement / UCB), plus `optimize_for_context()` to extract optimal settings at any target context value (e.g., optimal bridge settings per span length).
+- **Generic PrintConfig Bridge (`src/libslic3r/ConfigParamBridge.hpp/.cpp`):**
+  - `apply_bo_value_to_config()` safely applies numeric or enum values to any `DynamicPrintConfig` key driven by `print_config_def` (with range clamping), and `list_tunable_print_config_keys()` exposes a live searchable parameter catalog for process, object, and filament settings.
+- **5 Built-in Studio Templates & 3 Specimen Generators (`TopSurfaceOptimizerDialog`, `Plater::calib_bayesian_batch()`):**
+  - **Templates:** `Top Surface` (3-factor Box-Behnken + ARD GP), `Multi-Length Bridges` (contextual BO over `5, 15, 30, 50 mm` spans with 1-click **Derive & Apply Short/Medium/Long Bridge Tiers**), `Ironing` (`ironing_flow`, `ironing_speed`, `ironing_spacing`), `Overhangs` (`overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed`), and `Custom` (pick any 1–8 `PrintConfig` parameters).
+  - **Specimens:** `FlatTile` (labeled calibration tiles), `MultiSpanBridgeCoupon` (parametric multi-span bridge comb), and `CloneSelectedModel` (clones the selected plate object with per-object overrides).
+  - Auto-saves sessions to `data_dir()/top_surface_optimizer_session.json` (backward compatible with legacy Top Surface sessions) and applies winning parameters directly to the active Process/Filament presets in one click.
+- Key files: `src/libslic3r/BayesianOptimizer.hpp`, `src/libslic3r/BayesianOptimizer.cpp`, `src/libslic3r/ConfigParamBridge.hpp`, `src/libslic3r/ConfigParamBridge.cpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.hpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.cpp`, `src/slic3r/GUI/Plater.hpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/MainFrame.hpp`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `src/libslic3r/CMakeLists.txt`, `src/slic3r/CMakeLists.txt`, `resources/web/dialog/TopSurfaceOptimizer/*`, `docs/HLSD/bayesian-optimizer.md`.
+- Tests: `tests/libslic3r/test_bayesian_optimizer.cpp` (`[BayesianOptimizer]`), `resources/web/dialog/TopSurfaceOptimizer/optimizer_math.test.js` (Node).
 
 ---
 
@@ -372,3 +376,41 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
   - **Detour Visibility String-Pulling (`AvoidCrossingPerimeters.cpp`):** `simplify_detour_string_pull()` collapses jagged wall-hugging detour vertices via straight chords verified strictly inside the safe region (`diff_pl` empty).
 - Key files: `src/libslic3r/ShortestPath.hpp`, `src/libslic3r/ShortestPath.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/AvoidCrossingPerimeters.hpp`, `src/libslic3r/GCode/AvoidCrossingPerimeters.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/travel-optimization.md`.
 - Tests: `tests/libslic3r/test_travel_optimization.cpp` (`[TravelOpt]`).
+
+---
+
+## 24. Ironing "Ignore Individual Thin Tops" Filter (`ironing_ignore_thin_tops`)
+
+Skips ironing narrow standalone top islands (such as thin wall rims, small ribs, or embossed lettering where ironing overheats and smears edges) while preserving ironing across thin arms/tabs that are connected to a wider top surface on the same layer:
+- **Settings (Quality → Ironing):**
+  - `Ignore individual thin tops` (`ironing_ignore_thin_tops`, bool, default `false`, Advanced)
+  - `Minimum individual top width` (`ironing_min_top_width`, mm, default `2.0`, range `0.1–100.0`, Advanced)
+- **Algorithm (`Fill.cpp`):**
+  - Unions touching top surfaces on the layer into connected islands first (pre-inset), then erodes each island by `-0.5 * ironing_min_top_width` (`jtRound`). Islands whose eroded core is empty or below `0.005 mm²` are skipped; islands containing any wider region remain completely intact and are ironed in full.
+- Key files: `src/libslic3r/Fill/Fill.hpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
+- Tests: `tests/libslic3r/test_ironing_thin_tops.cpp`, `tests/fff_print/test_ironing_thin_tops.cpp`.
+
+---
+
+## 25. Scanline-Partitioned Length-Tiered Bridge Profiles (`enable_length_tiered_bridges`)
+
+Partitions unsupported bridge surfaces along their bridging scanlines into **Short**, **Medium**, and **Long** span tiers so short gaps (`<= 5 mm`), medium spans (`5–20 mm`), and long spans (`> 20 mm`) each print with independent fill, motion, and cooling settings (inert when disabled; 100% stock output at defaults):
+- **Global Controls (Quality → Bridging):**
+  - `Enable length-tiered bridges` (`enable_length_tiered_bridges`, bool, default `false`)
+  - `Apply length tiers to internal bridges` (`bridge_tier_apply_to_internal`, bool, default `false`)
+  - `Short bridge max span` (`bridge_tier_short_max_len`, mm, default `5.0`, range `0.5–100.0`)
+  - `Medium bridge max span` (`bridge_tier_medium_max_len`, mm, default `20.0`, range `1.0–300.0`)
+  - `Bridge tier fan pre-spin` (`bridge_fan_prespin_ms`, ms, default `0`, range `0–1500`) — lookahead fan ramp-up before entering a tiered bridge that requests higher cooling.
+- **Per-Tier Settings (`short`, `medium`, `long`):**
+  - `bridge_<tier>_speed` (`80` / `50` / `30 mm/s`; `0` = inherit)
+  - `bridge_<tier>_flow` (`1.00` / `0.95` / `0.85`; `0` = inherit)
+  - `bridge_<tier>_density` (`100%` / `100%` / `95%`, max `150%`; `0` = inherit)
+  - `bridge_<tier>_line_width` (`0` = inherit; mm or `%` of nozzle diameter)
+  - `bridge_<tier>_acceleration` (`0` = inherit; mm/s²)
+  - `bridge_<tier>_fan_speed` (`-1` = keep base layer fan without spike / `80%` / `100%`)
+  - `bridge_<tier>_thick_bridges` (`false` / `true` / `true`)
+- **Pipeline (`BridgeTierPartition.hpp/.cpp`, `LayerRegion.cpp`, `Fill.cpp`, `GCode.cpp`, `CoolingBuffer.cpp`):**
+  - `partition_bridge_by_span_length()` rotates each unsupported bridge by `-bridge_angle`, measures scanline chord lengths with hysteresis and minimum-band-width smoothing (fast-pathing uniform single-tier bridges untouched), tags `Surface::bridge_tier` and `ExtrusionPath::bridge_tier`, and emits parameterized `;_BRIDGE_TIER_FAN_START <pct>` / `;_BRIDGE_TIER_FAN_END` markers with optional lookahead pre-spin in `CoolingBuffer`.
+- Key files: `src/libslic3r/BridgeTierPartition.hpp`, `src/libslic3r/BridgeTierPartition.cpp`, `src/libslic3r/Surface.hpp`, `src/libslic3r/ExtrusionEntity.hpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/length-tiered-bridges.md`.
+- Tests: `tests/libslic3r/test_length_tiered_bridges.cpp`, `tests/fff_print/test_length_tiered_bridges.cpp`.
+

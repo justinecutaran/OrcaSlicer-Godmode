@@ -36,25 +36,27 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   5. [Separate X and Y Shrinkage Compensation](#5-separate-x-and-y-shrinkage-compensation)
   6. [Profiled Multi-Layer Elephant's Foot Compensation](#6-profiled-multi-layer-elephants-foot-compensation)
   7. [Ironing Elephant's Foot Compensation](#7-ironing-elephants-foot-compensation)
-- **Part III — Surface Fill Patterns, Overhangs, Infill & Spiral Vase**
-  8. [Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns](#8-five-anti-bulge--low-heat-surface--ironing-fill-patterns)
-  9. [Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density](#9-wave-overhangs-support-free-90-huygens-wavefronts--150-bridge-density)
-  10. [Granular Overhang Wall Controls (Per-Island Override)](#10-granular-overhang-wall-controls-per-island-override)
-  11. [Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter](#11-hardened-unsupported-overhang-deferral--narrow-bridge-to-solid-collar-filter)
-  12. [Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses](#12-embedded-internal-truss-wall-infill--vertical-stability-buttresses)
-  13. [Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode](#13-multi-wall--solid-continuous-fermat-helix-spiral-vase-mode)
+  8. [Ironing "Ignore Individual Thin Tops" Filter (`ironing_ignore_thin_tops`)](#8-ironing-ignore-individual-thin-tops-filter-ironing_ignore_thin_tops)
+- **Part III — Surface Fill Patterns, Overhangs, Bridges, Infill & Spiral Vase**
+  9. [Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns](#9-five-anti-bulge--low-heat-surface--ironing-fill-patterns)
+  10. [Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density](#10-wave-overhangs-support-free-90-huygens-wavefronts--150-bridge-density)
+  11. [Granular Overhang Wall Controls (Per-Island Override)](#11-granular-overhang-wall-controls-per-island-override)
+  12. [Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter](#12-hardened-unsupported-overhang-deferral--narrow-bridge-to-solid-collar-filter)
+  13. [Scanline-Partitioned Length-Tiered Bridge Profiles (`enable_length_tiered_bridges`)](#13-scanline-partitioned-length-tiered-bridge-profiles-enable_length_tiered_bridges)
+  14. [Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses](#14-embedded-internal-truss-wall-infill--vertical-stability-buttresses)
+  15. [Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode](#15-multi-wall--solid-continuous-fermat-helix-spiral-vase-mode)
 - **Part IV — Rafts, Supports & Travel Physics**
-  14. [Engineered Anti-Warp Rafts](#14-engineered-anti-warp-rafts)
-  15. [Combine Overlapping Supports Between Objects](#15-combine-overlapping-supports-between-objects)
-  16. [Dedicated Support Process Preset & Decoupled Support Dynamics](#16-dedicated-support-process-preset--decoupled-support-dynamics)
-  17. [Physics-Aware Travel Optimization Suite](#17-physics-aware-travel-optimization-suite)
+  16. [Engineered Anti-Warp Rafts](#16-engineered-anti-warp-rafts)
+  17. [Combine Overlapping Supports Between Objects](#17-combine-overlapping-supports-between-objects)
+  18. [Dedicated Support Process Preset & Decoupled Support Dynamics](#18-dedicated-support-process-preset--decoupled-support-dynamics)
+  19. [Physics-Aware Travel Optimization Suite](#19-physics-aware-travel-optimization-suite)
 - **Part V — Calibration Studios, Bambu Lab A1 Tools, Costing & Viewport UX**
-  18. [Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator](#18-bambu-lab-a1-start-sequence-studio--full-3d-bedslinger-simulator)
-  19. [Top Surface Optimizer Calibration Helper (Box-Behnken RSM + Bayesian GP)](#19-top-surface-optimizer-calibration-helper-box-behnken-rsm--bayesian-gp)
-  20. [Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog](#20-bambu-lab-a1--a1-mini-offline-hms-error-code-catalog)
-  21. [Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View](#21-currency-aware-cost-estimation-printer-power-cost--customers-order-view)
-  22. [Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets](#22-customizable-3d-viewport-navigation-pivot-policies--cad-presets)
-  23. [Add/Remove Filament Dialog Fast Load & Responsive Cancellation](#23-addremove-filament-dialog-fast-load--responsive-cancellation)
+  20. [Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator](#20-bambu-lab-a1-start-sequence-studio--full-3d-bedslinger-simulator)
+  21. [Universal Bayesian Parameter Studio (ARD GP + Contextual BO)](#21-universal-bayesian-parameter-studio-ard-gp--contextual-bo)
+  22. [Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog](#22-bambu-lab-a1--a1-mini-offline-hms-error-code-catalog)
+  23. [Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View](#23-currency-aware-cost-estimation-printer-power-cost--customers-order-view)
+  24. [Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets](#24-customizable-3d-viewport-navigation-pivot-policies--cad-presets)
+  25. [Add/Remove Filament Dialog Fast Load & Responsive Cancellation](#25-addremove-filament-dialog-fast-load--responsive-cancellation)
 
 ---
 
@@ -170,9 +172,22 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
 
 ---
 
-## Part III — Surface Fill Patterns, Overhangs, Infill & Spiral Vase
+### 8. Ironing "Ignore Individual Thin Tops" Filter (`ironing_ignore_thin_tops`)
 
-### 8. Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns
+**Problem solved:** Ironing small standalone thin top rims, narrow vertical ribs, or tiny embossed text often overheats and smears crisp edges—yet simply shrinking ironing area globally would also clip narrow tabs attached to a large flat top panel.
+
+| UI Label | UI Path | Config Key | Type | Default | Range |
+|---|---|---|---|---|---|
+| **Ignore individual thin tops** | `Quality → Ironing` | `ironing_ignore_thin_tops` | Boolean | `false` | `true` / `false` |
+| **Minimum individual top width** | `Quality → Ironing` | `ironing_min_top_width` | Float (mm) | `2.0` | `0.1 – 100.0 mm` |
+
+**How it works:** Unions touching top surfaces on the layer into connected islands first (pre-inset), then tests each island's maximum inscribed width via round morphological erosion (`-0.5 × ironing_min_top_width`). Standalone islands narrower than the threshold everywhere are skipped, while thin projections connected to a wider top surface on the same layer are ironed in full.
+
+---
+
+## Part III — Surface Fill Patterns, Overhangs, Bridges, Infill & Spiral Vase
+
+### 9. Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns
 
 **Problem solved:** Traditional concentric fills trap excess plastic and heat at the center ring (creating a raised pillow/pimple), while standard rectilinear ironing can accumulate heat along narrow runs or leave awkward diagonal crossings on complex brackets.
 
@@ -188,7 +203,7 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 
 ---
 
-### 9. Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density
+### 10. Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density
 
 **Problem solved:** Standard linear bridging fails on curved, cantilevered, or 90° overhangs that lack an opposing anchor wall.
 
@@ -205,7 +220,7 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 
 ---
 
-### 10. Granular Overhang Wall Controls (Per-Island Override)
+### 11. Granular Overhang Wall Controls (Per-Island Override)
 
 **Problem solved:** Global `Inner/Outer/Inner` delivers superior vertical wall sheen and dimensional accuracy, but causes outer overhang walls to droop when printed before inner support walls.
 
@@ -220,7 +235,7 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 
 ---
 
-### 11. Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter
+### 12. Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter
 
 **Problem solved:** Floating cutout walls sometimes fail to defer until after bridging because a single grazing corner touches a lower wall, and thin bridge collars around cutouts often generate jagged sawtooth zigzags.
 
@@ -234,7 +249,36 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 
 ---
 
-### 12. Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses
+### 13. Scanline-Partitioned Length-Tiered Bridge Profiles (`enable_length_tiered_bridges`)
+
+**Problem solved:** A single bridge profile forces an awkward compromise: settings tuned for long `30–50 mm` spans (low flow, slow speed, sudden 100% fan blasts) starve or snap short `<= 5 mm` gaps (which finish faster than the cooling fan can even spin up), while settings tuned for short spans sag badly across long gaps.
+
+#### Global Controls (`Quality → Bridging`)
+| UI Label | Config Key | Default | Range | Purpose |
+|---|---|---|---|---|
+| **Enable length-tiered bridges** | `enable_length_tiered_bridges` | `false` | Boolean | Activates scanline partitioning into Short, Medium, and Long bridge tiers. |
+| **Apply length tiers to internal bridges** | `bridge_tier_apply_to_internal` | `false` | Boolean | Extends span partitioning and tier settings to internal bridges over sparse infill. |
+| **Short bridge max span** | `bridge_tier_short_max_len` | `5.0 mm` | `0.5 – 100.0 mm` | Spans `<=` this length use the **Short** tier. |
+| **Medium bridge max span** | `bridge_tier_medium_max_len` | `20.0 mm` | `1.0 – 300.0 mm` | Spans between Short max and this length use **Medium**; longer spans use **Long**. |
+| **Bridge tier fan pre-spin** | `bridge_fan_prespin_ms` | `0 ms` | `0 – 1500 ms` | Lookahead time to spin up the cooling fan *before* entering a tiered bridge requesting higher fan speed. |
+
+#### Per-Tier Settings (`short`, `medium`, `long` — `0` inherits base bridge setting)
+| Parameter | Config Key Pattern | Short Default | Medium Default | Long Default |
+|---|---|---|---|---|
+| **Speed** | `bridge_<tier>_speed` | `80 mm/s` | `50 mm/s` | `30 mm/s` |
+| **Flow ratio** | `bridge_<tier>_flow` | `1.00` | `0.95` | `0.85` |
+| **Density** | `bridge_<tier>_density` | `100%` | `100%` | `95%` (up to `150%`) |
+| **Line width** | `bridge_<tier>_line_width` | `0` (inherit) | `0` (inherit) | `0` (inherit) |
+| **Acceleration** | `bridge_<tier>_acceleration` | `0` (inherit) | `0` (inherit) | `0` (inherit) |
+| **Fan speed** | `bridge_<tier>_fan_speed` | `-1` (keep base fan) | `80%` | `100%` |
+| **Thick bridges** | `bridge_<tier>_thick_bridges` | `false` | `true` | `true` |
+
+**How it works:** Rotates each unsupported bridge along its detected `bridge_angle`, measures local chord spans along scanlines with hysteresis + minimum-band smoothing (leaving uniform single-tier bridges geometrically untouched), and emits independent fill spacing, speed, acceleration, and parameterized cooling markers (`;_BRIDGE_TIER_FAN_START`) with optional lookahead pre-spin.  
+*(Full design doc: [`docs/HLSD/length-tiered-bridges.md`](HLSD/length-tiered-bridges.md) · Pairs directly with **Feature 21's Multi-Length Bridges** Bayesian template for 1-click auto-tuning!)*
+
+---
+
+### 14. Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses
 
 #### Internal Truss-Wall Infill (`truss_wall`)
 Selectable under **`Strength → Sparse infill pattern → Truss Wall`**. Generates a boolean-unioned 2D truss rib network with **true continuous multi-loop perimeter walls** around every rib and void pocket—eliminating crossing-extrusion nozzle collisions while delivering CAD-cutout structural stiffness.
@@ -260,7 +304,7 @@ Under **`Support → Support`**, automatically braces tall, thin, high-aspect-ra
 
 ---
 
-### 13. Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode
+### 15. Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode
 
 **Problem solved:** Standard Spiral Vase mode is limited to a single fragile wall. OrcaSlicer Godmode introduces continuous Fermat-helical multi-wall and full solid-to-center spiralization with **zero vertical seams, zero retractions, zero wall-crossing collisions, exact `1.0 × layer_height` Z climb on every wall, and brick-layer vertical staggering**.
 
@@ -277,7 +321,7 @@ Under **`Support → Support`**, automatically braces tall, thin, high-aspect-ra
 
 ## Part IV — Rafts, Supports & Travel Physics
 
-### 14. Engineered Anti-Warp Rafts
+### 16. Engineered Anti-Warp Rafts
 
 Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD-grade raft structures under **`Support → Raft`**:
 
@@ -296,7 +340,7 @@ Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD
 
 ---
 
-### 15. Combine Overlapping Supports Between Objects
+### 17. Combine Overlapping Supports Between Objects
 
 | UI Label | UI Path | Config Key | Default |
 |---|---|---|---|
@@ -306,7 +350,7 @@ Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD
 
 ---
 
-### 16. Dedicated Support Process Preset & Decoupled Support Dynamics
+### 18. Dedicated Support Process Preset & Decoupled Support Dynamics
 
 **Problem solved:** Slow, high-quality model profiles (low acceleration, conservative filament max volumetric speed, minimum layer time cooling slowdowns) needlessly slow down disposable support towers.
 
@@ -323,7 +367,7 @@ Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD
 
 ---
 
-### 17. Physics-Aware Travel Optimization Suite
+### 19. Physics-Aware Travel Optimization Suite
 
 Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours using real trapezoidal acceleration kinematics and retraction cost modeling:
 
@@ -341,7 +385,7 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 
 ## Part V — Calibration Studios, Bambu Lab A1 Tools, Costing & Viewport UX
 
-### 18. Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator
+### 20. Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator
 
 **Entry points:**
 - Top menu: **Calibration → Start Sequence Studio & 3D Simulator**
@@ -357,25 +401,35 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 
 ---
 
-### 19. Top Surface Optimizer Calibration Helper (Box-Behnken RSM + Bayesian GP)
+### 21. Universal Bayesian Parameter Studio (ARD GP + Contextual BO)
 
-**Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate.
+**Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** (opens **Universal Bayesian Parameter Studio**) or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate and is backed by the pure C++ `libslic3r::BayesianOptimizer` engine.
 
-**3-Step Closed-Loop Workflow:**
-1. **Round 1 (Box-Behnken Design):** Generates a 13-tile 3-factor experimental grid across **Top Surface Line Width** (`top_surface_line_width`), **Top Solid Infill Flow Ratio** (`top_solid_infill_flow_ratio`), and **Top Surface Speed** (`top_surface_speed`), automatically spawned on the plate as `TSO_01`…`TSO_13` with ironing disabled.
-2. **Score & Inspect:** Print the plate, score each tile visually/tactilely, and inspect the fitted 10-term quadratic Response Surface Model (\(R^2\) + 2D contour heatmaps).
-3. **Bayesian Optimization Rounds:** Uses a Matérn-5/2 Gaussian Process surrogate (Expected Improvement / UCB + Kriging Believer) to propose tight follow-up tile batches until you converge—then apply the winning settings directly to your active Process preset in one click (sessions auto-save to `data_dir()/top_surface_optimizer_session.json`).
+#### 5 Built-In Calibration Templates
+| Template | Tuned Parameters | Specimen Type | Special Capability |
+|---|---|---|---|
+| **Top Surface** | `top_surface_line_width`, `top_solid_infill_flow_ratio`, `top_surface_speed` | Flat Tile (`13`-tile Box-Behnken Round 1) | Backward compatible with existing saved sessions. |
+| **Multi-Length Bridges** | `bridge_speed`, `bridge_flow`, `bridge_density`, `bridge_fan_speed` + context `bridge_span_mm` (`5, 15, 30, 50 mm`) | Multi-Span Bridge Comb | **Contextual BO:** score each span per coupon, then 1-click **Derive & Apply Short / Medium / Long Bridge Tiers** directly into Feature 13! |
+| **Ironing** | `ironing_flow`, `ironing_speed`, `ironing_spacing` | Flat Tile | Rapid multi-factor ironing surface finish tuning. |
+| **Overhangs** | `overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed` | Flat Tile or Clone Selected Model | Tune overhang speeds & cooling directly on your actual part. |
+| **Custom (Any Parameter)** | Pick any **1–8** `PrintConfig` process, object, or filament keys (Continuous, Integer, or Categorical) | Flat Tile, Bridge Comb, or **Clone Selected Model** | Universal Bayesian tuning for literally any parameter combination in OrcaSlicer. |
+
+**How the C++ ARD GP engine works:**
+1. **Dimension-Adaptive DoE:** Generates a stratified grid (`D=1`), Central Composite Design (`D=2`), Box-Behnken (`D=3`), or deterministic Sobol sequence (`D >= 4`) for Round 1 and spawns labeled specimens with per-object overrides on the active plate.
+2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales via log marginal likelihood (automatically focusing future tests on parameters that matter most) with Cholesky jitter stabilization and interactive 2D contour slices.
+3. **Kriging Believer Parallel Batching & 1-Click Apply:** Proposes diverse follow-up plates via Expected Improvement / UCB (aggregating across all context spans when contextual BO is active), auto-saves sessions to `data_dir()/top_surface_optimizer_session.json`, and writes winning settings directly into your active Process / Filament presets via `ConfigParamBridge`.  
+*(Full design doc: [`docs/HLSD/bayesian-optimizer.md`](HLSD/bayesian-optimizer.md))*
 
 ---
 
-### 20. Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog
+### 22. Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog
 
 - Bundles **5,233 verified HMS codes** and **1,089 `device_error` codes** locally in `resources/hms/` (`hms_en_039.json`, `hms_en_030.json`, `hms_action_039.json`, `hms_action_030.json`) for serial prefixes `"039"` (A1) and `"030"` (A1 Mini).
 - Resolves error messages instantaneously in **LAN-only / offline** environments without cloud sync, normalizes hex codes, cross-falls back to `"039"`, and decodes unknown Bambu HMS / `print_error` hex payloads into human-readable module/subsystem/severity descriptions instead of `"Unknown error."`.
 
 ---
 
-### 21. Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View
+### 23. Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View
 
 Turn your G-code Preview into a complete quoting & job-costing dashboard without ever invalidating sliced G-code:
 - **Filament Settings → Notes → Filament Cost:** `filament_cost` + `filament_cost_currency` (`USD`, `EUR`, `PHP`, `GBP`, `JPY`, `CAD`, `AUD`, `CNY`, `CHF`, `KRW`, `INR`, `SGD`, `MYR`, `THB`, `BRL`, `MXN`, or any custom currency code).
@@ -385,7 +439,7 @@ Turn your G-code Preview into a complete quoting & job-costing dashboard without
 
 ---
 
-### 22. Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets
+### 24. Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets
 
 Configure under **`Preferences → Control → Camera`** (applies across Prepare, Preview, and Assemble canvases):
 - **Built-in CAD Presets:** `OrcaSlicer Default`, `SketchUp`, `Fusion 360`, `Blender`, `SolidWorks`, `Tinkercad`, and `Custom` (with inline **Reset Preset**).
@@ -395,7 +449,7 @@ Configure under **`Preferences → Control → Camera`** (applies across Prepare
 
 ---
 
-### 23. Add/Remove Filament Dialog Fast Load & Responsive Cancellation
+### 25. Add/Remove Filament Dialog Fast Load & Responsive Cancellation
 
 Eliminates unnecessary full-disk vendor rescans when opening **Add/Remove Filaments** once `OrcaFilamentLibrary` is already loaded in memory, and checks cancellation tokens immediately across every loading loop so cancelling or closing the dialog never stalls the UI thread.
 

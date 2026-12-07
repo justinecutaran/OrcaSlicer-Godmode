@@ -1,15 +1,21 @@
 ---
-description: Automatically commit (and push to godmode) every verified fix in this project
+description: Automatically update docs and commit (and push to godmode) every verified fix or addition in this project
 alwaysApply: true
 ---
 
-# Commit Every Verified Fix
+# Keep Docs Updated & Commit Every Verified Fix
 
-For this project (`OrcaSlicer-Godmode`), always create a focused git commit after implementing and verifying a fix or change—do not wait to be asked (this overrides any general "do not commit unless asked" default).
+For this project (`OrcaSlicer-Godmode`), always update all relevant documentation and create a focused git commit after implementing and verifying any fix, feature, or change—do not wait to be asked (this overrides any general "do not commit unless asked" default).
 
 ## Rules
 
-1. **Verify first**: Build and verify the fix (tests and/or app launch as appropriate) before committing.
-2. **Stage only intentional changes**: Stage only the files belonging to the fix (`git add <files>`). Never sweep in untracked scratch/local files (e.g. `print/`, `scale_xy.py`) or secrets.
-3. **Focused commits**: One clear, descriptive commit per fix explaining the root cause and change.
-4. **Push to `godmode`**: When on branch `godmode`, push the commit to remote `godmode` (`git push godmode godmode`) so `justinecutaran/OrcaSlicer-Godmode` stays in sync. Never push to upstream `origin` (`OrcaSlicer/OrcaSlicer`).
+1. **Verify first**: Build and verify the fix or feature (Catch2 tests, Node tests, and/or app launch as appropriate) before committing.
+2. **Update documentation immediately** (in the same commit or immediately following verification):
+   - **`CUSTOM_FEATURES.md`**: Add or update the feature entry (settings, UI paths, config keys, key files, tests) or note notable behavioral fixes.
+   - **`docs/GODMODE_FEATURES_GUIDE.md`**: Add or update the user-facing documentation, setting tables, workflows, and Table of Contents.
+   - **`README.md`**: Keep the custom feature count and Highlights table in sync.
+   - **`docs/OrcaSlicer_Godmode_Features_Guide.pdf`**: Regenerate the PDF whenever `docs/GODMODE_FEATURES_GUIDE.md` changes by running `python scripts/generate_godmode_pdf.py`.
+   - **`docs/HLSD/<subsystem>.md`**: Add or update a concise high-level design doc when introducing or changing a non-trivial slicing/architecture subsystem.
+3. **Stage only intentional changes**: Stage only the files belonging to the fix and its documentation (`git add <files>`). Never sweep in untracked scratch/local files (e.g. `print/`, `scale_xy.py`) or secrets.
+4. **Focused commits**: One clear, descriptive commit per fix/feature explaining the root cause and change.
+5. **Push to `godmode`**: When on branch `godmode`, push the commit to remote `godmode` (`git push godmode godmode`) so `justinecutaran/OrcaSlicer-Godmode` stays in sync. Never push to upstream `origin` (`OrcaSlicer/OrcaSlicer`).
