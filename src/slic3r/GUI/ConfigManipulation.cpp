@@ -447,9 +447,9 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
         is_msg_dlg_already_exist = false;
     }
 
-    if (config->option<ConfigOptionFloat>("elefant_foot_compensation")->value > 1)
+    if (config->option<ConfigOptionFloat>("elefant_foot_compensation")->value > 5.0)
     {
-        const wxString msg_text = _(L("The elephant foot compensation value is too large.\nIf there are significant elephant foot issues, please check other settings.\nThe bed temperature may be too high, for example.\n\nThe value will be reset to 0."));
+        const wxString msg_text = _(L("The elephant foot compensation value is too large (> 5 mm).\nIf there are significant elephant foot issues, please check other settings.\nThe bed temperature may be too high, for example.\n\nThe value will be reset to 0."));
         MessageDialog dialog(m_msg_dlg_parent, msg_text, "", wxICON_WARNING | wxOK);
         DynamicPrintConfig new_conf = *config;
         is_msg_dlg_already_exist = true;
@@ -855,6 +855,13 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // hide the whole line otherwise.
     toggle_line("gyroid_optimized", have_infill && pattern == ipGyroid && !have_adaptive_infill, -1, _L("Select Gyroid infill with nonzero sparse infill density and disable adaptive density to use this setting."));
 
+    // Configurable Truss-Wall Infill options only apply when Sparse infill pattern is Truss Wall.
+    const bool is_truss_wall = have_infill && pattern == ipTrussWall;
+    const wxString truss_wall_reason = _L("Select Truss Wall sparse infill pattern with nonzero sparse infill density to use this setting.");
+    for (auto el : { "truss_infill_wall_loops", "truss_infill_angle", "truss_infill_cell_size",
+                     "truss_infill_chord_ties", "truss_infill_boundary_wall", "truss_infill_z_shift" })
+        toggle_line(el, is_truss_wall, -1, truss_wall_reason);
+
     // If there is infill, enable/disable fill_multiline according to whether the pattern supports multiline infill.
     if (have_infill) {
         toggle_field("fill_multiline", have_multiline_infill_pattern, -1, _L("The selected sparse infill pattern does not support multiline infill."));
@@ -891,9 +898,18 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("infill_complete_top", have_infill && is_3Dhoneycomb, -1, _L("Select 3D Honeycomb infill with nonzero sparse infill density to use this setting."));
 
     bool has_spiral_vase         = config->opt_bool("spiral_mode");
+    bool has_spiral_solid        = config->opt_bool("spiral_mode_solid");
+    bool has_multi_wall_spiral   = has_spiral_vase && (config->opt_int("spiral_mode_walls") > 1 || has_spiral_solid);
     const wxString spiral_mode_reason = _L("Enable spiral vase mode to use this setting.");
-    toggle_line("spiral_mode_smooth", has_spiral_vase, -1, spiral_mode_reason);
-    toggle_line("spiral_mode_max_xy_smoothing", has_spiral_vase && config->opt_bool("spiral_mode_smooth"), -1, _L("Enable spiral vase mode and spiral smoothing to use this setting."));
+    toggle_line("spiral_mode_walls", has_spiral_vase && !has_spiral_solid, -1,
+                has_spiral_solid ? _L("Disable solid spiral to center to set a fixed wall count.") : spiral_mode_reason);
+    toggle_line("spiral_mode_solid", has_spiral_vase, -1, spiral_mode_reason);
+    toggle_line("spiral_mode_blend_length", has_multi_wall_spiral, -1,
+                _L("Enable spiral vase mode with multiple walls or solid spiral to use this setting."));
+    toggle_line("spiral_mode_smooth", has_spiral_vase && !has_multi_wall_spiral, -1,
+                has_multi_wall_spiral ? _L("Multi-wall Fermat spiral uses its own tangent wall transitions instead of Smooth Spiral.") : spiral_mode_reason);
+    toggle_line("spiral_mode_max_xy_smoothing", has_spiral_vase && !has_multi_wall_spiral && config->opt_bool("spiral_mode_smooth"), -1,
+                has_multi_wall_spiral ? _L("Multi-wall Fermat spiral uses its own tangent wall transitions instead of Smooth Spiral.") : _L("Enable spiral vase mode and spiral smoothing to use this setting."));
     toggle_line("spiral_starting_flow_ratio", has_spiral_vase, -1, spiral_mode_reason);
     toggle_line("spiral_finishing_flow_ratio", has_spiral_vase, -1, spiral_mode_reason);
     bool has_top_shell_layers = config->opt_int("top_shell_layers") > 0 || (has_spiral_vase && config->opt_int("bottom_shell_layers") > 1);
@@ -1008,6 +1024,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_field("brim_object_gap", have_brim, -1, brim_reason);
     // Both are first-layer-only concepts that the belt path cannot honour.
     const wxString flat_bed_brim_reason = _L("Enable a brim on a printer without a tilted belt to use this setting.");
+    toggle_field("brim_height", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
     toggle_field("brim_use_efc_outline", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
     toggle_field("combine_brims", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
     bool have_brim_width = have_brim && config->opt_enum<BrimType>("brim_type") != btAutoBrim &&
@@ -1047,11 +1064,35 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
 
     // Hide Elephant foot compensation layers if elefant_foot_compensation is not enabled
     // xgettext:no-c-format, no-boost-format
-    toggle_line("elefant_foot_compensation_layers", config->opt_float("elefant_foot_compensation") > 0 || config->option<ConfigOptionPercent>("elefant_foot_layers_density")->get_abs_value(1.0f) < 1.0f, -1, _L("Enable elephant foot compensation or set elephant foot layer density below 100% to use this setting."));
+    const bool have_efc_comp = config->opt_float("elefant_foot_compensation") > 0. ||
+                               (config->opt_bool("elefant_foot_separate_contour_hole") && config->opt_float("elefant_foot_hole_compensation") != 0.);
+    const bool have_efc_height = config->opt_float("elefant_foot_compensation_height") > 0.;
+    toggle_line("elefant_foot_compensation_layers", !have_efc_height && (have_efc_comp || config->option<ConfigOptionPercent>("elefant_foot_layers_density")->get_abs_value(1.0f) < 1.0f), -1, _L("Enable elephant foot compensation (with height set to 0) or set elephant foot layer density below 100% to use this setting."));
+    toggle_line("elefant_foot_compensation_height", have_efc_comp, -1, _L("Enable elephant foot compensation to set compensation height."));
+    toggle_line("elefant_foot_hole_compensation", config->opt_bool("elefant_foot_separate_contour_hole"), -1, _L("Enable Separate outer contour and hole compensation to adjust hole compensation independently."));
+    toggle_line("elefant_foot_compensation_profile", have_efc_comp && (have_efc_height || config->opt_int("elefant_foot_compensation_layers") > 1), -1, _L("Set elephant foot compensation height > 0 or layers > 1 to choose a taper profile."));
 
     bool have_raft = config->opt_int("raft_layers") > 0 && !is_belt_printer;
     if (is_belt_printer)
         toggle_field("raft_layers", false, -1, _L("Rafts are unavailable for belt printers."));
+    const wxString raft_reason = _L("Set raft layers > 0 to edit this setting.");
+    toggle_field("raft_corner_radius", have_raft && !config->opt_bool("raft_circular"), -1,
+                 !have_raft ? raft_reason : _L("Disable Circular raft footprint to edit corner rounding radius."));
+    toggle_field("raft_circular", have_raft, -1, raft_reason);
+    toggle_field("raft_first_layer_relief", have_raft, -1, raft_reason);
+    const auto raft_relief = config->opt_enum<RaftFirstLayerRelief>("raft_first_layer_relief");
+    toggle_field("raft_first_layer_relief_margin", have_raft && (raft_relief == rflrCenterHollow || raft_relief == rflrCenterAndCross), -1, _L("Select Center hollow raft relief to edit rim margin."));
+    toggle_field("raft_first_layer_relief_slot_width", have_raft && (raft_relief == rflrCrossX || raft_relief == rflrCenterAndCross), -1, _L("Select Cross X raft relief to edit slot width."));
+    toggle_field("raft_contact_style", have_raft, -1, raft_reason);
+    const auto raft_contact = config->opt_enum<RaftContactStyle>("raft_contact_style");
+    toggle_field("raft_strut_width", have_raft && raft_contact != rcsStandard, -1, _L("Select Breakaway struts or Velcro rows raft contact style to edit strut width."));
+    toggle_field("raft_strut_spacing", have_raft && raft_contact != rcsStandard, -1, _L("Select Breakaway struts or Velcro rows raft contact style to edit strut spacing."));
+
+    const bool have_stability = config->opt_bool("support_vertical_stability");
+    const wxString stability_reason = _L("Enable Vertical stability buttresses to edit this setting.");
+    toggle_field("support_stability_min_aspect_ratio", have_stability, -1, stability_reason);
+    toggle_field("support_stability_height_ratio", have_stability, -1, stability_reason);
+    toggle_field("support_stability_buttress_width", have_stability, -1, stability_reason);
     bool have_support_material = config->opt_bool("enable_support") || have_raft;
     const wxString enable_support_reason = _L("Enable support to edit this setting.");
     const wxString support_reason = is_belt_printer ? enable_support_reason :
@@ -1147,9 +1188,25 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
                  !have_support_material ? support_reason : _L("Add a raft or choose a tree support style other than Slim or Strong to edit first layer expansion."));
 
     bool has_ironing = (config->opt_enum<IroningType>("ironing_type") != IroningType::NoIroning);
-    for (auto el : { "ironing_pattern", "ironing_flow", "ironing_spacing", "ironing_angle", "ironing_inset", "ironing_angle_fixed" })
+    for (auto el : { "ironing_pattern", "ironing_flow", "ironing_spacing", "ironing_angle", "ironing_inset", "ironing_hole_inset", "ironing_angle_fixed",
+                     "ironing_elefant_foot_compensation", "ironing_elefant_foot_separate_contour_hole" })
         toggle_line(el, has_ironing, -1, _L("Enable ironing to use this setting."));
-    bool has_rectilinear_ironing = (config->opt_enum<InfillPattern>("ironing_pattern") == InfillPattern::ipRectilinear);
+    const bool have_iron_efc_comp = has_ironing &&
+        (config->opt_float("ironing_elefant_foot_compensation") > 0. ||
+         (config->opt_bool("ironing_elefant_foot_separate_contour_hole") && config->opt_float("ironing_elefant_foot_hole_compensation") != 0.));
+    const bool have_iron_efc_height = config->opt_float("ironing_elefant_foot_height") > 0.;
+    toggle_line("ironing_elefant_foot_layers", have_iron_efc_comp && !have_iron_efc_height, -1,
+                _L("Enable ironing elephant foot compensation (with height set to 0) to use this setting."));
+    toggle_line("ironing_elefant_foot_height", have_iron_efc_comp, -1,
+                _L("Enable ironing elephant foot compensation to set compensation depth height."));
+    toggle_line("ironing_elefant_foot_hole_compensation", has_ironing && config->opt_bool("ironing_elefant_foot_separate_contour_hole"), -1,
+                _L("Enable ironing and Separate ironing contour and hole compensation to adjust hole compensation independently."));
+    toggle_line("ironing_elefant_foot_profile", have_iron_efc_comp && (have_iron_efc_height || config->opt_int("ironing_elefant_foot_layers") > 1), -1,
+                _L("Set ironing elephant foot height > 0 or layers > 1 to choose a taper profile."));
+    const InfillPattern ironing_pat = config->opt_enum<InfillPattern>("ironing_pattern");
+    bool has_rectilinear_ironing = (ironing_pat == InfillPattern::ipRectilinear ||
+                                    ironing_pat == InfillPattern::ipCornerWavefront ||
+                                    ironing_pat == InfillPattern::ipBilateralRectilinear);
     for (auto el : {"ironing_angle", "ironing_angle_fixed"})
         toggle_field(el, has_ironing && has_rectilinear_ironing, -1, _L("Enable ironing with the Rectilinear pattern to edit ironing angles."));
     
@@ -1230,6 +1287,9 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
 
     bool have_avoid_crossing_perimeters = config->opt_bool("reduce_crossing_wall");
     toggle_line("max_travel_detour_distance", have_avoid_crossing_perimeters, -1, _L("Enable avoiding crossing walls to edit the maximum travel detour distance."));
+    toggle_line("travel_opt_shortcut_detours", have_avoid_crossing_perimeters, -1, _L("Enable avoiding crossing walls to simplify wall-avoidance detours."));
+    const bool time_retract_travel = config->option<ConfigOptionEnum<TravelOptMode>>("travel_opt_mode")->value == TravelOptMode::TimeAndRetraction;
+    toggle_line("travel_opt_retract_penalty", time_retract_travel, -1, _L("Select Time & Retraction travel optimization to adjust the retraction travel penalty."));
 
     bool has_set_other_flow_ratios = config->opt_bool("set_other_flow_ratios");
     for (auto el : {"first_layer_flow_ratio", "outer_wall_flow_ratio", "inner_wall_flow_ratio", "overhang_flow_ratio", "sparse_infill_flow_ratio", "internal_solid_infill_flow_ratio", "gap_fill_flow_ratio", "support_flow_ratio", "support_interface_flow_ratio"})
@@ -1304,6 +1364,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     bool has_overhang_reverse     = config->opt_bool("overhang_reverse");
     bool allow_overhang_reverse   = !has_spiral_vase;
     toggle_line("unsupported_wall_last", has_detect_overhang_wall, -1, _L("Enable overhang wall detection to use this setting."));
+    toggle_line("unsupported_wall_threshold", has_detect_overhang_wall && config->opt_bool("unsupported_wall_last"), -1, _L("Enable Print unsupported walls last to adjust the overhang threshold."));
     toggle_line("overhang_reverse", allow_overhang_reverse, -1, _L("Reverse overhang direction is unavailable in spiral vase mode."));
     toggle_line("overhang_reverse_internal_only", allow_overhang_reverse && has_overhang_reverse, -1, _L("Disable spiral vase mode and enable reverse overhang direction to use this setting."));
     bool has_overhang_reverse_internal_only = config->opt_bool("overhang_reverse_internal_only");
@@ -1313,6 +1374,18 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
         apply(config, &new_conf);
     }
     toggle_line("overhang_reverse_threshold", has_detect_overhang_wall && allow_overhang_reverse && has_overhang_reverse && !has_overhang_reverse_internal_only, -1, _L("Enable overhang wall detection and reverse overhang direction, disable spiral vase mode, and turn off reversing internal perimeters only."));
+
+    const bool has_overhang_wall_override = config->opt_enum<OverhangWallOrder>("overhang_wall_order") != owoDefault ||
+                                            config->opt_float("overhang_wall_flow_ratio") > 0.;
+    toggle_line("overhang_wall_min_width", has_overhang_wall_override, -1, _L("Select an Overhang wall order or set Overhang wall flow ratio > 0 to configure threshold width."));
+    toggle_line("overhang_wall_min_angle", has_overhang_wall_override, -1, _L("Select an Overhang wall order or set Overhang wall flow ratio > 0 to configure threshold angle."));
+
+    const bool has_wave_overhangs = config->opt_bool("enable_wave_overhangs");
+    const wxString wave_reason = _L("Enable Wave overhangs to edit this setting.");
+    toggle_line("wave_overhang_spacing_ratio", has_wave_overhangs, -1, wave_reason);
+    toggle_line("wave_overhang_max_distance", has_wave_overhangs, -1, wave_reason);
+    toggle_line("wave_overhang_flow_ratio", has_wave_overhangs, -1, wave_reason);
+    toggle_line("wave_overhang_speed", has_wave_overhangs, -1, wave_reason);
     toggle_line("timelapse_type", is_BBL_Printer, -1, _L("This setting requires a Bambu Lab printer."));
 
 

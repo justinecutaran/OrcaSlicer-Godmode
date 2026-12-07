@@ -98,10 +98,107 @@ std::vector<std::pair<size_t, bool>> chain_segments_closest_point(std::vector<En
 	return out;
 }
 
+// Physics-calibrated travel cost evaluation helpers.
+namespace {
+
+bool segments_properly_intersect(const Vec2d &a, const Vec2d &b, const Vec2d &c, const Vec2d &d)
+{
+    auto cross = [](const Vec2d &u, const Vec2d &v) { return u.x() * v.y() - u.y() * v.x(); };
+    const Vec2d ab = b - a;
+    const Vec2d cd = d - c;
+    const double d1 = cross(ab, c - a);
+    const double d2 = cross(ab, d - a);
+    const double d3 = cross(cd, a - c);
+    const double d4 = cross(cd, b - c);
+    return ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) &&
+           ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0));
+}
+
+bool segment_intersects_polygon_boundary(const Vec2d &a, const Vec2d &b, const Polygon &poly)
+{
+    const size_t n = poly.points.size();
+    if (n < 2)
+        return false;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec2d c = poly.points[i].cast<double>();
+        const Vec2d d = poly.points[(i + 1) % n].cast<double>();
+        if (segments_properly_intersect(a, b, c, d))
+            return true;
+    }
+    return false;
+}
+
+bool segment_inside_expolygons(const Vec2d &a, const Vec2d &b, const ExPolygons &region)
+{
+    const Point pa(coord_t(std::llround(a.x())), coord_t(std::llround(a.y())));
+    const Point pb(coord_t(std::llround(b.x())), coord_t(std::llround(b.y())));
+    const Point pm(coord_t(std::llround(0.5 * (a.x() + b.x()))), coord_t(std::llround(0.5 * (a.y() + b.y()))));
+    for (const ExPolygon &ex : region) {
+        const BoundingBox bb = get_extents(ex.contour);
+        if (!bb.contains(pa) || !bb.contains(pb))
+            continue;
+        if (!ex.contains(pm))
+            continue;
+        if (segment_intersects_polygon_boundary(a, b, ex.contour))
+            continue;
+        bool hits_hole = false;
+        for (const Polygon &hole : ex.holes) {
+            if (segment_intersects_polygon_boundary(a, b, hole)) {
+                hits_hole = true;
+                break;
+            }
+        }
+        if (!hits_hole)
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+double TravelCostModel::time_for_distance(double d_scaled) const
+{
+    if (d_scaled <= 0.0)
+        return 0.0;
+    if (this->is_euclidean())
+        return d_scaled;
+    const double d      = unscale<double>(d_scaled);
+    const double v      = this->travel_speed_mm_s;
+    const double a      = std::max(this->travel_accel_mm_s2, 100.0);
+    const double d_ramp = (v * v) / a;
+    if (d <= d_ramp)
+        return 2.0 * std::sqrt(d / a);
+    return (d / v) + (v / a);
+}
+
+double TravelCostModel::edge_cost(const Vec2d *a, const Vec2d *b) const
+{
+    if (a == nullptr || b == nullptr)
+        return 0.0;
+    const double d_scaled = (*a - *b).norm();
+    if (this->is_euclidean())
+        return d_scaled;
+    double cost = this->time_for_distance(d_scaled);
+    if (d_scaled >= this->retract_min_travel_scaled) {
+        if (this->infill_region != nullptr && !this->infill_region->empty()) {
+            if (!segment_inside_expolygons(*a, *b, *this->infill_region))
+                cost += this->retract_penalty_s + this->wall_cross_penalty_s;
+        } else {
+            cost += this->retract_penalty_s;
+        }
+    }
+    return cost;
+}
+
 // The shortest chain over every order and allowed reversal, by dynamic programming over the subsets of segments, so only
 // for a few of them. end_points holds the first and the last point of each segment; the chain starts at start when given
-// and its end is free. Return index and "reversed" flag.
-static std::vector<std::pair<size_t, bool>> chain_segments_exact(const std::vector<Vec2d> &end_points, const std::vector<char> &could_reverse, const Vec2d *start)
+// and ends near end_near when given (free otherwise). Return index and "reversed" flag.
+static std::vector<std::pair<size_t, bool>> chain_segments_exact(
+    const std::vector<Vec2d> &end_points,
+    const std::vector<char>  &could_reverse,
+    const Vec2d              *start,
+    const Vec2d              *end_near   = nullptr,
+    const TravelCostModel    *cost_model = nullptr)
 {
 	const size_t n = could_reverse.size();
 	assert(n >= 1 && n <= 12 && end_points.size() == 2 * n);
@@ -111,9 +208,14 @@ static std::vector<std::pair<size_t, bool>> chain_segments_exact(const std::vect
 	std::vector<size_t> from(num_states, size_t(-1));
 	auto entry = [&end_points](size_t j, size_t o) -> const Vec2d & { return end_points[2 * j + o]; };
 	auto exit  = [&end_points](size_t j, size_t o) -> const Vec2d & { return end_points[2 * j + 1 - o]; };
+	auto link_cost = [cost_model](const Vec2d *a, const Vec2d *b) -> double {
+		if (a == nullptr || b == nullptr)
+			return 0.0;
+		return (cost_model != nullptr && !cost_model->is_euclidean()) ? cost_model->edge_cost(a, b) : (*a - *b).norm();
+	};
 	for (size_t j = 0; j < n; ++ j)
 		for (size_t o = 0; o <= size_t(could_reverse[j] != 0); ++ o)
-			cost[((size_t(1) << j) * n + j) * 2 + o] = start == nullptr ? 0. : (entry(j, o) - *start).norm();
+			cost[((size_t(1) << j) * n + j) * 2 + o] = link_cost(start, &entry(j, o));
 	for (size_t mask = 1; mask < (size_t(1) << n); ++ mask)
 		for (size_t s = mask * n * 2; s < (mask + 1) * n * 2; ++ s)
 			if (cost[s] < std::numeric_limits<double>::max())
@@ -121,7 +223,7 @@ static std::vector<std::pair<size_t, bool>> chain_segments_exact(const std::vect
 					if (! (mask >> k & 1))
 						for (size_t o = 0; o <= size_t(could_reverse[k] != 0); ++ o) {
 							const size_t next = (((mask | size_t(1) << k) * n) + k) * 2 + o;
-							const double c    = cost[s] + (entry(k, o) - exit(s / 2 % n, s & 1)).norm();
+							const double c    = cost[s] + link_cost(&exit(s / 2 % n, s & 1), &entry(k, o));
 							if (c < cost[next]) {
 								cost[next] = c;
 								from[next] = s;
@@ -129,9 +231,16 @@ static std::vector<std::pair<size_t, bool>> chain_segments_exact(const std::vect
 						}
 	const size_t full = (size_t(1) << n) - 1;
 	size_t       best = full * n * 2;
-	for (size_t s = best; s < num_states; ++ s)
-		if (cost[s] < cost[best])
-			best = s;
+	double       best_total = std::numeric_limits<double>::max();
+	for (size_t s = full * n * 2; s < num_states; ++ s) {
+		if (cost[s] == std::numeric_limits<double>::max())
+			continue;
+		const double total = cost[s] + link_cost(&exit(s / 2 % n, s & 1), end_near);
+		if (total < best_total) {
+			best_total = total;
+			best       = s;
+		}
+	}
 	std::vector<std::pair<size_t, bool>> out(n);
 	for (size_t s = best, k = n; k -- > 0; s = from[s])
 		out[k] = { s / 2 % n, (s & 1) != 0 };
@@ -1197,12 +1306,15 @@ private:
 // segments next to a changed link are examined again, until a sweep of all segments finds no move. This keeps the search
 // close to linear.
 static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &chain, const std::vector<Vec2d> &end_points,
-                                          const std::vector<char> &could_reverse, const Vec2d *start_near)
+                                          const std::vector<char> &could_reverse, const Vec2d *start_near,
+                                          const Vec2d *end_near = nullptr, const TravelCostModel *cost_model = nullptr)
 {
 	const size_t n = chain.size();
 	if (n < 2)
 		return;
 	assert(end_points.size() == 2 * n && could_reverse.size() == n);
+
+	const bool use_physics = (cost_model != nullptr && !cost_model->is_euclidean());
 
 	std::vector<size_t> order(n), pos(n), fixed_before(n + 1, 0);
 	std::vector<char>   flipped(n);
@@ -1224,10 +1336,14 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 	auto exit       = [&](size_t k) -> const Vec2d& { return end_points[exit_idx(k)]; };
 	auto is_exit    = [&](size_t e) { return char(e & 1) != flipped[e >> 1]; };
 	auto reversible = [&](size_t i, size_t j) { return fixed_before[j + 1] == fixed_before[i]; };
-	auto dist       = [](const Vec2d *a, const Vec2d *b) { return a == nullptr || b == nullptr ? 0. : (*a - *b).norm(); };
+	auto dist       = [&](const Vec2d *a, const Vec2d *b) -> double {
+		if (a == nullptr || b == nullptr)
+			return 0.;
+		return use_physics ? cost_model->edge_cost(a, b) : (*a - *b).norm();
+	};
 	// Travel end points around position k, null where the chain is open.
 	auto prev_exit  = [&](size_t k) -> const Vec2d* { return k > 0 ? &exit(k - 1) : start_near; };
-	auto next_entry = [&](size_t k) -> const Vec2d* { return k + 1 < n ? &entry(k + 1) : nullptr; };
+	auto next_entry = [&](size_t k) -> const Vec2d* { return k + 1 < n ? &entry(k + 1) : end_near; };
 
 	// The 32 nearest end points are the candidates, which covers every move on short chains; 8 missed much of the gain.
 	static constexpr size_t K = 32;
@@ -1240,6 +1356,10 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 	start_neighbors.fill(npos);
 	if (start_near != nullptr)
 		start_neighbors = nearest.query(*start_near, [](size_t) { return true; });
+	std::array<size_t, K> end_neighbors;
+	end_neighbors.fill(npos);
+	if (end_near != nullptr)
+		end_neighbors = nearest.query(*end_near, [](size_t) { return true; });
 
 	// Segments to examine, by id, each queued once.
 	std::deque<size_t> queue;
@@ -1251,7 +1371,7 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 		}
 	};
 
-	const double min_gain = SCALED_EPSILON;
+	const double min_gain = use_physics ? 1e-6 : SCALED_EPSILON;
 	// Reverses positions i..j if that shortens the chain.
 	auto try_2opt = [&](size_t i, size_t j) {
 		if (! reversible(i, j))
@@ -1272,7 +1392,7 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 		if (gap + 1 == i || (gap >= i && gap <= last))
 			return false;
 		const Vec2d *a = gap == size_t(-1) ? start_near : &exit(gap);
-		const Vec2d *b = gap + 1 < n ? &entry(gap + 1) : nullptr;
+		const Vec2d *b = gap + 1 < n ? &entry(gap + 1) : end_near;
 		const double removal_gain = dist(prev_exit(i), &entry(i)) + dist(&exit(last), next_entry(last)) - dist(prev_exit(i), next_entry(last));
 		const double base = dist(a, b);
 		const double cost_kept = dist(a, &entry(i)) + dist(&exit(last), b) - base;
@@ -1304,8 +1424,15 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 	auto gap_before = [](size_t k, size_t i, size_t last) { return k == last + 1 ? i - 1 : k - 1; };
 
 	// Applies the first move found that breaks a link next to position p.
-	// Candidates are tried nearest first, while closer than the link the move would replace at that end point.
-	auto closer = [&](const Vec2d &at, size_t q, double limit) { return q != npos && (end_points[q] - at).norm() < limit; };
+	// Candidates are tried nearest first, while their monotonic distance lower bound is below limit.
+	auto closer = [&](const Vec2d &at, size_t q, double limit) {
+		if (q == npos)
+			return false;
+		const double d = (end_points[q] - at).norm();
+		if (use_physics)
+			return cost_model->time_for_distance(d) < limit - min_gain;
+		return d < limit;
+	};
 	auto improve_at = [&](size_t p) {
 		// 2-opt breaking the link into p, as the first or the last link of the reversed run.
 		if (const Vec2d *a = prev_exit(p); a != nullptr) {
@@ -1324,20 +1451,29 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 						return true;
 				}
 		}
-		// 2-opt breaking the link out of p.
-		if (p + 1 < n) {
-			const double old_link = dist(&exit(p), &entry(p + 1));
-			for (size_t q : neighbors[exit_idx(p)]) {
-				if (! closer(exit(p), q, old_link))
-					break;
-				if (is_exit(q) && pos[q >> 1] > p && try_2opt(p + 1, pos[q >> 1]))
-					return true;
-			}
-			for (size_t q : neighbors[entry_idx(p + 1)]) {
-				if (! closer(entry(p + 1), q, old_link))
-					break;
-				if (! is_exit(q) && pos[q >> 1] <= p && try_2opt(pos[q >> 1], p))
-					return true;
+		// 2-opt breaking the link out of p (including terminal link to end_near when p == n - 1).
+		if (const Vec2d *b = next_entry(p); b != nullptr) {
+			const double old_link = dist(&exit(p), b);
+			if (p + 1 < n) {
+				for (size_t q : neighbors[exit_idx(p)]) {
+					if (! closer(exit(p), q, old_link))
+						break;
+					if (is_exit(q) && pos[q >> 1] > p && try_2opt(p + 1, pos[q >> 1]))
+						return true;
+				}
+				for (size_t q : neighbors[entry_idx(p + 1)]) {
+					if (! closer(entry(p + 1), q, old_link))
+						break;
+					if (! is_exit(q) && pos[q >> 1] <= p && try_2opt(pos[q >> 1], p))
+						return true;
+				}
+			} else {
+				for (size_t q : end_neighbors) {
+					if (! closer(*b, q, old_link))
+						break;
+					if (! is_exit(q) && pos[q >> 1] <= p && try_2opt(pos[q >> 1], p))
+						return true;
+				}
 			}
 		}
 		// A run of any length that starts or ends next to the start point moves to the front.
@@ -1354,9 +1490,24 @@ static void improve_chain_by_local_search(std::vector<std::pair<size_t, bool>> &
 					if (try_oropt(exit_near ? k : m, exit_near ? m : k, size_t(-1)))
 						return true;
 			}
+		// Mirror: when end_near is set, pull a run ending/starting near end_near to the back.
+		if (p + 1 == n && end_near != nullptr)
+			for (size_t q : end_neighbors) {
+				if (q == npos)
+					break;
+				const size_t m = pos[q >> 1];
+				if (m + 1 == n)
+					continue;
+				const bool exit_near = is_exit(q);
+				for (size_t k = exit_near ? 0 : m; k < (exit_near ? m + 1 : n - 1); ++ k)
+					if (try_oropt(exit_near ? k : m, exit_near ? m : k, n - 1))
+						return true;
+			}
 		// Or-opt of the runs starting at p: next to an exit a run goes after that segment, next to an entry before it.
 		for (size_t last = p; last < std::min(p + 3, n); ++ last) {
 			if (try_oropt(p, last, size_t(-1)))
+				return true;
+			if (end_near != nullptr && try_oropt(p, last, n - 1))
 				return true;
 			const double removal_gain = dist(prev_exit(p), &entry(p)) + dist(&exit(last), next_entry(last)) - dist(prev_exit(p), next_entry(last));
 			for (size_t e : { entry_idx(p), exit_idx(last) })
@@ -1414,19 +1565,34 @@ static std::vector<std::pair<size_t, bool>> chain_nearest_next(const std::vector
 	return out;
 }
 
-static double chain_travel(const std::vector<std::pair<size_t, bool>> &chain, const std::vector<Vec2d> &end_points, const Vec2d &start)
+static double chain_travel(const std::vector<std::pair<size_t, bool>> &chain, const std::vector<Vec2d> &end_points, const Vec2d &start,
+                           const Vec2d *end_near = nullptr, const TravelCostModel *cost_model = nullptr)
 {
+	const bool use_physics = (cost_model != nullptr && !cost_model->is_euclidean());
+	auto link_cost = [&](const Vec2d *a, const Vec2d *b) -> double {
+		if (a == nullptr || b == nullptr)
+			return 0.;
+		return use_physics ? cost_model->edge_cost(a, b) : (*a - *b).norm();
+	};
 	double travel = 0.;
 	Vec2d  at     = start;
 	for (const std::pair<size_t, bool> &segment : chain) {
-		travel += (end_points[2 * segment.first + segment.second] - at).norm();
+		const Vec2d &entry_pt = end_points[2 * segment.first + segment.second];
+		travel += link_cost(&at, &entry_pt);
 		at = end_points[2 * segment.first + 1 - segment.second];
 	}
+	if (end_near != nullptr && !chain.empty())
+		travel += link_cost(&at, end_near);
 	return travel;
 }
 
 template<typename EntityPtr>
-static std::vector<std::pair<size_t, bool>> chain_extrusion_entities_impl(const std::vector<EntityPtr> &entities, const Point *start_near, bool improve = false)
+static std::vector<std::pair<size_t, bool>> chain_extrusion_entities_impl(
+    const std::vector<EntityPtr> &entities,
+    const Point                  *start_near,
+    bool                          improve    = false,
+    const Point                  *end_near   = nullptr,
+    const TravelCostModel        *cost_model = nullptr)
 {
 	auto segment_end_point = [&entities](size_t idx, bool first_point) -> Point { return first_point ? entities[idx]->first_point() : entities[idx]->last_point(); };
 	auto could_reverse = [&entities](size_t idx) { const ExtrusionEntity *ee = entities[idx]; return ee->is_loop() || ee->can_reverse(); };
@@ -1444,20 +1610,46 @@ static std::vector<std::pair<size_t, bool>> chain_extrusion_entities_impl(const 
 		Vec2d start = Vec2d::Zero();
 		if (start_near != nullptr)
 			start = start_near->cast<double>();
+		Vec2d end_pt = Vec2d::Zero();
+		if (end_near != nullptr)
+			end_pt = end_near->cast<double>();
+		const Vec2d *start_p = start_near != nullptr ? &start : nullptr;
+		const Vec2d *end_p   = end_near   != nullptr ? &end_pt : nullptr;
+		const bool use_physics = (cost_model != nullptr && !cost_model->is_euclidean());
+		const double cmp_eps   = use_physics ? 1e-6 : SCALED_EPSILON;
 		if (entities.size() <= 8) {
 			// Few paths are chained exactly; the local search below can stop short of the shortest chain.
-			out = chain_segments_exact(end_points, reversible, start_near != nullptr ? &start : nullptr);
+			out = chain_segments_exact(end_points, reversible, start_p, end_p, cost_model);
 		} else {
-			improve_chain_by_local_search(out, end_points, reversible, start_near != nullptr ? &start : nullptr);
+			improve_chain_by_local_search(out, end_points, reversible, start_p, end_p, cost_model);
 			if (start_near != nullptr) {
 				// The greedy chain can settle into a sweep that local moves cannot undo, which a nearest-next chain may avoid.
 				std::vector<std::pair<size_t, bool>> nearest_next = chain_nearest_next(end_points, reversible, start);
-				if (chain_travel(nearest_next, end_points, start) < chain_travel(out, end_points, start) - SCALED_EPSILON) {
+				if (use_physics || end_p != nullptr) {
+					improve_chain_by_local_search(nearest_next, end_points, reversible, &start, end_p, cost_model);
+					if (chain_travel(nearest_next, end_points, start, end_p, cost_model) < chain_travel(out, end_points, start, end_p, cost_model) - cmp_eps)
+						out = std::move(nearest_next);
+				} else if (chain_travel(nearest_next, end_points, start) < chain_travel(out, end_points, start) - SCALED_EPSILON) {
 					improve_chain_by_local_search(nearest_next, end_points, reversible, &start);
 					out = std::move(nearest_next);
 				}
 			}
 		}
+	} else if (improve && out.size() == 1 && end_near != nullptr && could_reverse(0)) {
+		// Single reversible segment with both start_near and end_near: orient to minimize start->entry + exit->end_near.
+		const Vec2d p0 = segment_end_point(0, true).template cast<double>();
+		const Vec2d p1 = segment_end_point(0, false).template cast<double>();
+		const Vec2d s  = start_near != nullptr ? Vec2d(start_near->cast<double>()) : Vec2d::Zero();
+		const Vec2d e  = end_near->cast<double>();
+		const Vec2d *sp = start_near != nullptr ? &s : nullptr;
+		auto lc = [cost_model](const Vec2d *a, const Vec2d *b) -> double {
+			if (a == nullptr || b == nullptr)
+				return 0.0;
+			return (cost_model != nullptr && !cost_model->is_euclidean()) ? cost_model->edge_cost(a, b) : (*a - *b).norm();
+		};
+		const double c_fwd = lc(sp, &p0) + lc(&p1, &e);
+		const double c_rev = lc(sp, &p1) + lc(&p0, &e);
+		out[0].second = (c_rev < c_fwd);
 	}
 	for (std::pair<size_t, bool> &segment : out) {
 		const ExtrusionEntity *ee = entities[segment.first];
@@ -1498,10 +1690,11 @@ void reorder_extrusion_entities(std::vector<ExtrusionEntity*> &entities, const s
     entities.swap(out);
 }
 
-void chain_and_reorder_extrusion_entities(std::vector<ExtrusionEntity*> &entities, const Point &start_near)
+void chain_and_reorder_extrusion_entities(std::vector<ExtrusionEntity*> &entities, const Point &start_near,
+                                          const Point *end_near, const TravelCostModel *cost_model)
 {
     remove_entities_without_endpoints(entities);
-	reorder_extrusion_entities(entities, chain_extrusion_entities_impl(entities, &start_near, true));
+	reorder_extrusion_entities(entities, chain_extrusion_entities_impl(entities, &start_near, true, end_near, cost_model));
 }
 
 void chain_and_reorder_extrusion_entities(std::vector<ExtrusionEntity*> &entities, const Point *start_near)
@@ -1511,12 +1704,13 @@ void chain_and_reorder_extrusion_entities(std::vector<ExtrusionEntity*> &entitie
 }
 
 void chain_and_reorder_extrusion_entities(std::vector<const ExtrusionEntity*> &entities, const Point &start_near,
-                                          std::vector<std::unique_ptr<ExtrusionEntity>> &reversed_clones)
+                                          std::vector<std::unique_ptr<ExtrusionEntity>> &reversed_clones,
+                                          const Point *end_near, const TravelCostModel *cost_model)
 {
     remove_entities_without_endpoints(entities);
     std::vector<const ExtrusionEntity*> out;
     out.reserve(entities.size());
-    for (const auto &[idx, reverse] : chain_extrusion_entities_impl(entities, &start_near, true)) {
+    for (const auto &[idx, reverse] : chain_extrusion_entities_impl(entities, &start_near, true, end_near, cost_model)) {
         if (reverse) {
             ExtrusionEntity *clone = reversed_clones.emplace_back(entities[idx]->clone()).get();
             clone->reverse();

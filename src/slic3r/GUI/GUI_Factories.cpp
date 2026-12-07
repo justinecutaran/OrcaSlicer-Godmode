@@ -1,5 +1,6 @@
 #include "libslic3r/Config.hpp"
 #include "libslic3r/libslic3r.h"
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Model.hpp"
 
@@ -114,7 +115,7 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"make_overhang_printable_angle","", 8},{"make_overhang_printable_hole_size","",9}, {"wall_sequence","",10},
                     {"precise_z_height", "",10}
                     }},
-    { L("Support"), {{"brim_type", "",1},{"brim_width", "",2},{"leading_brim_length", "",3},{"extra_brim_width", "",4},{"brim_object_gap", "",5},{"brim_flow_ratio", "",6},{"brim_use_efc_outline", "",7},
+    { L("Support"), {{"brim_type", "",1},{"brim_width", "",2},{"brim_height", "",3},{"leading_brim_length", "",4},{"extra_brim_width", "",5},{"brim_object_gap", "",6},{"brim_flow_ratio", "",7},{"brim_use_efc_outline", "",8},
                     {"enable_support", "",8},{"support_type", "",9},{"support_threshold_angle", "",10}, {"support_threshold_overlap", "",11}, {"support_on_build_plate_only", "",12},
                     {"support_filament", "",13},{"support_interface_filament", "",14},{"support_expansion", "",15},{"support_style", "",16},
                     {"tree_support_brim_width", "",17}, {"tree_support_branch_angle", "",18},{"tree_support_branch_angle_organic","",19}, {"tree_support_wall_count", "",20},{"tree_support_branch_diameter_angle", "",21},//tree support
@@ -143,6 +144,7 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"zaa_min_z", "", 4}}},
      {L("Strength"),
       {{"wall_loops", "", 1},
+       {"merge_outer_walls", "", 1},
        {"top_shell_layers", L("Top solid layers"), 1},
        {"top_shell_thickness", L("Top minimum shell thickness"), 1},
        {"top_surface_density", L("Top Surface Density"), 1},
@@ -215,6 +217,15 @@ std::vector<std::string> SettingsFactory::get_options(const bool is_part)
         PrintObjectConfig obj_config;
         std::vector<std::string> obj_options = obj_config.keys();
         options.insert(options.end(), obj_options.begin(), obj_options.end());
+        if (wxGetApp().get_mode() >= comGodmode) {
+            for (const std::string &key : Preset::print_options()) {
+                if (key == "inherits" || key == "compatible_printers" ||
+                    key == "compatible_printers_condition" || key == "plugins")
+                    continue;
+                if (std::find(options.begin(), options.end(), key) == options.end())
+                    options.push_back(key);
+            }
+        }
     }
     return options;
 }

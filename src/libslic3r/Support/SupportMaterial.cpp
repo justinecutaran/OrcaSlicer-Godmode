@@ -78,6 +78,7 @@
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/Line.hpp"
 #include "libslic3r/MultiMaterialSegmentation.hpp"
+#include "libslic3r/Support/StabilityButtress.hpp"
 #include "libslic3r/Support/SupportParameters.hpp"
 #include "libslic3r/SurfaceCollection.hpp"
 
@@ -362,7 +363,7 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
 #endif // SUPPORT_USE_AGG_RASTERIZER
 
 PrintObjectSupportMaterial::PrintObjectSupportMaterial(const PrintObject *object, const SlicingParameters &slicing_params) :
-    m_print_config          (&object->print()->config()),
+    m_print_config          (&object->print_config()),
     m_object_config         (&object->config()),
     m_slicing_params        (slicing_params),
     m_support_params        (*object)
@@ -437,7 +438,9 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     // that it will be effective, regardless of how it's built below.
     // If raft is to be generated, the 1st top_contact layer will contain the 1st object layer silhouette without holes.
     SupportGeneratorLayersPtr top_contacts = this->top_contact_layers(object, buildplate_covered, layer_storage);
-    if (top_contacts.empty())
+    const std::vector<FFFSupport::StabilityButtressSpec> buttress_specs =
+        FFFSupport::analyze_vertical_stability(object, *m_object_config);
+    if (top_contacts.empty() && buttress_specs.empty())
         // Nothing is supported, no supports are generated.
         return;
 
@@ -498,6 +501,49 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
 
     // Fill in intermediate layers between the top / bottom support contact layers, trim them by the object.
     this->generate_base_layers(object, bottom_contacts, top_contacts, intermediate_layers, layer_support_areas);
+
+    // Vertical-stability buttress fins for tall, slender models.
+    if (!buttress_specs.empty()) {
+        double max_buttress_z = 0.0;
+        for (const FFFSupport::StabilityButtressSpec &spec : buttress_specs)
+            max_buttress_z = std::max(max_buttress_z, spec.max_z_mm);
+
+        // Ensure intermediate_layers covers every object layer up to max_buttress_z even if top_contacts was empty or lower.
+        for (const Layer *obj_layer : object.layers()) {
+            if (obj_layer->print_z > max_buttress_z + EPSILON)
+                break;
+            auto it = std::find_if(intermediate_layers.begin(), intermediate_layers.end(),
+                [z = obj_layer->print_z](const SupportGeneratorLayer *l) {
+                    return std::abs(l->print_z - z) < EPSILON;
+                });
+            if (it == intermediate_layers.end()) {
+                SupportGeneratorLayer &new_layer = layer_storage.allocate(SupporLayerType::Base);
+                new_layer.print_z  = obj_layer->print_z;
+                new_layer.height   = obj_layer->height;
+                new_layer.bottom_z = obj_layer->bottom_z();
+                intermediate_layers.push_back(&new_layer);
+            }
+        }
+        std::sort(intermediate_layers.begin(), intermediate_layers.end(),
+            [](const SupportGeneratorLayer *a, const SupportGeneratorLayer *b) { return a->print_z < b->print_z; });
+
+        for (SupportGeneratorLayer *sup_layer : intermediate_layers) {
+            if (sup_layer->print_z > max_buttress_z + EPSILON)
+                continue;
+            // Find closest object layer at or above sup_layer->print_z for XY clearance trimming.
+            Polygons obj_polys;
+            for (const Layer *obj_layer : object.layers()) {
+                if (obj_layer->print_z >= sup_layer->bottom_z - EPSILON &&
+                    obj_layer->bottom_z() <= sup_layer->print_z + EPSILON) {
+                    polygons_append(obj_polys, to_polygons(obj_layer->lslices));
+                }
+            }
+            Polygons buttress = FFFSupport::generate_buttress_layer_polygons(
+                buttress_specs, sup_layer->print_z, obj_polys, m_support_params.gap_xy);
+            if (!buttress.empty())
+                sup_layer->polygons = union_(sup_layer->polygons, buttress);
+        }
+    }
 
 #ifdef SLIC3R_DEBUG
     for (SupportGeneratorLayersPtr::const_iterator it = intermediate_layers.begin(); it != intermediate_layers.end(); ++ it)
@@ -2510,7 +2556,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     // with some spacing from object - it looks we don't need the actual
     // top shapes so this can be done here
     Layer* upper_layer = layer.upper_layer;
-    if (object.print()->config().independent_support_layer_height) {
+    if (object.print_config().independent_support_layer_height) {
         // If the layer is extruded with no bridging flow, support just the normal extrusions.
         layer_new.height = slicing_params.zero_gap_interface_bottom ?
             // Align the interface layer with the object's layer height.

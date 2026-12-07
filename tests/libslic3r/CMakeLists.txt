@@ -46,6 +46,9 @@ add_executable(${_TEST_NAME}_tests
     test_fill_corner_smoothing.cpp
     test_filament_mixer.cpp
     test_fill_plane_path.cpp
+    test_conformal_monotonic_fill.cpp
+    test_custom_slicer_features.cpp
+    test_spiral_fermat.cpp
     test_adaptive_infill_field.cpp
     test_geometry.cpp
     test_measure.cpp
@@ -84,6 +87,7 @@ add_executable(${_TEST_NAME}_tests
     test_ordering_strategies.cpp
     test_parameter_utils.cpp
     test_shortest_path.cpp
+    test_travel_optimization.cpp
     # test_png_io.cpp
     test_indexed_triangle_set.cpp
     test_connected_bodies.cpp

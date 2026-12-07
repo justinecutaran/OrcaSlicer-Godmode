@@ -18,7 +18,13 @@ The refinement covers every chain that `chain_and_reorder_extrusion_entities()`
 builds from a start point: the infill and ironing of `GCode::extrude_infill()`
 and the support of `GCode::extrude_support()`, as well as the order of objects
 and islands under `print_order` Default. It changes only the order and the
-direction of the paths, not the paths or the walls. Neither part has a setting.
+direction of the paths, not the paths or the walls. By default (`travel_opt_mode`
+set to `Distance`, `travel_opt_layer_continuity` set to `Fixed`, and
+`travel_opt_shortcut_detours` off) the search minimizes Euclidean travel distance
+with a free chain end. Optional physics-aware settings extend the same search to
+minimize trapezoidal travel time plus retraction/wall-crossing penalties, steer
+chain exits toward the next island or wipe tower, rotate or alternate cross-layer
+island tours, and simplify wall-avoidance detours.
 
 ## The chain
 
@@ -147,9 +153,10 @@ time, is built too; when it is already shorter than the refined greedy chain, it
 is refined and used instead. Elsewhere it costs one grid query per path.
 
 `improve_chain_by_local_search()` sees the chain as a sequence of segments with
-an entry and an exit point each. Its cost is the straight distance from the
-nozzle to the first entry plus the distance from every exit to the next entry;
-the end of the chain is free. It applies three kinds of moves:
+an entry and an exit point each. Its cost is the link from the nozzle to the
+first entry plus every exit-to-next-entry link, plus an optional terminal link
+from the last exit to a lookahead target `end_near` when supplied. It applies
+three kinds of moves:
 
 - 2-opt reverses a run of segments, which flips each of them and replaces the
   two links at the ends of the run.
@@ -172,25 +179,81 @@ query. `KDTreeIndirect` visits its subtrees in a fixed order rather than the
 nearer one first, so a query for 32 points walks most of the tree, and on long
 chains finding the candidates would cost more than the search itself.
 
-The candidates of an end point are tried nearest first, and only while they are
-closer to it than the link the move would replace there. A 2-opt move that pays
-off creates a link shorter than the one it replaces at one of its two ends, so
-this misses no 2-opt move. An or-opt move is tried only while its new link is
-shorter than what taking the run out saves, which skips a few or-opt moves that
-would still pay off but cuts the search on long chains to a fraction.
+The candidates of an end point are tried nearest first, and only while their
+lower-bound cost is strictly below the link the move would replace there. A
+2-opt move that pays off creates a link cheaper than the one it replaces at one
+of its two ends, so this misses no 2-opt move. An or-opt move is tried only
+while its new link lower bound is below what taking the run out saves, which
+skips a few or-opt moves that would still pay off but cuts the search on long
+chains to a fraction.
 
 The search works through a queue of segments and applies the first move that
-shortens the chain around the segment it examines. After a move, only the
+improves the chain around the segment it examines. After a move, only the
 segments next to a changed link are queued again. A new link can also make room
 for a run elsewhere that no segment next to it would try, so when the queue
 empties after any move, every segment is queued once more, and the search ends
 when such a sweep finds no move.
 
-Every move shortens the chain by more than `SCALED_EPSILON`, so the result is
-never longer than the greedy or the nearest-next chain and the search ends; a
-cap of 50 moves per segment only bounds its time. The search has no randomness
-and visits the segments in a fixed order, so the same input always gives the
-same G-code.
+Every move reduces chain cost by more than `min_gain` (`SCALED_EPSILON` in
+Euclidean mode, `1e-6` s in time mode), so the result is never worse than the
+greedy or the nearest-next chain and the search terminates; a cap of 50 moves
+per segment bounds worst-case runtime. The search has no randomness and visits
+the segments in a fixed order, so the same input always gives the same G-code.
+
+## Physics-calibrated travel cost (`TravelCostModel`)
+
+When `travel_opt_mode` is `TimeAndRetraction`, both the exact subset DP
+(`n <= 8`) and `improve_chain_by_local_search()` evaluate links with
+`TravelCostModel` instead of raw Euclidean length:
+
+- **Trapezoidal motion time:** Short hops (`d <= v² / a`) use the triangular
+  acceleration profile `2 * sqrt(d / a)`, while longer hops use
+  `d / v + v / a`.
+- **Retraction and wall-crossing penalties:** Hops reaching
+  `retraction_minimum_travel` incur `retract_penalty_s` (derived from
+  `travel_opt_retract_penalty` divided by `travel_speed`), unless the travel
+  segment stays strictly inside the current island's infill region under
+  `reduce_infill_retraction`. Travels leaving the infill region also carry a
+  wall-crossing penalty.
+- **Pruning soundness:** Candidate loops break early only when the monotonic
+  pure-motion lower bound `time_for_distance(candidate_dist)` already meets or
+  exceeds the replaced link's full cost minus `min_gain`, so a slightly longer
+  non-retracting candidate is never pruned before beating a shorter retracting
+  link.
+
+## Lookahead endpoint steering (`end_near`)
+
+When `travel_opt_mode` is `TimeAndRetraction`, `GCode::extrude_support()` passes
+the first object island entry as `end_near`, and `GCode::extrude_infill()`
+passes the next island entry in the layer's visit plan (or the wipe tower
+position before a toolchange). Exact DP includes the terminal cost to `end_near`
+when choosing the final state, and `improve_chain_by_local_search()` queries
+`end_neighbors` around `end_near` so 2-opt and Or-opt pull a well-aligned exit
+segment to the end of the chain. Collections marked `no_sort` are untouched.
+
+## Cross-layer island tour continuity
+
+`GCode::process_layer()` caches the island/object tour per filament in
+`m_ordering_cache`. When `travel_opt_layer_continuity` is enabled under
+`print_order == Default` (and not `ByObject` or wipe-tower constrained), the
+layer's local copy of the visit list is adjusted without mutating the cached
+tour:
+
+- `NearestStart` rotates the cyclic tour to begin at the visit nearest the
+  current nozzle position `m_last_pos`, preserving the per-island cooling
+  interval around the cycle while eliminating full-bed layer-change jumps.
+- `Alternating` reverses the visit and island order on odd layers, automatically
+  suppressed when the last-printed island's estimated layer time is below
+  `slow_down_layer_time` so thin towers are not printed back-to-back.
+
+## Wall-avoidance detour simplification
+
+When `reduce_crossing_wall` and `travel_opt_shortcut_detours` are enabled,
+`AvoidCrossingPerimeters::travel_to()` finishes with
+`simplify_detour_string_pull()`, a greedy line-of-sight pass that collapses
+jagged intermediate detour vertices whenever the direct chord stays strictly
+inside the layer's safe extrusion region (`diff_pl` empty). Start/end points are
+preserved and no new wall crossings are introduced.
 
 ## Cost
 
@@ -207,14 +270,9 @@ join for crossings.
 
 ## Limitations
 
-The search minimizes straight-line distance. It does not know which travels
-leave the infill area and retract under `reduce_infill_retraction`, nor the
-detours of `reduce_crossing_wall`, and a travel's time is not proportional to
-its length: a short travel is bound by acceleration, so its time grows about
-with the square root of its length. A chain that is shorter in total but trades
-very short travels for longer ones, or for ones past `retraction_minimum_travel`,
-can occasionally take a little longer to print.
-
-The end of the chain is free: it is not steered toward the next island or the
-start of the next layer. The regions of an island are chained one after the
-other, in region order, each from where the previous one ended.
+In default `Distance` mode, the search minimizes straight-line distance with a
+free chain end. Even in `TimeAndRetraction` mode, the inner local-search edge
+cost uses straight-line visibility against the infill polygon rather than
+running the full `AvoidCrossingPerimeters` detour router for every candidate
+pair, and the regions inside a single island are still chained in region order
+one after the other.

@@ -233,7 +233,7 @@ static std::vector<std::pair<TreeSupportSettings, std::vector<size_t>>> group_me
     const size_t num_layers        = num_object_layers + num_raft_layers;
     std::vector<Polygons> out(num_layers, Polygons{});
 
-    const PrintConfig       &print_config           = print_object.print()->config();
+    const PrintConfig       &print_config           = print_object.print_config();
     const PrintObjectConfig &config                 = print_object.config();
     const bool               support_auto           = config.enable_support.value && is_auto(config.support_type.value);
     const int                support_enforce_layers = config.enforce_support_layers.value;

@@ -159,9 +159,13 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
     const PrintRegionConfig& config       = a.config();
     const PrintRegionConfig& other_config = b.config();
 
+        const bool wall_loops_compatible = (config.wall_loops == other_config.wall_loops) ||
+            (config.wall_loops.value > 0 && other_config.wall_loops.value > 0 &&
+             (config.merge_outer_walls.value || other_config.merge_outer_walls.value));
+
         return config.outer_wall_filament_id       == other_config.outer_wall_filament_id
 		&& config.inner_wall_filament_id       == other_config.inner_wall_filament_id
-		&& config.wall_loops                  == other_config.wall_loops
+		&& wall_loops_compatible
 		&& config.wall_sequence               == other_config.wall_sequence
 		&& config.is_infill_first             == other_config.is_infill_first
 		&& config.inner_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id)) == other_config.inner_wall_speed.get_at(print.get_extruder_id(config.outer_wall_filament_id))
@@ -172,6 +176,8 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
         && config.filter_out_gap_fill.value == other_config.filter_out_gap_fill.value
 		&& config.detect_overhang_wall                   == other_config.detect_overhang_wall
 		&& config.unsupported_wall_last                  == other_config.unsupported_wall_last
+		&& config.unsupported_wall_threshold             == other_config.unsupported_wall_threshold
+		&& config.min_bridge_sliver_width                == other_config.min_bridge_sliver_width
 		&& config.overhang_reverse                       == other_config.overhang_reverse
 		&& config.overhang_reverse_threshold             == other_config.overhang_reverse_threshold
 		&& config.wall_direction                         == other_config.wall_direction
@@ -259,17 +265,35 @@ void Layer::make_perimeters()
 	            clear_generated_extrusions(*layerm);
 
 	            SurfaceCollection new_slices;
-	            // Use the region with highest infill rate, as the make_perimeters() function below decides on the gap fill based on the infill existence.
-	            LayerRegion *layerm_config = layerms.front();
+	            // When merge_outer_walls merges regions with differing wall_loops, generate the
+	            // continuous outer + shared walls with the minimum wall count first, then add
+	            // extra localized inner walls inside higher-wall modifier regions.
+	            int min_wall_loops = layerms.front()->region().config().wall_loops.value;
+	            int max_wall_loops = min_wall_loops;
+	            for (LayerRegion *l : layerms) {
+	                const int wl = l->region().config().wall_loops.value;
+	                min_wall_loops = std::min(min_wall_loops, wl);
+	                max_wall_loops = std::max(max_wall_loops, wl);
+	            }
+	            const bool has_varied_wall_loops = (min_wall_loops != max_wall_loops);
+
+	            // Use the region with highest infill rate (among min_wall_loops regions when merging differing wall counts),
+	            // as make_perimeters() decides on gap fill based on infill existence.
+	            LayerRegion *layerm_config = nullptr;
 	            {
 	                // group slices (surfaces) according to number of extra perimeters
 	                std::map<unsigned short, Surfaces> slices;  // extra_perimeters => [ surface, surface... ]
-	                for (LayerRegion *layerm : layerms) {
-	                    for (const Surface &surface : layerm->slices.surfaces)
+	                for (LayerRegion *l : layerms) {
+	                    for (const Surface &surface : l->slices.surfaces)
 	                        slices[surface.extra_perimeters].emplace_back(surface);
-	                    if (layerm->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
-	                    	layerm_config = layerm;
+	                    if (!has_varied_wall_loops || l->region().config().wall_loops.value == min_wall_loops) {
+	                        if (layerm_config == nullptr ||
+	                            l->region().config().sparse_infill_density > layerm_config->region().config().sparse_infill_density)
+	                            layerm_config = l;
+	                    }
 	                }
+	                if (layerm_config == nullptr)
+	                    layerm_config = layerms.front();
 	                // merge the surfaces assigned to each group
 	                for (std::pair<const unsigned short,Surfaces> &surfaces_with_extra_perimeters : slices)
 	                    new_slices.append(offset_ex(surfaces_with_extra_perimeters.second, ClipperSafetyOffset), surfaces_with_extra_perimeters.second.front());
@@ -281,8 +305,56 @@ void Layer::make_perimeters()
                 ExPolygons fill_no_overlap;
 	            layerm_config->make_perimeters(new_slices, layerms, &fill_surfaces, &fill_no_overlap);
 
-	            // assign fill_surfaces to each layer
-	            if (!fill_surfaces.surfaces.empty()) {
+	            if (has_varied_wall_loops) {
+	                // Offset fill_no_overlap outward by half the wall-to-wall overlap so the first extra
+	                // inner wall in higher-wall regions sits at exact inner_wall_spacing from the last
+	                // shared wall centerline.
+	                const Flow inner_wall_flow = layerm_config->flow(frPerimeter);
+	                const float half_wall_overlap = float(0.5 * (inner_wall_flow.scaled_width() - inner_wall_flow.scaled_spacing()));
+	                const ExPolygons expanded_no_overlap = (half_wall_overlap > 0.f && !fill_no_overlap.empty())
+	                    ? offset_ex(fill_no_overlap, half_wall_overlap)
+	                    : fill_no_overlap;
+
+	                for (LayerRegion *l : layerms) {
+	                    const int region_walls = l->region().config().wall_loops.value;
+	                    if (region_walls <= min_wall_loops) {
+	                        if (!fill_surfaces.surfaces.empty()) {
+	                            ExPolygons expp = intersection_ex(fill_surfaces.surfaces, l->slices.surfaces);
+	                            l->fill_expolygons = expp;
+	                            l->fill_surfaces.set(std::move(expp), fill_surfaces.surfaces.front());
+	                            l->fill_no_overlap_expolygons = intersection_ex(l->slices.surfaces, fill_no_overlap);
+	                        } else {
+	                            l->fill_surfaces.surfaces.clear();
+	                            l->fill_expolygons.clear();
+	                            l->fill_no_overlap_expolygons.clear();
+	                        }
+	                    } else {
+	                        const int delta_walls = region_walls - min_wall_loops;
+	                        ExPolygons extra_slices_ex = intersection_ex(l->slices.surfaces, expanded_no_overlap);
+	                        if (!extra_slices_ex.empty()) {
+	                            SurfaceCollection extra_slices;
+	                            extra_slices.set(std::move(extra_slices_ex), stInternal);
+	                            SurfaceCollection extra_fill_surfaces;
+	                            ExPolygons extra_fill_no_overlap;
+	                            l->make_extra_inner_perimeters(extra_slices, delta_walls, min_wall_loops, &extra_fill_surfaces, &extra_fill_no_overlap);
+	                            if (!extra_fill_surfaces.surfaces.empty()) {
+	                                ExPolygons expp = intersection_ex(extra_fill_surfaces.surfaces, l->slices.surfaces);
+	                                l->fill_expolygons = expp;
+	                                l->fill_surfaces.set(std::move(expp), extra_fill_surfaces.surfaces.front());
+	                                l->fill_no_overlap_expolygons = intersection_ex(l->slices.surfaces, extra_fill_no_overlap);
+	                            } else {
+	                                l->fill_surfaces.surfaces.clear();
+	                                l->fill_expolygons.clear();
+	                                l->fill_no_overlap_expolygons.clear();
+	                            }
+	                        } else {
+	                            l->fill_surfaces.surfaces.clear();
+	                            l->fill_expolygons.clear();
+	                            l->fill_no_overlap_expolygons.clear();
+	                        }
+	                    }
+	                }
+	            } else if (!fill_surfaces.surfaces.empty()) {
 	                for (LayerRegionPtrs::iterator l = layerms.begin(); l != layerms.end(); ++l) {
 	                    // Separate the fill surfaces.
 	                    ExPolygons expp = intersection_ex(fill_surfaces.surfaces, (*l)->slices.surfaces);
@@ -378,7 +450,7 @@ void Layer::simplify_support_entity_collection(ExtrusionEntityCollection* entity
 //BBS: method to simplify support path
 void Layer::simplify_support_path(ExtrusionPath * path)
 {
-    const auto &print_config = this->object()->print()->config();
+    const auto &print_config = this->object()->print_config();
     const bool spiral_mode = print_config.spiral_mode;
     const bool enable_arc_fitting = print_config.enable_arc_fitting.value == ArcFittingMode::Enabled;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
@@ -393,7 +465,7 @@ void Layer::simplify_support_path(ExtrusionPath * path)
 //BBS: method to simplify support path
 void Layer::simplify_support_multi_path(ExtrusionMultiPath* multipath)
 {
-    const auto &print_config = this->object()->print()->config();
+    const auto &print_config = this->object()->print_config();
     const bool spiral_mode = print_config.spiral_mode;
     const bool enable_arc_fitting = print_config.enable_arc_fitting.value == ArcFittingMode::Enabled;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
@@ -410,7 +482,7 @@ void Layer::simplify_support_multi_path(ExtrusionMultiPath* multipath)
 //BBS: method to simplify support path
 void Layer::simplify_support_loop(ExtrusionLoop* loop)
 {
-    const auto &print_config = this->object()->print()->config();
+    const auto &print_config = this->object()->print_config();
     const bool spiral_mode = print_config.spiral_mode;
     const bool enable_arc_fitting = print_config.enable_arc_fitting.value == ArcFittingMode::Enabled;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);
@@ -451,6 +523,13 @@ coordf_t Layer::get_sparse_infill_max_void_area()
         switch (pattern) {
             case ipConcentric:
             case ipSpiralInset:
+            case ipConcentricOutward:
+            case ipConcentricInterleaved:
+            case ipCornerWavefront:
+            case ipBilateralRectilinear:
+            case ipConformalMonotonic:
+            case ipTrussWall:
+            case ipWaveOverhang:
             case ipRectilinear:
             case ipLine:
             case ipGyroid:

@@ -85,6 +85,7 @@
 #include "slic3r/GUI/PrintOptionsDialog.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
 #include "slic3r/GUI/CalibrationWizard.hpp"
+#include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
 #include "slic3r/GUI/Monitor.hpp"
 #include <slic3r/plugin/PluginDescriptor.hpp>
 #include <slic3r/plugin/PluginManager.hpp>
@@ -974,6 +975,7 @@ struct Sidebar::priv
     StaticBox* m_panel_printer_title = nullptr;
     wxPanel*   m_panel_printer_separator = nullptr;
     ScalableButton* m_printer_icon = nullptr;
+    ScalableButton* m_printer_start_studio = nullptr;
     ScalableButton* m_printer_connect = nullptr;
     ScalableButton* m_printer_bbl_sync = nullptr;
     ScalableButton* m_printer_setting = nullptr;
@@ -984,6 +986,10 @@ struct Sidebar::priv
     wxStaticBitmap* extruder_separator_icon = nullptr;
 
     ObjectList          *m_object_list{ nullptr };
+    wxPanel             *m_seq_order_bar{ nullptr };
+    wxStaticText        *m_seq_order_label{ nullptr };
+    wxButton            *m_btn_sort_seq_height{ nullptr };
+    bool                 m_seq_order_active{ false };
     ObjectSettings      *object_settings{ nullptr };
     ObjectLayers        *object_layers{ nullptr };
 
@@ -2838,6 +2844,14 @@ Sidebar::Sidebar(Plater *parent)
             //wizard_t->run(RunReason::RR_USER, StartPage::SP_CUSTOM);
             });
 
+        // Start Sequence Studio & 3D Simulator shortcut right on the Printer titlebar
+        p->m_printer_start_studio = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "param_start_studio");
+        p->m_printer_start_studio->SetToolTip(_L("Start Sequence Studio & 3D Simulator"));
+        p->m_printer_start_studio->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+            if (auto* tab = dynamic_cast<TabPrinter*>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
+                tab->open_start_sequence_studio();
+        });
+
         // ORCA use connect button on titlebar
         p->m_printer_connect = new ScalableButton(p->m_panel_printer_title, wxID_ANY, "monitor_signal_strong");
         p->m_printer_connect->SetToolTip(_L("Connection"));
@@ -2866,6 +2880,7 @@ Sidebar::Sidebar(Plater *parent)
         h_sizer_title->AddSpacer(FromDIP(SidebarProps::ElementSpacing()));
         h_sizer_title->Add(p->m_text_printer_settings, 1, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
         //h_sizer_title->AddStretchSpacer();
+        h_sizer_title->Add(p->m_printer_start_studio, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing()));
         h_sizer_title->Add(p->m_printer_connect , 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
         h_sizer_title->Add(p->m_printer_bbl_sync, 0, wxALIGN_CENTER | wxRIGHT, FromDIP(SidebarProps::WideSpacing())); // used larger margin to prevent accidental clicks
         h_sizer_title->Add(p->m_printer_setting, 0, wxALIGN_CENTER);
@@ -3622,7 +3637,50 @@ Sidebar::Sidebar(Plater *parent)
         this->p->m_search_item->GetTextCtrl()->SetValue(""); // reset value when close
     });
 
+    p->m_seq_order_bar = new wxPanel(p->scrolled, wxID_ANY);
+    p->m_seq_order_bar->SetBackgroundColour(wxColour(0xE8, 0xF5, 0xE9));
+    auto seq_bar_sizer = new wxBoxSizer(wxHORIZONTAL);
+    p->m_seq_order_label = new wxStaticText(p->m_seq_order_bar, wxID_ANY, _L("Print order valid — drag objects to reorder"), wxDefaultPosition, wxDefaultSize, wxST_ELLIPSIZE_END);
+    p->m_seq_order_label->SetForegroundColour(wxColour(0x1B, 0x5E, 0x20));
+    p->m_btn_sort_seq_height = new wxButton(p->m_seq_order_bar, wxID_ANY, _L("Short->Tall"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    p->m_btn_sort_seq_height->SetToolTip(_L("Sort objects on this plate from shortest to tallest to avoid gantry height collisions"));
+    p->m_btn_sort_seq_height->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (p->m_object_list)
+            p->m_object_list->sort_objects_by_height_for_sequential_print();
+    });
+    seq_bar_sizer->Add(p->m_seq_order_label, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(4));
+    seq_bar_sizer->Add(p->m_btn_sort_seq_height, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(4));
+    p->m_seq_order_bar->SetSizer(seq_bar_sizer);
+    p->m_seq_order_bar->Hide();
+
+    p->m_object_list->set_sequential_order_status_callback([this](bool active, bool valid, bool /*is_preview*/, const wxString &message) {
+        p->m_seq_order_active = active;
+        if (!p->m_seq_order_bar || !p->m_seq_order_label)
+            return;
+        const bool should_show = active && p->m_object_list && p->m_object_list->IsShown();
+        if (should_show) {
+            p->m_seq_order_label->SetLabelText(message);
+            if (valid) {
+                p->m_seq_order_bar->SetBackgroundColour(wxColour(0xE8, 0xF5, 0xE9));
+                p->m_seq_order_label->SetForegroundColour(wxColour(0x1B, 0x5E, 0x20));
+            } else {
+                p->m_seq_order_bar->SetBackgroundColour(wxColour(0xFF, 0xEB, 0xEE));
+                p->m_seq_order_label->SetForegroundColour(wxColour(0xB7, 0x1C, 0x1C));
+            }
+            p->m_seq_order_bar->SetToolTip(message);
+            p->m_seq_order_label->SetToolTip(message);
+        }
+        if (p->m_seq_order_bar->IsShown() != should_show) {
+            p->m_seq_order_bar->Show(should_show);
+            p->scrolled->Layout();
+        } else if (should_show) {
+            p->m_seq_order_bar->Layout();
+            p->m_seq_order_bar->Refresh();
+        }
+    });
+
     p->sizer_params->Add(p->m_search_bar, 0, wxALL | wxEXPAND, 0);
+    p->sizer_params->Add(p->m_seq_order_bar, 0, wxEXPAND | wxTOP | wxBOTTOM, FromDIP(2));
     p->sizer_params->Add(p->m_object_list, 1, wxEXPAND | wxTOP, 0);
     scrolled_sizer->Add(p->sizer_params, 2, wxEXPAND | wxLEFT, 0);
     p->m_object_list->Hide();
@@ -5502,6 +5560,8 @@ void Sidebar::msw_rescale()
     p->m_panel_filament_title->GetSizer()
         ->SetMinSize(-1, 3 * wxGetApp().em_unit());
     p->m_printer_icon->msw_rescale();
+    if (p->m_printer_start_studio)
+        p->m_printer_start_studio->msw_rescale();
     p->m_printer_connect->msw_rescale();
     p->m_printer_bbl_sync->msw_rescale();
     p->m_printer_icon->msw_rescale();
@@ -6895,6 +6955,8 @@ void Sidebar::update_ui_from_settings()
 bool Sidebar::show_object_list(bool show) const
 {
     p->m_search_bar->Show(show);
+    if (p->m_seq_order_bar)
+        p->m_seq_order_bar->Show(show && p->m_seq_order_active);
     if (!p->m_object_list->Show(show))
         return false;
     if (!show)
@@ -7862,7 +7924,7 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         "extruder_clearance_radius",
         "extruder_clearance_height_to_lid", "extruder_clearance_height_to_rod",
 		"nozzle_height", "skirt_type", "skirt_loops", "skirt_speed","min_skirt_length", "skirt_distance", "skirt_start_angle",
-        "brim_width", "brim_object_gap", "brim_flow_ratio", "brim_use_efc_outline", "combine_brims", "brim_type", "nozzle_diameter", "single_extruder_multi_material", "preferred_orientation",
+        "brim_width", "brim_height", "brim_object_gap", "brim_flow_ratio", "brim_use_efc_outline", "combine_brims", "brim_type", "nozzle_diameter", "single_extruder_multi_material", "preferred_orientation",
         "enable_prime_tower", "wipe_tower_x", "wipe_tower_y", "prime_tower_width", "prime_tower_brim_width", "prime_tower_skip_points", "prime_tower_enable_framework",
         "prime_tower_infill_gap", "prime_volume",
         "extruder_colour", "filament_colour", "filament_type", "filament_is_support", "material_colour", "printable_height", "extruder_printable_height", "printer_model", "printer_technology",
@@ -14452,13 +14514,16 @@ void Plater::priv::set_project_name(const wxString& project_name)
     BOOST_LOG_TRIVIAL(trace) << __FUNCTION__ << __LINE__ << " project is:" << project_name;
     m_project_name = project_name;
     //update topbar title
+    const wxString full_title = m_project_name.IsEmpty()
+        ? wxString(SLIC3R_APP_FULL_NAME)
+        : m_project_name + " - " + SLIC3R_APP_FULL_NAME;
 #ifdef __APPLE__
-    wxGetApp().mainframe->SetTitle(m_project_name);
+    wxGetApp().mainframe->SetTitle(full_title);
     if (!m_project_name.IsEmpty())
         wxGetApp().mainframe->update_title_colour_after_set_title();
 #else
-    wxGetApp().mainframe->SetTitle(m_project_name + " - OrcaSlicer");
-    wxGetApp().mainframe->topbar()->SetTitle(m_project_name);
+    wxGetApp().mainframe->SetTitle(full_title);
+    wxGetApp().mainframe->topbar()->SetTitle(full_title);
 #endif
 }
 
@@ -14473,12 +14538,13 @@ void Plater::priv::update_title_dirty_status()
     else
         title = m_project_name;
 
+    const wxString full_title = title + " - " + SLIC3R_APP_FULL_NAME;
 #ifdef __APPLE__
-    wxGetApp().mainframe->SetTitle(title);
+    wxGetApp().mainframe->SetTitle(full_title);
     wxGetApp().mainframe->update_title_colour_after_set_title();
 #else
-    wxGetApp().mainframe->SetTitle(title + " - OrcaSlicer");
-    wxGetApp().mainframe->topbar()->SetTitle(title);
+    wxGetApp().mainframe->SetTitle(full_title);
+    wxGetApp().mainframe->topbar()->SetTitle(full_title);
 #endif    
 }
 
@@ -17342,6 +17408,80 @@ void adjust_settings_for_flowrate_calib(ModelObjectPtrs& objects, bool linear, i
     wxGetApp().get_tab(Preset::TYPE_PRINT)->reload_config();
     wxGetApp().get_tab(Preset::TYPE_FILAMENT)->reload_config();
     wxGetApp().get_tab(Preset::TYPE_PRINTER)->reload_config();
+}
+
+    //ORCA: Top Surface Optimizer (Box-Behnken + Bayesian) calibration tiles
+void Plater::calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tiles, double tile_size, double tile_height, bool new_proj)
+{
+    if (tiles.empty())
+        return;
+
+    if (new_proj) {
+        if (new_project(false, false, _L("Top Surface Optimizer")) == wxID_CANCEL)
+            return;
+    }
+
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    const double gap    = 6.0;
+    const size_t n      = tiles.size();
+    const size_t cols   = std::min<size_t>(5, n);
+    const size_t rows   = (n + cols - 1) / cols;
+    const double span_x = cols * tile_size + (cols - 1) * gap;
+    const double span_y = rows * tile_size + (rows - 1) * gap;
+
+    // Center grid on current build plate center
+    Vec2d bed_center(128.0, 128.0);
+    if (const auto* bed_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt<ConfigOptionPoints>("printable_area");
+        bed_opt && !bed_opt->values.empty()) {
+        double min_x = bed_opt->values.front().x(), max_x = min_x;
+        double min_y = bed_opt->values.front().y(), max_y = min_y;
+        for (const Vec2d& pt : bed_opt->values) {
+            min_x = std::min(min_x, pt.x()); max_x = std::max(max_x, pt.x());
+            min_y = std::min(min_y, pt.y()); max_y = std::max(max_y, pt.y());
+        }
+        bed_center = Vec2d(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+    }
+
+    const double start_x = bed_center.x() - 0.5 * span_x + 0.5 * tile_size;
+    const double start_y = bed_center.y() - 0.5 * span_y + 0.5 * tile_size;
+
+    Model temp_model;
+    ModelObjectPtrs new_objects;
+    new_objects.reserve(n);
+
+    for (size_t idx = 0; idx < n; ++idx) {
+        const TopSurfaceTileSpec& t = tiles[idx];
+        const size_t col = idx % cols;
+        const size_t row = idx / cols;
+
+        TriangleMesh mesh = make_cube(tile_size, tile_size, tile_height);
+        mesh.translate(static_cast<float>(-0.5 * tile_size), static_cast<float>(-0.5 * tile_size), 0.0f);
+
+        ModelObject* mo = temp_model.add_object();
+        char name_buf[96];
+        std::snprintf(name_buf, sizeof(name_buf), "TSO_%02d_W%.2f_F%.2f_S%.0f", t.id, t.line_width, t.flow_ratio, t.speed);
+        mo->name = name_buf;
+        mo->add_volume(std::move(mesh))->set_type(ModelVolumeType::MODEL_PART);
+
+        ModelInstance* inst = mo->add_instance();
+        inst->set_offset(Vec3d(start_x + col * (tile_size + gap), start_y + row * (tile_size + gap), 0.0));
+
+        // Per-object overrides matching Box-Behnken / Bayesian sample
+        mo->config.set_key_value("top_surface_line_width", new ConfigOptionFloatOrPercent(t.line_width, false));
+        mo->config.set_key_value("top_solid_infill_flow_ratio", new ConfigOptionFloatsNullable(1, static_cast<float>(t.flow_ratio)));
+        mo->config.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable(1, static_cast<float>(t.speed)));
+        mo->config.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::NoIroning));
+        mo->config.set_key_value("top_shell_layers", new ConfigOptionInt(5));
+        mo->config.set_key_value("bottom_shell_layers", new ConfigOptionInt(3));
+        mo->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(20.0));
+        mo->config.set_key_value("top_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipMonotonicLine));
+
+        new_objects.push_back(mo);
+    }
+
+    p->load_model_objects(new_objects, false, false);
+    update();
 }
 
 // ORCA: Add pattern parameter
@@ -21576,6 +21716,8 @@ void Plater::config_change_notification(const DynamicPrintConfig &config, const 
             else
                 notify_manager->bbl_close_seqprintinfo_notification();
         }
+        if (p->sidebar && p->sidebar->obj_list())
+            p->sidebar->obj_list()->validate_sequential_print_order();
     }
     // notification for more options
 }
@@ -21647,10 +21789,14 @@ void Plater::on_config_change(const DynamicPrintConfig &config)
         else if (opt_key == "printable_area" || opt_key == "bed_exclude_volume_mode" || opt_key == "bed_exclude_area"
             || opt_key == "bed_exclude_volumes" || opt_key == "extruder_bed_exclude_volumes" || opt_key == "extruder_offset"
             || opt_key == "bed_custom_texture" || opt_key == "bed_custom_model"
+            || opt_key == "extruder_clearance_radius"
             || opt_key == "extruder_clearance_height_to_lid"
-            || opt_key == "extruder_clearance_height_to_rod") {
+            || opt_key == "extruder_clearance_height_to_rod"
+            || opt_key == "nozzle_height") {
             bed_shape_changed = true;
             update_scheduled = true;
+            if (p->sidebar && p->sidebar->obj_list())
+                p->sidebar->obj_list()->validate_sequential_print_order();
         }
         else if (opt_key == "bed_shape" || opt_key == "bed_custom_texture" || opt_key == "bed_custom_model") {
             bed_shape_changed = true;
@@ -21676,7 +21822,8 @@ void Plater::on_config_change(const DynamicPrintConfig &config)
         }
         else if (opt_key == "print_sequence") {
             update_scheduled = true;
-            //print_sequence_changed = true;
+            if (p->sidebar && p->sidebar->obj_list())
+                p->sidebar->obj_list()->validate_sequential_print_order();
         }
         else if (opt_key == "printer_model") {
             p->reset_gcode_toolpaths();

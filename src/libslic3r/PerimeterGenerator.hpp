@@ -189,6 +189,15 @@ private:
 // brim runs straight on into the outer wall. Auto, ear and painted brims may leave the outer walls bare.
 bool brim_puts_outer_walls_first(BrimType brim_type, double brim_width);
 
+// Computes the horizontal overhang width threshold (mm) from overhang_wall_min_width and overhang_wall_min_angle.
+double overhang_wall_threshold_mm(const PrintRegionConfig &config, double layer_height_mm, double outer_wall_width_mm);
+
+// Returns true if the given island extends past lower_slices by more than threshold_mm.
+bool island_exceeds_overhang_threshold(const ExPolygon &island, const ExPolygons *lower_slices, double threshold_mm);
+
+// Returns the effective WallSequence for an island given its overhang state and overhang_wall_order setting.
+WallSequence effective_island_wall_sequence(const PrintRegionConfig &config, bool island_has_overhang);
+
 }
 
 #endif

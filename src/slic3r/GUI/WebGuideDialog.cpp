@@ -220,7 +220,7 @@ static wxString update_custom_filaments()
 }
 
 GuideFrame::GuideFrame(GUI_App *pGUI, long style)
-    : DPIDialog((wxWindow *) (pGUI->mainframe), wxID_ANY, "OrcaSlicer", wxDefaultPosition, wxDefaultSize, style),
+    : DPIDialog((wxWindow *) (pGUI->mainframe), wxID_ANY, SLIC3R_APP_FULL_NAME, wxDefaultPosition, wxDefaultSize, style),
 	m_appconfig_new()
 {
     SetBackgroundColour(*wxWHITE);
@@ -1505,7 +1505,12 @@ bool GuideFrame::BuildProfileDataFromPresetBundle()
     PresetBundle* pb = wxGetApp().preset_bundle;
     if (!pb || pb->vendors.empty())
         return false;
-    return BuildProfileJson(*pb, /*require_all_resource_vendors=*/true);
+    // When only adding/removing filaments for already-installed printers, all
+    // relevant printer models and OrcaFilamentLibrary are already in memory;
+    // requiring every uninstalled printer vendor on disk forces a slow full scan.
+    const bool require_all = (m_page != BBL_FILAMENT_ONLY) ||
+                             (pb->vendors.find(PresetBundle::ORCA_FILAMENT_LIBRARY) == pb->vendors.end());
+    return BuildProfileJson(*pb, /*require_all_resource_vendors=*/require_all);
 }
 
 bool GuideFrame::BuildProfileDataFromVendors()
@@ -1632,6 +1637,8 @@ int GuideFrame::LoadProfileData()
     //   2. Read all vendor JSONs by hand
     try {
         if (!BuildProfileDataFromVendors()) {
+            if (*m_cancel_token)
+                return 0;
             // Last resort — read all vendor JSONs
             std::set<std::string> loaded_vendors;
             auto filament_library_name = boost::filesystem::path(PresetBundle::ORCA_FILAMENT_LIBRARY).replace_extension(".json");
@@ -1640,6 +1647,8 @@ int GuideFrame::LoadProfileData()
             else
                 LoadProfileFamily(PresetBundle::ORCA_FILAMENT_LIBRARY, (rsrc_vendor_dir / filament_library_name).string());
             loaded_vendors.insert(PresetBundle::ORCA_FILAMENT_LIBRARY);
+            if (*m_cancel_token)
+                return 0;
 
             boost::filesystem::directory_iterator endIter;
             for (boost::filesystem::directory_iterator iter(vendor_dir); iter != endIter; iter++) {
@@ -1800,6 +1809,7 @@ int GuideFrame::LoadProfileFamily(std::string strVendor, std::string strFilePath
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machine models") % nsize;
 
         for (int n = 0; n < nsize; n++) {
+            if (m_cancel_token && *m_cancel_token) return 0;
             json OneModel = pmodels.at(n);
 
             OneModel["model"] = OneModel["name"];
@@ -1849,6 +1859,7 @@ int GuideFrame::LoadProfileFamily(std::string strVendor, std::string strFilePath
         nsize         = pmachine.size();
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% machines") % nsize;
         for (int n = 0; n < nsize; n++) {
+            if (m_cancel_token && *m_cancel_token) return 0;
             json OneMachine = pmachine.at(n);
 
             std::string s1 = OneMachine["name"];
@@ -1891,6 +1902,7 @@ int GuideFrame::LoadProfileFamily(std::string strVendor, std::string strFilePath
         int nFinish = 0;
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(",  got %1% filaments") % nsize;
         for (int n = 0; n < nsize; n++) {
+            if (m_cancel_token && *m_cancel_token) return 0;
             json OneFF = pFilament.at(n);
 
             std::string s1 = OneFF["name"];

@@ -336,7 +336,14 @@ static t_config_enum_values s_keys_map_InfillPattern {
     { "spiralinset", ipSpiralInset },
     { "hilbertcurve", ipHilbertCurve },
     { "archimedeanchords", ipArchimedeanChords },
-    { "octagramspiral", ipOctagramSpiral }
+    { "octagramspiral", ipOctagramSpiral },
+    { "concentric_outward", ipConcentricOutward },
+    { "concentric_interleaved", ipConcentricInterleaved },
+    { "corner_wavefront", ipCornerWavefront },
+    { "bilateral_rectilinear", ipBilateralRectilinear },
+    { "conformal_monotonic", ipConformalMonotonic },
+    { "truss_wall", ipTrussWall },
+    { "wave_overhang", ipWaveOverhang }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
@@ -708,6 +715,36 @@ static const t_config_enum_values s_keys_map_CounterboreHoleBridgingOption{
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(CounterboreHoleBridgingOption)
 
+static const t_config_enum_values s_keys_map_ElephantFootProfile {
+    { "linear",    efpLinear },
+    { "quadratic", efpQuadratic },
+    { "convex",    efpConvex },
+    { "uniform",   efpUniform },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(ElephantFootProfile)
+
+static const t_config_enum_values s_keys_map_OverhangWallOrder {
+    { "default",     owoDefault },
+    { "inner_outer", owoInnerOuter },
+    { "outer_inner", owoOuterInner },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(OverhangWallOrder)
+
+static const t_config_enum_values s_keys_map_RaftFirstLayerRelief {
+    { "none",             rflrNone },
+    { "center_hollow",    rflrCenterHollow },
+    { "cross_x",          rflrCrossX },
+    { "center_and_cross", rflrCenterAndCross },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(RaftFirstLayerRelief)
+
+static const t_config_enum_values s_keys_map_RaftContactStyle {
+    { "standard",        rcsStandard },
+    { "breakaway_struts", rcsBreakawayStruts },
+    { "velcro_rows",     rcsVelcroRows },
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(RaftContactStyle)
+
 static const t_config_enum_values s_keys_map_WipeTowerWallType{
     {"rectangle", wtwRectangle},
     {"cone", wtwCone},
@@ -771,6 +808,25 @@ static const t_config_enum_values s_keys_map_PrimeVolumeMode = {
     { "Fast",    pvmFast }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(PrimeVolumeMode)
+
+static const t_config_enum_values s_keys_map_SupportPresetScope = {
+    { "speeds_and_dynamics", int(SupportPresetScope::SpeedsAndDynamics) },
+    { "full_support",        int(SupportPresetScope::FullSupport)       }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportPresetScope)
+
+static const t_config_enum_values s_keys_map_TravelOptMode = {
+    { "distance",            int(TravelOptMode::Distance)          },
+    { "time_and_retraction", int(TravelOptMode::TimeAndRetraction) }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(TravelOptMode)
+
+static const t_config_enum_values s_keys_map_TravelLayerContinuity = {
+    { "fixed",         int(TravelLayerContinuity::Fixed)        },
+    { "nearest_start", int(TravelLayerContinuity::NearestStart) },
+    { "alternating",   int(TravelLayerContinuity::Alternating)  }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(TravelLayerContinuity)
 
 
 //BBS
@@ -1117,7 +1173,58 @@ void PrintConfigDef::init_common_params()
     def->sidetext = L("layers");
     def->min      = 1;
     def->mode     = comAdvanced;
-    def->set_default_value(new ConfigOptionInt(1));	
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def           = this->add("elefant_foot_compensation_height", coFloat);
+    def->label    = L("Elephant foot compensation height");
+    def->category = L("Quality");
+    def->tooltip  = L("Height above the build plate (in mm) over which elephant foot compensation tapers to zero. "
+                      "When greater than 0, this overrides Elephant foot compensation layers using exact layer Z height. "
+                      "Layers at or above this height are strictly unaffected.");
+    def->sidetext = L("mm");
+    def->min      = 0.;
+    def->max      = 20.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("elefant_foot_separate_contour_hole", coBool);
+    def->label    = L("Separate outer contour and hole compensation");
+    def->category = L("Quality");
+    def->tooltip  = L("When enabled, Elephant foot compensation applies only to outer contours, "
+                      "and Elephant foot hole compensation independently adjusts internal holes (set to 0 to leave holes untouched).");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def           = this->add("elefant_foot_hole_compensation", coFloat);
+    def->label    = L("Elephant foot hole compensation");
+    def->category = L("Quality");
+    def->tooltip  = L("Independent horizontal elephant foot compensation for internal holes (positive enlarges holes, negative shrinks holes, 0 leaves holes untouched). "
+                      "Tapers to zero over the configured elephant foot height/layers with zero effect above.");
+    def->sidetext = L("mm");
+    def->min      = -5.;
+    def->max      = 5.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("elefant_foot_compensation_profile", coEnum);
+    def->label    = L("Elephant foot taper profile");
+    def->category = L("Quality");
+    def->tooltip  = L("Controls how elephant foot compensation tapers from the first layer up to the compensation height/layers:\n"
+                      "- Linear: uniform taper to zero.\n"
+                      "- Quadratic: fast decay near the bed (strongest on bottom layers).\n"
+                      "- Convex: stays strong across lower layers then tapers smoothly.\n"
+                      "- Uniform: constant compensation across all layers below the height limit.");
+    def->enum_keys_map = &ConfigOptionEnum<ElephantFootProfile>::get_enum_values();
+    def->enum_values.emplace_back("linear");
+    def->enum_values.emplace_back("quadratic");
+    def->enum_values.emplace_back("convex");
+    def->enum_values.emplace_back("uniform");
+    def->enum_labels.emplace_back(L("Linear"));
+    def->enum_labels.emplace_back(L("Quadratic (fast decay)"));
+    def->enum_labels.emplace_back(L("Convex (gradual decay)"));
+    def->enum_labels.emplace_back(L("Uniform (step)"));
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<ElephantFootProfile>(efpLinear));
 
     def           = this->add("elefant_foot_layers_density", coPercent);
     def->label    = L("Elephant foot layers density");
@@ -1337,6 +1444,49 @@ void PrintConfigDef::init_fff_params()
     def->max_literal = 1000;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("travel_opt_mode", coEnum);
+    def->label = L("Travel path optimization");
+    def->category = L("Speed");
+    def->tooltip = L("Distance uses stock straight-line shortest path. Time & Retraction minimizes real trapezoidal travel time, retractions/Z-hops, and wall crossings, and steers chain endpoints toward the next island.");
+    def->enum_keys_map = &ConfigOptionEnum<TravelOptMode>::get_enum_values();
+    def->enum_values.emplace_back("distance");
+    def->enum_values.emplace_back("time_and_retraction");
+    def->enum_labels.emplace_back(L("Distance (default)"));
+    def->enum_labels.emplace_back(L("Time & Retraction"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<TravelOptMode>(TravelOptMode::Distance));
+
+    def = this->add("travel_opt_retract_penalty", coFloat);
+    def->label = L("Retraction travel penalty");
+    def->category = L("Speed");
+    def->tooltip = L("Equivalent travel distance penalty added whenever a travel hop triggers a retraction or exits the infill polygon during Time & Retraction travel optimization.");
+    def->sidetext = L("mm eq.");
+    def->min = 0.0;
+    def->max = 500.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(40.0));
+
+    def = this->add("travel_opt_layer_continuity", coEnum);
+    def->label = L("Cross-layer island order");
+    def->category = L("Speed");
+    def->tooltip = L("Controls how island visit order adapts across layers: Fixed replays the same tour every layer; Nearest start rotates the closed tour to start near the nozzle; Alternating reverses the tour on odd layers when cooling allows.");
+    def->enum_keys_map = &ConfigOptionEnum<TravelLayerContinuity>::get_enum_values();
+    def->enum_values.emplace_back("fixed");
+    def->enum_values.emplace_back("nearest_start");
+    def->enum_values.emplace_back("alternating");
+    def->enum_labels.emplace_back(L("Fixed (default)"));
+    def->enum_labels.emplace_back(L("Nearest start"));
+    def->enum_labels.emplace_back(L("Alternating"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<TravelLayerContinuity>(TravelLayerContinuity::Fixed));
+
+    def = this->add("travel_opt_shortcut_detours", coBool);
+    def->label = L("Simplify wall-avoidance detours");
+    def->category = L("Quality");
+    def->tooltip = L("Applies visibility string-pulling to Avoid Crossing Walls detours to eliminate jagged micro-segments while staying strictly inside the safe region.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
 
     // BBS
     def = this->add("supertack_plate_temp", coInts);
@@ -1680,7 +1830,7 @@ void PrintConfigDef::init_fff_params()
                      "  - Cons: May lead to sagging and poorer surface finish.");
     def->sidetext = "%";
     def->min = 10;
-    def->max = 125;
+    def->max = 150;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(100));
 
@@ -1689,7 +1839,7 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Strength");
     def->tooltip = L("Controls the density (spacing) of internal bridge lines.\n"
                      "Internal bridges act as intermediate support between sparse infill and top solid infill and can strongly affect top surface quality.\n\n"
-                     "- Higher than 100% density (Recommended Max 125%):\n"
+                     "- Higher than 100% density (Recommended Max 150%):\n"
                      "  - Pros: Improves internal bridge strength and support under top layers, reducing sagging and improving top-surface finish.\n"
                      "  - Cons: Increases material use and print time; excessive density may cause overextrusion and internal stresses.\n\n"
                      "- Lower than 100% density (Min 10%):\n"
@@ -1698,7 +1848,7 @@ void PrintConfigDef::init_fff_params()
                      "This option works particularly well when combined with the second internal bridge over infill option to improve bridging further before solid infill is extruded.");
     def->sidetext = "%";
     def->min = 10;
-    def->max = 125;
+    def->max = 150;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(100));
 
@@ -1956,6 +2106,103 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(50, true));
 
+    def = this->add("overhang_wall_order", coEnum);
+    def->label = L("Overhang wall order");
+    def->category = L("Quality");
+    def->tooltip = L("Override the wall printing order on islands that have an overhang exceeding the minimum width and angle thresholds. "
+                     "Useful when global wall order is Inner/Outer/Inner, which prints outer walls before adjacent support walls on overhangs. "
+                     "Non-overhanging islands on the same layer keep the global wall order.");
+    def->enum_keys_map = &ConfigOptionEnum<OverhangWallOrder>::get_enum_values();
+    def->enum_values.emplace_back("default");
+    def->enum_values.emplace_back("inner_outer");
+    def->enum_values.emplace_back("outer_inner");
+    def->enum_labels.emplace_back(L("Default (follow global)"));
+    def->enum_labels.emplace_back(L("Inner/Outer"));
+    def->enum_labels.emplace_back(L("Outer/Inner"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<OverhangWallOrder>(owoDefault));
+
+    def = this->add("overhang_wall_min_width", coFloatOrPercent);
+    def->label = L("Overhang wall min width");
+    def->category = L("Quality");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Minimum unsupported horizontal overhang width required to trigger the overhang wall order and flow override. "
+                     "Can be specified in mm or as a percentage of outer wall line width.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "outer_wall_line_width";
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0, true));
+
+    def = this->add("overhang_wall_min_angle", coFloat);
+    def->label = L("Overhang wall min angle");
+    def->category = L("Quality");
+    def->tooltip = L("Minimum overhang angle from vertical (in degrees) required to trigger the overhang wall order and flow override. "
+                     "Combined with Overhang wall min width using the stricter (larger) horizontal threshold.");
+    def->sidetext = L("°");
+    def->min = 0;
+    def->max = 90;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(30.));
+
+    def = this->add("overhang_wall_flow_ratio", coFloat);
+    def->label = L("Overhang wall flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Custom extrusion flow multiplier applied to overhanging perimeter segments that exceed the overhang width/angle threshold. "
+                     "Set to 0 to use the standard overhang flow ratio.");
+    def->min = 0.;
+    def->max = 2.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("enable_wave_overhangs", coBool);
+    def->label = L("Wave overhangs (support-free 90°)");
+    def->category = L("Quality");
+    def->tooltip = L("Print flat external overhangs using expanding Huygens wavefront paths anchored to supported lower-layer geometry, "
+                     "allowing large 90-degree overhangs to be printed without supports.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("wave_overhang_spacing_ratio", coPercent);
+    def->label = L("Wave overhang line spacing");
+    def->category = L("Quality");
+    def->tooltip = L("Step spacing between successive wavefront lines as a percentage of extrusion width. "
+                     "Lower values (70-85%) overlap each wave more strongly onto the previous wave for better bonding.");
+    def->sidetext = "%";
+    def->min = 40;
+    def->max = 110;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(80));
+
+    def = this->add("wave_overhang_max_distance", coFloat);
+    def->label = L("Wave overhang max distance");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum horizontal distance from supported geometry to fill with expanding wavefront paths.");
+    def->sidetext = L("mm");
+    def->min = 1.;
+    def->max = 200.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(25.));
+
+    def = this->add("wave_overhang_flow_ratio", coFloat);
+    def->label = L("Wave overhang flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Extrusion flow multiplier for wave overhang paths.");
+    def->min = 0.5;
+    def->max = 1.5;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("wave_overhang_speed", coFloat);
+    def->label = L("Wave overhang speed");
+    def->category = L("Quality");
+    def->tooltip = L("Printing speed for wave overhang paths. Slow speeds (5-15 mm/s) allow each wave to cool and stiffen before the next wave attaches.");
+    def->sidetext = L("mm/s");
+    def->min = 1.;
+    def->max = 100.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(10.));
+
     def = this->add("enable_overhang_speed", coBools);
     def->label = L("Slow down for overhangs");
     def->category = L("Speed");
@@ -2148,6 +2395,16 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.));
 
+    def = this->add("brim_height", coInt);
+    def->label = L("Brim height");
+    def->category = L("Support");
+    def->tooltip = L("Number of brim layers. Increasing this above 1 prints additional brim layers on top of the first layer to strengthen adhesion and keep multiple objects or calibration parts bonded together.");
+    def->sidetext = L("layers");
+    def->min = 1;
+    def->max = 10000;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
     def = this->add("brim_flow_ratio", coFloat);
     def->label = L("Brim flow ratio");
     def->category = L("Support");
@@ -2172,6 +2429,13 @@ void PrintConfigDef::init_fff_params()
     def->tooltip  = L("Combine multiple brims into one when they are close to each other. This can improve brim adhesion.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("combine_overlapping_supports", coBool);
+    def->label = L("Combine overlapping supports");
+    def->category = L("Support");
+    def->tooltip = L("Automatically merge and deduplicate support structures when supports from multiple objects overlap on the same layer, preventing double extrusion and G-code path conflict errors.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("brim_ears", coBool);
     def->label = L("Brim ears");
@@ -2271,6 +2535,13 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("By object"));
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+
+    def = this->add("object_process_preset", coString);
+    def->label = L("Process preset override");
+    def->tooltip = L("Full process preset applied to this object or assembly in Godmode.");
+    def->category = L("Others");
+    def->mode = comGodmode;
+    def->set_default_value(new ConfigOptionString(""));
 
     def = this->add("print_order", coEnum);
     def->label = L("Intra-layer order");
@@ -2560,6 +2831,11 @@ void PrintConfigDef::init_fff_params()
     def->enum_values.push_back("hilbertcurve");
     def->enum_values.push_back("archimedeanchords");
     def->enum_values.push_back("octagramspiral");
+    def->enum_values.push_back("concentric_outward");
+    def->enum_values.push_back("concentric_interleaved");
+    def->enum_values.push_back("corner_wavefront");
+    def->enum_values.push_back("bilateral_rectilinear");
+    def->enum_values.push_back("conformal_monotonic");
     def->enum_labels.push_back(L("Monotonic"));
     def->enum_labels.push_back(L("Monotonic line"));
     def->enum_labels.push_back(L("Rectilinear"));
@@ -2569,6 +2845,11 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Hilbert Curve"));
     def->enum_labels.push_back(L("Archimedean Chords"));
     def->enum_labels.push_back(L("Octagram Spiral"));
+    def->enum_labels.push_back(L("Concentric Outward"));
+    def->enum_labels.push_back(L("Concentric Interleaved"));
+    def->enum_labels.push_back(L("Corner Wavefront"));
+    def->enum_labels.push_back(L("Bilateral Rectilinear"));
+    def->enum_labels.push_back(L("Conformal Monotonic"));
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipMonotonicLine));
 
     def = this->add("top_surface_density", coPercent);
@@ -3304,7 +3585,31 @@ void PrintConfigDef::init_fff_params()
     def->max = 150;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercents{ 100 });
-    
+
+    def = this->add("filament_shrinkage_compensation_x", coPercents);
+    def->label = L("Shrinkage (X)");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Enter the X-axis shrinkage percentage after cooling (for example 99.807% if 100mm measures 99.807mm). "
+        "Multiplies with Shrinkage (XY) and the printer X-axis shrinkage compensation. Leave at 100% to use Shrinkage (XY) alone.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercents{ 100 });
+
+    def = this->add("filament_shrinkage_compensation_y", coPercents);
+    def->label = L("Shrinkage (Y)");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Enter the Y-axis shrinkage percentage after cooling (for example 99.94% if 100mm measures 99.94mm). "
+        "Multiplies with Shrinkage (XY) and the printer Y-axis shrinkage compensation. Leave at 100% to use Shrinkage (XY) alone.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercents{ 100 });
+
     def = this->add("filament_shrinkage_compensation_z", coPercents);
     def->label = L("Shrinkage (Z)");
     // xgettext:no-c-format, no-boost-format
@@ -3316,6 +3621,30 @@ void PrintConfigDef::init_fff_params()
     def->max = 150;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercents{ 100 });
+
+    def = this->add("printer_shrinkage_compensation_x", coPercent);
+    def->label = L("X-axis shrinkage compensation");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Printer-level X-axis dimensional calibration percentage (for example 99.807% if 100mm measures 99.807mm on X, scaling by 100 / value). "
+        "Applies to all filaments on this printer and multiplies with filament shrinkage.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100));
+
+    def = this->add("printer_shrinkage_compensation_y", coPercent);
+    def->label = L("Y-axis shrinkage compensation");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Printer-level Y-axis dimensional calibration percentage (for example 99.94% if 100mm measures 99.94mm on Y, scaling by 100 / value). "
+        "Applies to all filaments on this printer and multiplies with filament shrinkage.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100));
 
     def           = this->add("filament_adhesiveness_category", coInts);
     def->label    = L("Adhesiveness Category");
@@ -3626,11 +3955,19 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("filament_cost", coFloats);
     def->label = L("Price");
-    def->tooltip = L("Filament price, for statistical purposes only.");
-    def->sidetext = L("money/kg");
+    def->tooltip = L("Filament price per kilogram, used for print cost estimation.");
+    def->sidetext = L("per kg");
     def->min = 0;
-    def->mode = comAdvanced;
+    def->mode = comSimple;
     def->set_default_value(new ConfigOptionFloats { 0. });
+
+    def = this->add("filament_cost_currency", coStrings);
+    def->label = L("Currency");
+    def->tooltip = L("Currency code or symbol for this filament's price (e.g. USD, EUR, PHP, GBP, JPY).");
+    def->gui_type = ConfigOptionDef::GUIType::select_open;
+    def->enum_values = { "USD", "EUR", "PHP", "GBP", "JPY", "CAD", "AUD", "CNY", "CHF", "KRW", "INR", "SGD", "MYR", "THB", "BRL", "MXN" };
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionStrings { "USD" });
 
     def = this->add("filament_settings_id", coStrings);
     def->set_default_value(new ConfigOptionStrings { "" });
@@ -3836,6 +4173,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_values.push_back("hilbertcurve");
     def->enum_values.push_back("archimedeanchords");
     def->enum_values.push_back("octagramspiral");
+    def->enum_values.push_back("truss_wall");
     def->enum_labels.push_back(L("Rectilinear"));
     def->enum_labels.push_back(L("Aligned Rectilinear"));
     def->enum_labels.push_back(L("Zig Zag"));
@@ -3862,6 +4200,7 @@ void PrintConfigDef::init_fff_params()
     def->enum_labels.push_back(L("Hilbert Curve"));
     def->enum_labels.push_back(L("Archimedean Chords"));
     def->enum_labels.push_back(L("Octagram Spiral"));
+    def->enum_labels.push_back(L("Truss Wall"));
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipCrossHatch));
 
     def = this->add("sparse_infill_smooth_factor", coPercent);
@@ -3874,6 +4213,56 @@ void PrintConfigDef::init_fff_params()
     def->max = 100;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(0));
+
+    def = this->add("truss_infill_wall_loops", coInt);
+    def->label = L("Truss wall loops");
+    def->category = L("Strength");
+    def->tooltip = L("Number of continuous wall loops forming each internal truss rib and boundary frame when Sparse infill pattern is Truss Wall. Higher values create thicker CAD-cutout-style multi-wall ribs.");
+    def->min = 1;
+    def->max = 6;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(2));
+
+    def = this->add("truss_infill_angle", coFloat);
+    def->label = L("Truss rib angle");
+    def->category = L("Strength");
+    def->tooltip = L("Inclination angle of diagonal Truss Wall ribs (15 to 75 degrees). Controls both the truss triangle geometry and the 3D vertical climbing slope.");
+    def->sidetext = u8"°";
+    def->min = 15.0;
+    def->max = 75.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(45.0));
+
+    def = this->add("truss_infill_cell_size", coFloat);
+    def->label = L("Truss cell size");
+    def->category = L("Strength");
+    def->tooltip = L("Explicit spacing between Truss Wall rib centers in mm. Set to 0 to compute automatically from Sparse infill density.");
+    def->sidetext = L("mm");
+    def->min = 0.0;
+    def->max = 100.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("truss_infill_chord_ties", coBool);
+    def->label = L("Truss horizontal chord ties");
+    def->category = L("Strength");
+    def->tooltip = L("Include horizontal tie walls locking diagonal Truss Wall intersections against lateral buckling.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("truss_infill_boundary_wall", coBool);
+    def->label = L("Truss internal boundary wall");
+    def->category = L("Strength");
+    def->tooltip = L("Generate continuous enclosing boundary wall loops around the Truss Wall core so every diagonal rib anchors cleanly into a closed internal frame.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("truss_infill_z_shift", coBool);
+    def->label = L("Truss 3D Z-climbing shift");
+    def->category = L("Strength");
+    def->tooltip = L("Continuously shift diagonal truss walls across Z layers to form 3D climbing tetrahedral/Warren trusses. Disable for vertical prismatic truss columns.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("top_surface_acceleration", coFloats);
     def->label = L("Top surface");
@@ -3926,6 +4315,26 @@ void PrintConfigDef::init_fff_params()
     def->ratio_over = "default_acceleration";
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsOrPercentsNullable{FloatOrPercent(100, true)});
+
+    def = this->add("support_acceleration", coFloats);
+    def->label = L("Support acceleration");
+    def->category = L("Speed");
+    def->tooltip = L("Acceleration for support base and transition extrusions (0 = inherit default acceleration).");
+    def->sidetext = L(u8"mm/s²");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{0});
+
+    def = this->add("support_interface_acceleration", coFloats);
+    def->label = L("Support interface acceleration");
+    def->category = L("Speed");
+    def->tooltip = L("Acceleration for support interface extrusions (0 = inherit support acceleration, or default acceleration).");
+    def->sidetext = L(u8"mm/s²");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{0});
 
     def = this->add("initial_layer_acceleration", coFloats);
     def->label = L("First layer");
@@ -4015,6 +4424,52 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{9});
+
+    def = this->add("support_jerk", coFloats);
+    def->label = L("Support jerk");
+    def->category = L("Speed");
+    def->tooltip = L("XY jerk for support base, transition, and interface extrusions (0 = inherit default jerk).");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{0});
+
+    def = this->add("support_max_volumetric_speed", coFloat);
+    def->label = L("Support max volumetric speed");
+    def->category = L("Support");
+    def->tooltip = L("Overrides filament max volumetric speed for support base and transition extrusions (0 = use filament limit). Allows supports to print at full stock speed even with a conservative calibrated filament profile.");
+    def->sidetext = L(u8"mm³/s");
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("dont_slow_down_support", coBool);
+    def->label = L("Don't slow down supports for layer cooling");
+    def->category = L("Support");
+    def->tooltip = L("Exempts support base and transition extrusions from CoolingBuffer minimum layer time slowdown so supports keep printing at full speed while model cooling remains intact.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_process_preset", coString);
+    def->label = L("Support process preset");
+    def->category = L("Support");
+    def->tooltip = L("Optional Process preset whose support speeds and dynamics (or full support settings) are applied to supports without altering model printing parameters.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString(""));
+
+    def = this->add("support_process_preset_scope", coEnum);
+    def->label = L("Support preset scope");
+    def->category = L("Support");
+    def->tooltip = L("Choose whether applying a Support process preset copies only support speeds, acceleration, jerk, line width, and flow, or also copies support geometry and style settings.");
+    def->enum_keys_map = &ConfigOptionEnum<SupportPresetScope>::get_enum_values();
+    def->enum_values.emplace_back("speeds_and_dynamics");
+    def->enum_values.emplace_back("full_support");
+    def->enum_labels.emplace_back(L("Speeds & Dynamics only"));
+    def->enum_labels.emplace_back(L("Full Support Profile"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<SupportPresetScope>(SupportPresetScope::SpeedsAndDynamics));
 
     def = this->add("initial_layer_jerk", coFloats);
     def->label = L("First layer");
@@ -5183,8 +5638,18 @@ void PrintConfigDef::init_fff_params()
     def->enum_keys_map = &ConfigOptionEnum<InfillPattern>::get_enum_values();
     def->enum_values.push_back("rectilinear");
     def->enum_values.push_back("concentric");
+    def->enum_values.push_back("concentric_outward");
+    def->enum_values.push_back("concentric_interleaved");
+    def->enum_values.push_back("corner_wavefront");
+    def->enum_values.push_back("bilateral_rectilinear");
+    def->enum_values.push_back("conformal_monotonic");
     def->enum_labels.push_back(L("Rectilinear"));
     def->enum_labels.push_back(L("Concentric"));
+    def->enum_labels.push_back(L("Concentric Outward"));
+    def->enum_labels.push_back(L("Concentric Interleaved"));
+    def->enum_labels.push_back(L("Corner Wavefront"));
+    def->enum_labels.push_back(L("Bilateral Rectilinear"));
+    def->enum_labels.push_back(L("Conformal Monotonic"));
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipRectilinear));
     
@@ -5218,6 +5683,90 @@ void PrintConfigDef::init_fff_params()
     def->max      = 100;
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0));
+
+    def           = this->add("ironing_hole_inset", coFloat);
+    def->label    = L("Ironing hole extra inset");
+    def->category = L("Quality");
+    def->tooltip  = L("Additional pullback distance from internal hole rims during ironing (added on top of Ironing inset) "
+                      "to prevent the hot nozzle from pushing molten plastic into holes. Set to 0 to use Ironing inset only.");
+    def->sidetext = L("mm");
+    def->min      = 0.;
+    def->max      = 10.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("ironing_elefant_foot_compensation", coFloat);
+    def->label    = L("Ironing elephant foot compensation");
+    def->category = L("Quality");
+    def->tooltip  = L("Shrinks the outer perimeter (and holes unless separate contour/hole compensation is enabled) of ironed top layer(s) inward "
+                      "to counteract lateral plastic bulge/mushrooming caused by nozzle pressure and ironing flow. "
+                      "Strictly affects only ironed top surfaces (and layers within the configured depth below them).");
+    def->sidetext = L("mm");
+    def->min      = 0.;
+    def->max      = 5.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("ironing_elefant_foot_layers", coInt);
+    def->label    = L("Ironing elephant foot layers");
+    def->category = L("Quality");
+    def->tooltip  = L("Number of layers at and directly below each ironed top surface over which ironing elephant foot compensation tapers to zero. "
+                      "Layers below this depth are completely unaffected.");
+    def->sidetext = L("layers");
+    def->min      = 1;
+    def->max      = 50;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def           = this->add("ironing_elefant_foot_height", coFloat);
+    def->label    = L("Ironing elephant foot height");
+    def->category = L("Quality");
+    def->tooltip  = L("Vertical depth (in mm) below each ironed top surface over which ironing elephant foot compensation tapers to zero. "
+                      "When greater than 0, overrides Ironing elephant foot layers using exact Z distance. Layers below this depth are strictly unaffected.");
+    def->sidetext = L("mm");
+    def->min      = 0.;
+    def->max      = 20.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("ironing_elefant_foot_separate_contour_hole", coBool);
+    def->label    = L("Separate ironing contour and hole compensation");
+    def->category = L("Quality");
+    def->tooltip  = L("When enabled, Ironing elephant foot compensation applies only to outer contours, "
+                      "and Ironing elephant foot hole compensation independently adjusts internal holes (set to 0 to leave holes untouched).");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def           = this->add("ironing_elefant_foot_hole_compensation", coFloat);
+    def->label    = L("Ironing elephant foot hole compensation");
+    def->category = L("Quality");
+    def->tooltip  = L("Independent horizontal compensation for internal holes on ironed top layer(s) "
+                      "(positive enlarges holes to counteract inward ironing squish, negative shrinks holes, 0 leaves holes untouched).");
+    def->sidetext = L("mm");
+    def->min      = -5.;
+    def->max      = 5.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def           = this->add("ironing_elefant_foot_profile", coEnum);
+    def->label    = L("Ironing elephant foot taper profile");
+    def->category = L("Quality");
+    def->tooltip  = L("Controls how ironing elephant foot compensation tapers downward from the ironed top surface:\n"
+                      "- Linear: uniform taper to zero.\n"
+                      "- Quadratic: strongest on the top ironed layer with fast decay below.\n"
+                      "- Convex: stays strong across upper layers then tapers smoothly.\n"
+                      "- Uniform: constant compensation across all layers within the depth limit.");
+    def->enum_keys_map = &ConfigOptionEnum<ElephantFootProfile>::get_enum_values();
+    def->enum_values.emplace_back("linear");
+    def->enum_values.emplace_back("quadratic");
+    def->enum_values.emplace_back("convex");
+    def->enum_values.emplace_back("uniform");
+    def->enum_labels.emplace_back(L("Linear"));
+    def->enum_labels.emplace_back(L("Quadratic (fast decay)"));
+    def->enum_labels.emplace_back(L("Convex (gradual decay)"));
+    def->enum_labels.emplace_back(L("Uniform (step)"));
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<ElephantFootProfile>(efpLinear));
 
     def = this->add("ironing_speed", coFloat);
     def->label = L("Ironing speed");
@@ -5924,6 +6473,29 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("unsupported_wall_threshold", coPercent);
+    def->label = L("Unsupported wall overhang threshold");
+    def->category = L("Quality");
+    def->tooltip = L("Minimum overhang length percentage required for a wall loop or open wall path to be treated as unsupported "
+                     "and deferred until after infill and bridges when 'Print unsupported walls last' is enabled.");
+    def->sidetext = L("%");
+    def->min = 50;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(85));
+
+    def = this->add("min_bridge_sliver_width", coFloatOrPercent);
+    def->label = L("Narrow bridge to solid threshold");
+    def->category = L("Quality");
+    def->tooltip = L("Bridge regions narrower than this width are converted to normal internal solid infill (anchored into adjacent sparse infill) "
+                     "instead of generating narrow zigzagging bridge strips (0 = disabled).");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "line_width";
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
+
     def = this->add("outer_wall_filament_id", coInt);
     def->gui_type = ConfigOptionDef::GUIType::i_enum_open;
     def->label = L("Outer walls");
@@ -5972,6 +6544,15 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max = 1000;
     def->set_default_value(new ConfigOptionInt(2));
+
+    def = this->add("merge_outer_walls", coBool);
+    def->label = L("Merge outer walls");
+    def->category = L("Strength");
+    def->tooltip = L("When enabled on a modifier or region with a different wall count (for example, reinforcing around a screw hole), "
+                     "outer walls are generated continuously across the merged model boundary instead of splitting the outer perimeter along the modifier seam. "
+                     "Extra walls requested by the modifier are added internally inside the modifier volume.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
     
     def = this->add("alternate_extra_wall", coBool);
     def->label = L("Alternate extra wall");
@@ -6034,6 +6615,31 @@ void PrintConfigDef::init_fff_params()
     def->height = 13;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionString());
+
+    def = this->add("printer_power_consumption", coFloat);
+    def->label = L("Average power consumption");
+    def->tooltip = L("Average electrical power drawn by the printer while printing (in Watts), used to calculate electricity cost.");
+    def->sidetext = L("W");
+    def->min = 0;
+    def->max = 10000;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("printer_electricity_cost", coFloat);
+    def->label = L("Electricity consumption cost");
+    def->tooltip = L("Electricity tariff per kilowatt-hour (kWh) used for printer power consumption cost estimation.");
+    def->sidetext = L("per kWh");
+    def->min = 0;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("printer_cost_currency", coString);
+    def->label = L("Currency");
+    def->tooltip = L("Currency code or symbol for printer electricity / consumption cost (e.g. USD, EUR, PHP, GBP, JPY).");
+    def->gui_type = ConfigOptionDef::GUIType::select_open;
+    def->enum_values = { "USD", "EUR", "PHP", "GBP", "JPY", "CAD", "AUD", "CNY", "CHF", "KRW", "INR", "SGD", "MYR", "THB", "BRL", "MXN" };
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionString("USD"));
     
     def = this->add("printer_variant", coString);
     def->label = L("Printer variant");
@@ -6099,6 +6705,100 @@ void PrintConfigDef::init_fff_params()
     def->max = 100;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(INITIAL_RAFT_LAYERS));
+
+    def = this->add("raft_corner_radius", coFloat);
+    def->label = L("Raft corner rounding radius");
+    def->category = L("Support");
+    def->tooltip = L("Rounds sharp outer corners of the raft by this radius to eliminate corner stress concentrations and bed warping.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("raft_circular", coBool);
+    def->label = L("Circular raft footprint");
+    def->category = L("Support");
+    def->tooltip = L("Encloses each raft island inside a smooth circle to completely eliminate corner warp stress concentrations.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("raft_first_layer_relief", coEnum);
+    def->label = L("Raft first-layer stress relief");
+    def->category = L("Support");
+    def->tooltip = L("Breaks up long continuous shrinkage lines on the first raft layer only (subsequent raft layers bridge solidly over the cutouts) to prevent raft warping and improve release:\n"
+                     "- None: standard continuous first layer.\n"
+                     "- Center hollow: removes the interior core on layer 1, keeping an outer ring.\n"
+                     "- Cross X slots: cuts diagonal X relief slots through layer 1.\n"
+                     "- Center hollow + Cross X: combines both.");
+    def->enum_keys_map = &ConfigOptionEnum<RaftFirstLayerRelief>::get_enum_values();
+    def->enum_values.emplace_back("none");
+    def->enum_values.emplace_back("center_hollow");
+    def->enum_values.emplace_back("cross_x");
+    def->enum_values.emplace_back("center_and_cross");
+    def->enum_labels.emplace_back(L("None"));
+    def->enum_labels.emplace_back(L("Center hollow"));
+    def->enum_labels.emplace_back(L("Cross X slots"));
+    def->enum_labels.emplace_back(L("Center hollow + Cross X"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<RaftFirstLayerRelief>(rflrNone));
+
+    def = this->add("raft_first_layer_relief_margin", coFloat);
+    def->label = L("Raft relief rim margin");
+    def->category = L("Support");
+    def->tooltip = L("Width of the solid outer adhesion ring preserved around the perimeter of raft layer 1 when Center hollow stress relief is active.");
+    def->sidetext = L("mm");
+    def->min = 1.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(4.0));
+
+    def = this->add("raft_first_layer_relief_slot_width", coFloat);
+    def->label = L("Raft relief slot width");
+    def->category = L("Support");
+    def->tooltip = L("Width of the diagonal X stress-relief slots cut into raft layer 1.");
+    def->sidetext = L("mm");
+    def->min = 0.4;
+    def->max = 10.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.2));
+
+    def = this->add("raft_contact_style", coEnum);
+    def->label = L("Raft contact style");
+    def->category = L("Support");
+    def->tooltip = L("Controls the geometry of the topmost raft layer contacting the part:\n"
+                     "- Standard: full solid/interface sheet underneath the part.\n"
+                     "- Breakaway struts (zipper): small perimeter tie-down tabs around the part edge that prevent corner lift while snapping off cleanly.\n"
+                     "- Velcro contact rows: thin parallel single-layer contact strips across the footprint for high-warp materials.");
+    def->enum_keys_map = &ConfigOptionEnum<RaftContactStyle>::get_enum_values();
+    def->enum_values.emplace_back("standard");
+    def->enum_values.emplace_back("breakaway_struts");
+    def->enum_values.emplace_back("velcro_rows");
+    def->enum_labels.emplace_back(L("Standard"));
+    def->enum_labels.emplace_back(L("Breakaway struts (zipper)"));
+    def->enum_labels.emplace_back(L("Velcro contact rows"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<RaftContactStyle>(rcsStandard));
+
+    def = this->add("raft_strut_width", coFloat);
+    def->label = L("Raft strut / strip width");
+    def->category = L("Support");
+    def->tooltip = L("Width of each breakaway tie-down strut or velcro contact strip on the top raft contact layer.");
+    def->sidetext = L("mm");
+    def->min = 0.4;
+    def->max = 5.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("raft_strut_spacing", coFloat);
+    def->label = L("Raft strut / strip spacing");
+    def->category = L("Support");
+    def->tooltip = L("Center-to-center spacing between breakaway struts along the perimeter or between velcro contact strips.");
+    def->sidetext = L("mm");
+    def->min = 1.;
+    def->max = 30.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(4.0));
 
     def = this->add("resolution", coFloat);
     def->label = L("Resolution");
@@ -6903,6 +7603,32 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloatOrPercent(200, true));
 
+    def = this->add("spiral_mode_walls", coInt);
+    def->label = L("Spiral vase wall count");
+    def->category = L("Others");
+    def->tooltip = L("Number of continuous Fermat-helical walls in Spiral Vase mode (1 = standard single-wall vase). Adjacent walls are staggered vertically for watertightness and zero seams.");
+    def->min = 1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("spiral_mode_solid", coBool);
+    def->label = L("Solid spiral to center");
+    def->category = L("Others");
+    def->tooltip = L("Continuously spiral all the way to the center of single-island cross sections using a Fermat helix, ignoring wall count cap.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("spiral_mode_blend_length", coFloat);
+    def->label = L("Spiral wall transition length");
+    def->category = L("Others");
+    def->tooltip = L("Tangent blend distance used to transition smoothly between adjacent spiral walls without sharp jogs.");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 20.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(4.0));
+
     def = this->add("spiral_starting_flow_ratio", coFloat);
     def->label = L("Spiral starting flow ratio");
     // xgettext:no-c-format, no-boost-format
@@ -7390,6 +8116,42 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("Ignore small overhangs that possibly don't require support.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("support_vertical_stability", coBool);
+    def->label = L("Vertical stability buttresses");
+    def->category = L("Support");
+    def->tooltip = L("Automatically generates tapered opposing buttress fins bracing tall, slender, vertically unstable models against wobble and tipping during printing.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_stability_min_aspect_ratio", coFloat);
+    def->label = L("Stability min aspect ratio");
+    def->category = L("Support");
+    def->tooltip = L("Minimum height-to-minimum-width aspect ratio required before vertical stability buttress fins are generated for an object.");
+    def->min = 1.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(3.0));
+
+    def = this->add("support_stability_height_ratio", coPercent);
+    def->label = L("Stability buttress height");
+    def->category = L("Support");
+    def->tooltip = L("Percentage of total model height braced by the tapered vertical stability buttress fins.");
+    def->sidetext = "%";
+    def->min = 20;
+    def->max = 95;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(60));
+
+    def = this->add("support_stability_buttress_width", coFloat);
+    def->label = L("Stability buttress base width");
+    def->category = L("Support");
+    def->tooltip = L("Outward base footprint width of each stability buttress fin at the build plate (tapers to zero at the top of the buttress).");
+    def->sidetext = L("mm");
+    def->min = 2.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(8.0));
 
     // BBS: change type to common float.
     // It may be rounded to mulitple layer height when independent_support_layer_height is false.

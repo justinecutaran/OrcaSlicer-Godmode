@@ -1375,32 +1375,114 @@ static void reorient_perimeters(ExtrusionEntityCollection &entities, bool steep_
     }
 }
 
-// A loop made of nothing but overhang paths lies entirely off the lower layer.
-static bool is_unsupported_loop(const ExtrusionEntity *entity)
+// Compute the fraction of an extrusion entity's path length that is classified as erOverhangPerimeter.
+// Supports closed loops (ExtrusionLoop) as well as open Arachne overhang walls (ExtrusionMultiPath / ExtrusionPath).
+static double entity_overhang_fraction(const ExtrusionEntity *entity)
 {
-    if (!entity->is_loop())
-        return false;
-    const ExtrusionPaths &paths = static_cast<const ExtrusionLoop *>(entity)->paths;
-    return !paths.empty() && std::all_of(paths.begin(), paths.end(),
-                                         [](const ExtrusionPath &path) { return path.role() == erOverhangPerimeter; });
+    if (!entity || entity->is_collection())
+        return 0.0;
+
+    auto accumulate_path = [](const ExtrusionPath &path, double &overhang_len, double &total_len) {
+        const double len = path.length();
+        if (len <= 0.0)
+            return;
+        total_len += len;
+        if (path.role() == erOverhangPerimeter)
+            overhang_len += len;
+    };
+
+    double overhang_len = 0.0;
+    double total_len    = 0.0;
+
+    if (entity->is_loop()) {
+        for (const ExtrusionPath &path : static_cast<const ExtrusionLoop *>(entity)->paths)
+            accumulate_path(path, overhang_len, total_len);
+    } else if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(entity)) {
+        for (const ExtrusionPath &path : mp->paths)
+            accumulate_path(path, overhang_len, total_len);
+    } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity)) {
+        if (path->role() == erGapFill)
+            return 0.0;
+        accumulate_path(*path, overhang_len, total_len);
+    }
+
+    return total_len > 0.0 ? (overhang_len / total_len) : 0.0;
 }
 
-// ORCA: A wall loop with nothing under it has nothing to lean on, so whatever the configured wall
-// sequence it is extruded after the loops that anchor it, innermost first. A loop that runs alongside
-// an anchored one belongs to the same wall stack and keeps its place ahead of the infill, which needs
-// it as an anchor; one that touches nothing has only that infill to rest on, so it is flagged for the
-// G-code writer to hold it back until the infill is down.
+// An extrusion entity (closed loop or open Arachne wall) is treated as unsupported if at least
+// `min_overhang_ratio` of its length lies off the lower layer (erOverhangPerimeter).
+static bool is_unsupported_entity(const ExtrusionEntity *entity, double min_overhang_ratio)
+{
+    if (!entity || entity->is_collection())
+        return false;
+    if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity)) {
+        if (path->role() == erGapFill)
+            return false;
+    }
+    return entity_overhang_fraction(entity) >= (min_overhang_ratio - 1e-6);
+}
+
+// Compute how much path length of `entity` runs within `touch_distance` of `distancer`.
+// Sub-samples long straight segments so real adjacent wall runs are measured accurately while a
+// single grazing corner point does not falsely anchor a floating overhang wall stack.
+static double contact_length_with_anchored(
+    const ExtrusionEntity                   *entity,
+    const AABBTreeLines::LinesDistancer<Line> &distancer,
+    double                                   touch_distance,
+    double                                   sample_step)
+{
+    Polylines polylines;
+    entity->collect_polylines(polylines);
+    const double step = std::max(sample_step, double(SCALED_EPSILON));
+    double       contact_len = 0.0;
+
+    for (const Polyline &pl : polylines) {
+        if (pl.points.size() < 2)
+            continue;
+        for (size_t i = 0; i + 1 < pl.points.size(); ++i) {
+            const Point  &a   = pl.points[i];
+            const Point  &b   = pl.points[i + 1];
+            const double  seg = (b - a).cast<double>().norm();
+            if (seg <= 0.0)
+                continue;
+            const int    n_steps = std::max(1, static_cast<int>(std::ceil(seg / step)));
+            const double sub_len = seg / static_cast<double>(n_steps);
+            for (int k = 0; k < n_steps; ++k) {
+                const double u = (static_cast<double>(k) + 0.5) / static_cast<double>(n_steps);
+                const Point  mid(
+                    static_cast<coord_t>(std::llround(a.x() + (b.x() - a.x()) * u)),
+                    static_cast<coord_t>(std::llround(a.y() + (b.y() - a.y()) * u)));
+                if (distancer.distance_from_lines<false>(mid) < touch_distance)
+                    contact_len += sub_len;
+            }
+        }
+    }
+    return contact_len;
+}
+
+// ORCA: A wall loop or open Arachne wall with nothing under it has nothing to lean on, so whatever the
+// configured wall sequence it is extruded after the walls that anchor it, innermost first. A wall that
+// runs alongside an anchored one over a meaningful contact length belongs to the same wall stack and keeps
+// its place ahead of the infill, which needs it as an anchor; one that touches nothing (or only grazes a
+// corner) has only this layer's solid infill/bridges to rest on, so it is flagged `print_after_infill`
+// for the G-code writer to hold it back until the infill/bridges are down.
 static void defer_unsupported_loops(const PerimeterGenerator &perimeter_generator, ExtrusionEntityCollection &entities)
 {
     if (!perimeter_generator.config->unsupported_wall_last)
         return;
 
+    const double min_overhang_ratio = std::clamp(perimeter_generator.config->unsupported_wall_threshold.value * 0.01, 0.5, 1.0);
+
     ExtrusionEntitiesPtr &src = entities.entities;
     auto first_deferred = std::stable_partition(src.begin(), src.end(),
-                                                [](const ExtrusionEntity *entity) { return !is_unsupported_loop(entity); });
+                                                [min_overhang_ratio](const ExtrusionEntity *entity) {
+                                                    return !is_unsupported_entity(entity, min_overhang_ratio);
+                                                });
     if (first_deferred == src.end())
         return;
 
+    // Sort deferred unsupported walls innermost-first so that when they print after infill/bridges,
+    // the innermost wall welds directly onto the solid/bridge anchor, then outer walls lean on it.
     std::stable_sort(first_deferred, src.end(),
                      [](const ExtrusionEntity *lhs, const ExtrusionEntity *rhs) { return lhs->inset_idx > rhs->inset_idx; });
 
@@ -1411,35 +1493,43 @@ static void defer_unsupported_loops(const PerimeterGenerator &perimeter_generato
     };
 
     Lines anchored;
-    for (auto it = src.begin(); it != first_deferred; ++it)
-        collect_lines(*it, anchored);
+    for (auto it = src.begin(); it != first_deferred; ++it) {
+        if (entity_overhang_fraction(*it) < min_overhang_ratio)
+            collect_lines(*it, anchored);
+    }
 
-    std::vector<ExtrusionLoop *> unattached;
+    std::vector<ExtrusionEntity *> unattached;
+    unattached.reserve(std::distance(first_deferred, src.end()));
     for (auto it = first_deferred; it != src.end(); ++it)
-        unattached.emplace_back(static_cast<ExtrusionLoop *>(*it));
+        unattached.emplace_back(*it);
 
-    // A loop leaning on a loop that is itself anchored is anchored as well, so spread outwards from
-    // the anchored loops until no unsupported loop is left touching what was reached.
-    const double touch_distance = 1.5 * std::max(perimeter_generator.ext_perimeter_flow.scaled_spacing(),
-                                                 perimeter_generator.perimeter_flow.scaled_spacing());
+    // A wall leaning along a wall that is itself anchored is anchored as well, so spread outwards from
+    // the anchored walls only when meaningful contact length (>= 1.5 * spacing) exists — preventing a
+    // single grazing corner from un-deferring an entire floating overhang cutout wall stack.
+    const double base_spacing = static_cast<double>(std::max(perimeter_generator.ext_perimeter_flow.scaled_spacing(),
+                                                             perimeter_generator.perimeter_flow.scaled_spacing()));
+    const double touch_distance     = 1.5 * base_spacing;
+    const double min_contact_length = 1.5 * base_spacing;
+    const double sample_step        = 0.5 * base_spacing;
+
     while (!anchored.empty()) {
         AABBTreeLines::LinesDistancer<Line> distancer{std::move(anchored)};
         anchored.clear();
-        for (ExtrusionLoop *&loop : unattached) {
-            if (loop == nullptr)
+        for (ExtrusionEntity *&entity : unattached) {
+            if (entity == nullptr)
                 continue;
-            const Points points = loop->as_polyline().points;
-            if (std::any_of(points.begin(), points.end(),
-                            [&distancer, touch_distance](const Point &point) { return distancer.distance_from_lines<false>(point) < touch_distance; })) {
-                collect_lines(loop, anchored);
-                loop = nullptr;
+            const double entity_len = entity->length();
+            const double required   = std::min(min_contact_length, 0.5 * entity_len);
+            if (required > 0.0 && contact_length_with_anchored(entity, distancer, touch_distance, sample_step) >= required) {
+                collect_lines(entity, anchored);
+                entity = nullptr;
             }
         }
     }
 
-    for (ExtrusionLoop *loop : unattached)
-        if (loop != nullptr)
-            loop->print_after_infill = true;
+    for (ExtrusionEntity *entity : unattached)
+        if (entity != nullptr)
+            entity->print_after_infill = true;
 }
 
 void PerimeterGenerator::process_classic()
@@ -1845,9 +1935,20 @@ void PerimeterGenerator::process_classic()
                                     this->config->overhang_reverse_internal_only);
             }
 
+            // Per-island overhang wall order & flow override (keeps non-overhanging islands on global wall_sequence).
+            const bool check_overhang_override =
+                this->config->overhang_wall_order.value != owoDefault ||
+                this->config->overhang_wall_flow_ratio.value > EPSILON;
+            const bool island_has_overhang = check_overhang_override &&
+                island_exceeds_overhang_threshold(
+                    surface.expolygon,
+                    this->lower_slices,
+                    overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
+            const WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+
             // if brim will be printed, reverse the order of perimeters so that
             // we continue inwards after having finished the brim
-            bool is_outer_wall_first = this->config->wall_sequence == WallSequence::OuterInner;
+            bool is_outer_wall_first = island_wall_seq == WallSequence::OuterInner;
             // Orca: a contour with only a narrow wall hole beside it has nothing to sandwich, and prints the hole first,
             // then the contour, then the gap fill between them, as Arachne does.
             const PerimeterGeneratorLoops &island_loops = contours.front();
@@ -1856,7 +1957,7 @@ void PerimeterGenerator::process_classic()
             if (is_outer_wall_first || this->outer_walls_first_for_brim())
                 entities.reverse();
             // Orca: sandwich mode. Apply after 1st layer.
-            else if ((this->config->wall_sequence == WallSequence::InnerOuterInner) && layer_id > 0 && !narrow_wall_hole_island){
+            else if ((island_wall_seq == WallSequence::InnerOuterInner) && layer_id > 0 && !narrow_wall_hole_island){
                 entities.reverse(); // reverse all entities - order them from external to internal
                 if(entities.entities.size()>2){ // 3 walls minimum needed to do inner outer inner ordering
                     int position = 0; // index to run the re-ordering for multiple external perimeters in a single island.
@@ -1955,6 +2056,29 @@ void PerimeterGenerator::process_classic()
             }
             
             defer_unsupported_loops(*this, entities);
+
+            if (island_has_overhang && this->config->overhang_wall_flow_ratio.value > EPSILON) {
+                const double flow_scale = this->config->overhang_wall_flow_ratio.value;
+                std::function<void(ExtrusionEntity &)> scale_overhang_flow = [&](ExtrusionEntity &entity) {
+                    if (auto *path = dynamic_cast<ExtrusionPath *>(&entity)) {
+                        if (path->role() == erOverhangPerimeter)
+                            path->mm3_per_mm *= flow_scale;
+                    } else if (auto *mp = dynamic_cast<ExtrusionMultiPath *>(&entity)) {
+                        for (ExtrusionPath &p : mp->paths)
+                            if (p.role() == erOverhangPerimeter)
+                                p.mm3_per_mm *= flow_scale;
+                    } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(&entity)) {
+                        for (ExtrusionPath &p : loop->paths)
+                            if (p.role() == erOverhangPerimeter)
+                                p.mm3_per_mm *= flow_scale;
+                    } else if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(&entity)) {
+                        for (ExtrusionEntity *e : coll->entities)
+                            if (e != nullptr)
+                                scale_overhang_flow(*e);
+                    }
+                };
+                scale_overhang_flow(entities);
+            }
 
             // append perimeters for this slice as a collection
             if (! entities.empty())
@@ -2890,17 +3014,28 @@ void PerimeterGenerator::process_arachne()
                 return true;
             }());
 
+            // Per-island overhang wall order & flow override (keeps non-overhanging islands on global wall_sequence).
+            const bool check_overhang_override =
+                this->config->overhang_wall_order.value != owoDefault ||
+                this->config->overhang_wall_flow_ratio.value > EPSILON;
+            const bool island_has_overhang = check_overhang_override &&
+                island_exceeds_overhang_threshold(
+                    surface.expolygon,
+                    this->lower_slices,
+                    overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
+            const WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+
             int start_perimeter = int(perimeters.size()) - 1;
             int end_perimeter = -1;
             int direction = -1;
 
     		bool is_outer_wall_first =
-                	this->config->wall_sequence == WallSequence::OuterInner ||
-                	this->config->wall_sequence == WallSequence::InnerOuterInner;
+                	island_wall_seq == WallSequence::OuterInner ||
+                	island_wall_seq == WallSequence::InnerOuterInner;
         
             if (layer_id == 0){ // disable inner outer inner algorithm after the first layer
             	is_outer_wall_first =
-                	this->config->wall_sequence == WallSequence::OuterInner || this->outer_walls_first_for_brim();
+                	island_wall_seq == WallSequence::OuterInner || this->outer_walls_first_for_brim();
             }
             if (is_outer_wall_first) {
                 start_perimeter = 0;
@@ -2988,7 +3123,7 @@ void PerimeterGenerator::process_arachne()
             }
 
            // printf("New Layer: Layer ID %d\n",layer_id); //debug - new layer
-            if (this->config->wall_sequence == WallSequence::InnerOuterInner && layer_id > 0) { // only enable inner outer inner algorithm after first layer
+            if (island_wall_seq == WallSequence::InnerOuterInner && layer_id > 0) { // only enable inner outer inner algorithm after first layer
                 if (ordered_extrusions.size() > 2) { // 3 walls minimum needed to do inner outer inner ordering
                     int position = 0; // index to run the re-ordering for multiple external perimeters in a single island.
                     int arr_i, arr_j = 0;    // indexes to run through the walls in the for loops
@@ -3098,6 +3233,28 @@ void PerimeterGenerator::process_arachne()
                                         this->config->overhang_reverse_internal_only);
                 }
                 defer_unsupported_loops(*this, extrusion_coll);
+                if (island_has_overhang && this->config->overhang_wall_flow_ratio.value > EPSILON) {
+                    const double flow_scale = this->config->overhang_wall_flow_ratio.value;
+                    std::function<void(ExtrusionEntity &)> scale_overhang_flow = [&](ExtrusionEntity &entity) {
+                        if (auto *path = dynamic_cast<ExtrusionPath *>(&entity)) {
+                            if (path->role() == erOverhangPerimeter)
+                                path->mm3_per_mm *= flow_scale;
+                        } else if (auto *mp = dynamic_cast<ExtrusionMultiPath *>(&entity)) {
+                            for (ExtrusionPath &p : mp->paths)
+                                if (p.role() == erOverhangPerimeter)
+                                    p.mm3_per_mm *= flow_scale;
+                        } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(&entity)) {
+                            for (ExtrusionPath &p : loop->paths)
+                                if (p.role() == erOverhangPerimeter)
+                                    p.mm3_per_mm *= flow_scale;
+                        } else if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(&entity)) {
+                            for (ExtrusionEntity *e : coll->entities)
+                                if (e != nullptr)
+                                    scale_overhang_flow(*e);
+                        }
+                    };
+                    scale_overhang_flow(extrusion_coll);
+                }
                 result.loops     = std::move(extrusion_coll);
                 result.has_loops = true;
             }
@@ -3201,6 +3358,51 @@ bool PerimeterGenerator::outer_walls_first_for_brim() const
 bool brim_puts_outer_walls_first(BrimType brim_type, double brim_width)
 {
     return brim_width > 0 && (brim_type == btOuterOnly || brim_type == btOuterAndInner || brim_type == btLeadingEdgeOnly);
+}
+
+double overhang_wall_threshold_mm(const PrintRegionConfig &config, double layer_height_mm, double outer_wall_width_mm)
+{
+    const double width_thresh = config.overhang_wall_min_width.get_abs_value(outer_wall_width_mm);
+    const double angle_deg    = std::clamp(config.overhang_wall_min_angle.value, 0.0, 89.9);
+    const double angle_thresh = (angle_deg > EPSILON && layer_height_mm > EPSILON)
+        ? (layer_height_mm * std::tan(angle_deg * (PI / 180.0)))
+        : 0.0;
+    return std::max(width_thresh, angle_thresh);
+}
+
+bool island_exceeds_overhang_threshold(const ExPolygon &island, const ExPolygons *lower_slices, double threshold_mm)
+{
+    if (lower_slices == nullptr || island.contour.empty())
+        return false;
+    if (lower_slices->empty())
+        return true;
+
+    const float expand_scaled = scaled<float>(std::max(0.0, threshold_mm));
+    const BoundingBox island_bb = get_extents(island).inflated(coord_t(expand_scaled) + SCALED_EPSILON);
+
+    ExPolygons nearby_lower;
+    for (const ExPolygon &low : *lower_slices) {
+        if (get_extents(low).overlap(island_bb))
+            nearby_lower.push_back(low);
+    }
+    if (nearby_lower.empty())
+        return true;
+
+    ExPolygons supported = (expand_scaled > float(SCALED_EPSILON))
+        ? offset_ex(nearby_lower, expand_scaled)
+        : std::move(nearby_lower);
+    return !diff_ex(ExPolygons{island}, supported).empty();
+}
+
+WallSequence effective_island_wall_sequence(const PrintRegionConfig &config, bool island_has_overhang)
+{
+    if (!island_has_overhang || config.overhang_wall_order.value == owoDefault)
+        return config.wall_sequence.value;
+    switch (config.overhang_wall_order.value) {
+    case owoInnerOuter: return WallSequence::InnerOuter;
+    case owoOuterInner: return WallSequence::OuterInner;
+    default:            return config.wall_sequence.value;
+    }
 }
 
 std::vector<Polygons> PerimeterGenerator::generate_lower_polygons_series(float width)

@@ -162,6 +162,14 @@ set(lisbslic3r_sources
     Fill/FillBase.hpp
     Fill/FillConcentric.cpp
     Fill/FillConcentric.hpp
+    Fill/FillAntiBulge.cpp
+    Fill/FillAntiBulge.hpp
+    Fill/FillConformalMonotonic.cpp
+    Fill/FillConformalMonotonic.hpp
+    Fill/FillTrussWall.cpp
+    Fill/FillTrussWall.hpp
+    Fill/FillWaveOverhang.cpp
+    Fill/FillWaveOverhang.hpp
     Fill/FillSpiralInset.cpp
     Fill/FillSpiralInset.hpp
     Fill/FillConcentricInternal.cpp
@@ -295,6 +303,8 @@ set(lisbslic3r_sources
     GCode/PreciseSeamInternal.hpp
     GCode/SmallAreaInfillFlowCompensator.cpp
     GCode/SmallAreaInfillFlowCompensator.hpp
+    GCode/SpiralFermat.cpp
+    GCode/SpiralFermat.hpp
     GCode/SpiralVase.cpp
     GCode/SpiralVase.hpp
     GCode/WipePathHelpers.cpp
@@ -492,6 +502,14 @@ set(lisbslic3r_sources
     Slicing.hpp
     Support/BeltFloorContext.cpp
     Support/BeltFloorContext.hpp
+    Support/EngineeredRaft.cpp
+    Support/EngineeredRaft.hpp
+    Support/StabilityButtress.cpp
+    Support/StabilityButtress.hpp
+    Support/SupportMerge.cpp
+    Support/SupportMerge.hpp
+    Support/SupportPreset.cpp
+    Support/SupportPreset.hpp
     Support/SupportCommon.cpp
     Support/SupportCommon.hpp
     Support/SupportLayer.hpp

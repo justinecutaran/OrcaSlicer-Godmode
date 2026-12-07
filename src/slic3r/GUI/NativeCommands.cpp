@@ -19,6 +19,8 @@
 #include "PartPlate.hpp"
 #include "PlateSettingsDialog.hpp"
 #include "SceneBenchmark.hpp"
+#include "StartSequenceStudioDialog.hpp"
+#include "Tab.hpp"
 #include "DeviceCore/DevManager.h"
 
 #include "libslic3r/Config.hpp"
@@ -241,6 +243,19 @@ std::vector<NativeCommand> build_command_catalog()
         wxGetApp().set_mode(comExpert);
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });
+    add_with_icon("mode_godmode", L("Mode: Godmode"), L("Mode"), "advanced", [](const std::string&) {
+        wxGetApp().set_mode(comGodmode);
+        return AppActionRunResult{AppActionRunResult::Level::Success};
+    });
+    add_with_icon("open_start_sequence_studio", L("Start Sequence Studio & 3D Simulator"), L("Printer"), "param_start_studio", [](const std::string&) {
+        if (Tab* tab = wxGetApp().get_tab(Preset::TYPE_PRINTER)) {
+            if (auto* printer_tab = dynamic_cast<TabPrinter*>(tab)) {
+                printer_tab->open_start_sequence_studio();
+                return AppActionRunResult{AppActionRunResult::Level::Success};
+            }
+        }
+        return AppActionRunResult{AppActionRunResult::Level::Info, _L("Printer settings tab is not available.")};
+    });
     // Mirrors Preferences > Developer > Developer mode: flip the flag, persist, refresh the UI.
     add_with_icon("toggle_developer_mode", L("Toggle Developer Mode"), L("Mode"), "advanced", [](const std::string&) {
         GUI_App& app = wxGetApp();
@@ -298,6 +313,8 @@ std::vector<NativeCommand> build_command_catalog()
     add_with_icon("calib_input_shaping_damp", L("Input Shaping Damping Calibration"), L("Calibration"), "param_resonance_avoidance",
         [](const std::string&) { return calib_command(CalibKind::InputShapingDamp); });
     add_with_icon("calib_vfa", L("VFA Calibration"), L("Calibration"), "param_speed", [](const std::string&) { return calib_command(CalibKind::VFA); });
+    add_with_icon("calib_top_surface_optimizer", L("Top Surface Optimizer (Box-Behnken + Bayesian)"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
+        [](const std::string&) { return calib_command(CalibKind::TopSurfaceOptimizer); });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.
@@ -619,7 +636,7 @@ std::vector<NativeCommand> build_command_catalog()
         wxGetApp().check_new_version_sf(true, 1);
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });
-    add_with_icon("help_about", L("About OrcaSlicer"), L("Help"), "OrcaSlicer_gradient_circle", [](const std::string&) {
+    add_with_icon("help_about", L("About OrcaSlicer Godmode"), L("Help"), "OrcaSlicer_gradient_circle", [](const std::string&) {
         Slic3r::GUI::about();
         return AppActionRunResult{AppActionRunResult::Level::Success};
     });

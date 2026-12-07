@@ -45,7 +45,7 @@ var TOOLTIP_EXPANDED = true;
 // The user's current settings mode (from the C++ payload) plus the rank order of the modes. Each
 // action carries the mode it requires, so "would this need a switch?" is a rank comparison.
 var USER_MODE = "simple";
-var MODE_RANK = { simple: 0, advanced: 1, expert: 2, develop: 3 };
+var MODE_RANK = { simple: 0, advanced: 1, expert: 2, godmode: 3, develop: 4 };
 
 // Search ranking weights: every contiguous match must outrank every fuzzy one regardless of field,
 // and title must outrank group/category, which outranks source.
@@ -662,6 +662,7 @@ function needsModeSwitch(item, userMode) {
 function modeBadge(item, userMode) {
     if (!needsModeSwitch(item, userMode)) return "";
     if (item.mode === "develop") return T("sd_mode_develop", "Developer");
+    if (item.mode === "godmode") return T("sd_mode_godmode", "Godmode");
     if (item.mode === "expert") return T("sd_mode_expert", "Expert");
     if (item.mode === "advanced") return T("sd_mode_advanced", "Advanced");
     return "";
@@ -669,7 +670,7 @@ function modeBadge(item, userMode) {
 
 // Search keywords that name a settings mode. "developer" (and the internal "develop") both select
 // Developer; Simple is deliberately absent so it never floods the list with every command.
-var MODE_WORDS = { advanced: "advanced", expert: "expert", developer: "develop", develop: "develop" };
+var MODE_WORDS = { advanced: "advanced", expert: "expert", godmode: "godmode", developer: "develop", develop: "develop" };
 
 // The mode values named as whole words in `query`, deduped. Case/diacritic-insensitive via Norm. A
 // query with no mode keyword returns [] so the normal text search is completely unaffected.

@@ -158,6 +158,10 @@ public:
     
     // Orca: Wall index set by the perimeter generators, 0 for the outer wall, -1 if unset
     int inset_idx = -1;
+    // Orca: Set on a wall entity (loop or open Arachne path) extruded in mid air and out of reach
+    // of the layer below: it has nothing to lean on until this layer's infill/bridges are down, so
+    // the G-code writer holds it back for a second pass after extrude_infill().
+    bool print_after_infill = false;
 
     static std::string role_to_string(ExtrusionRole role);
     static ExtrusionRole string_to_role(const std::string_view role);
@@ -191,7 +195,8 @@ public:
     ExtrusionPath(ExtrusionRole role, double mm3_per_mm, float width, float height, bool no_extrusion = false) : mm3_per_mm(mm3_per_mm), width(width), height(height), m_role(role), m_no_extrusion(no_extrusion) {}
 
     ExtrusionPath(const ExtrusionPath &rhs)
-        : polyline(rhs.polyline)
+        : ExtrusionEntity(rhs)
+        , polyline(rhs.polyline)
         , overhang_degree(rhs.overhang_degree)
         , curve_degree(rhs.curve_degree)
         , mm3_per_mm(rhs.mm3_per_mm)
@@ -204,7 +209,8 @@ public:
         , m_no_extrusion(rhs.m_no_extrusion)
     {}
     ExtrusionPath(ExtrusionPath &&rhs)
-        : polyline(std::move(rhs.polyline))
+        : ExtrusionEntity(rhs)
+        , polyline(std::move(rhs.polyline))
         , overhang_degree(rhs.overhang_degree)
         , curve_degree(rhs.curve_degree)
         , mm3_per_mm(rhs.mm3_per_mm)
@@ -217,7 +223,8 @@ public:
         , m_no_extrusion(rhs.m_no_extrusion)
     {}
     ExtrusionPath(const Polyline3 &polyline, const ExtrusionPath &rhs)
-        : polyline(polyline)
+        : ExtrusionEntity(rhs)
+        , polyline(polyline)
         , overhang_degree(rhs.overhang_degree)
         , curve_degree(rhs.curve_degree)
         , mm3_per_mm(rhs.mm3_per_mm)
@@ -230,7 +237,8 @@ public:
         , m_no_extrusion(rhs.m_no_extrusion)
     {}
     ExtrusionPath(Polyline3 &&polyline, const ExtrusionPath &rhs)
-        : polyline(std::move(polyline))
+        : ExtrusionEntity(rhs)
+        , polyline(std::move(polyline))
         , overhang_degree(rhs.overhang_degree)
         , curve_degree(rhs.curve_degree)
         , mm3_per_mm(rhs.mm3_per_mm)
@@ -244,6 +252,7 @@ public:
     {}
 
     ExtrusionPath& operator=(const ExtrusionPath& rhs) {
+        ExtrusionEntity::operator=(rhs);
         m_can_reverse = rhs.m_can_reverse;
         m_role = rhs.m_role;
         m_no_extrusion = rhs.m_no_extrusion;
@@ -258,6 +267,7 @@ public:
         return *this;
     }
     ExtrusionPath& operator=(ExtrusionPath&& rhs) {
+        ExtrusionEntity::operator=(rhs);
         m_can_reverse = rhs.m_can_reverse;
         m_role = rhs.m_role;
         m_no_extrusion = rhs.m_no_extrusion;
@@ -408,16 +418,16 @@ public:
 
     ExtrusionMultiPath &operator=(const ExtrusionMultiPath &rhs)
     {
+        ExtrusionEntity::operator=(rhs);
         this->paths     = rhs.paths;
         m_can_reverse   = rhs.m_can_reverse;
-        this->inset_idx = rhs.inset_idx;
         return *this;
     }
     ExtrusionMultiPath &operator=(ExtrusionMultiPath &&rhs)
     {
+        ExtrusionEntity::operator=(rhs);
         this->paths     = std::move(rhs.paths);
         m_can_reverse   = rhs.m_can_reverse;
-        this->inset_idx = rhs.inset_idx;
         return *this;
     }
 
@@ -468,10 +478,6 @@ class ExtrusionLoop : public ExtrusionEntity
 {
 public:
     ExtrusionPaths paths;
-    // ORCA: Set on a loop extruded entirely in mid air and out of reach of the layer below: it has
-    // nothing to lean on until this layer is bridged, so the G-code writer holds it back until the
-    // infill is down. See defer_unsupported_loops() in PerimeterGenerator.cpp.
-    bool print_after_infill = false;
 
     ExtrusionLoop(ExtrusionLoopRole role = elrDefault) : m_loop_role(role) {}
     ExtrusionLoop(const ExtrusionPaths &paths, ExtrusionLoopRole role = elrDefault) : paths(paths), m_loop_role(role) {}

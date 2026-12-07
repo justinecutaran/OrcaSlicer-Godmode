@@ -9,6 +9,7 @@
 #include "Geometry.hpp"
 #include "Line.hpp"
 #include "PerimeterGenerator.hpp"
+#include "GCode/SpiralFermat.hpp"
 #include "Point.hpp"
 #include "Polygon.hpp"
 #include "Polyline.hpp"
@@ -26,6 +27,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <optional>
 #include <iterator>
@@ -112,7 +114,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
     this->perimeters.clear();
     this->thin_fills.clear();
 
-    const PrintConfig       &print_config  = this->layer()->object()->print()->config();
+    const PrintConfig       &print_config  = this->layer()->object()->print_config();
     const PrintRegionConfig &region_config = this->region().config();
     const PrintObjectConfig& object_config = this->layer()->object()->config();
     // This needs to be in sync with PrintObject::_slice() slicing_mode_normal_below_layer!
@@ -120,6 +122,27 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
         //FIXME account for raft layers.
         (this->layer()->id() >= size_t(region_config.bottom_shell_layers.value) &&
          this->layer()->print_z >= region_config.bottom_shell_thickness - EPSILON);
+
+    if (spiral_mode && (print_config.spiral_mode_walls.value > 1 || print_config.spiral_mode_solid.value)) {
+        SpiralFermatParams fermat_params;
+        fermat_params.ext_perimeter_flow  = this->flow(frExternalPerimeter);
+        fermat_params.perimeter_flow      = this->flow(frPerimeter);
+        fermat_params.wall_direction      = region_config.wall_direction.value;
+        fermat_params.target_walls        = print_config.spiral_mode_solid.value ? INT_MAX : print_config.spiral_mode_walls.value;
+        fermat_params.blend_length_scaled = scale_(print_config.spiral_mode_blend_length.value);
+        fermat_params.anchor_origin       = this->layer()->object()->bounding_box().center();
+
+        ExtrusionMultiPath fermat_path = generate_fermat_spiral_layer(slices, fermat_params);
+        if (!fermat_path.empty()) {
+            // Leave island.no_sort = false so ObjectByExtruder::Island::Region::append()
+            // unpacks the single non-reversible ExtrusionMultiPath directly into
+            // region.perimeters for GCode::extrude_perimeters().
+            ExtrusionEntityCollection island;
+            island.append(std::move(fermat_path));
+            this->perimeters.append(std::move(island));
+            return;
+        }
+    }
 
     double model_rotation_rad = 0.0;
     if (region_config.align_infill_direction_to_model) {
@@ -171,6 +194,109 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
         g.process_arachne();
     else
         g.process_classic();
+}
+
+static void convert_external_perimeters_to_internal(ExtrusionEntity *ee, int inset_offset)
+{
+    if (ee == nullptr)
+        return;
+    if (ee->inset_idx >= 0)
+        ee->inset_idx += inset_offset;
+    if (auto *path = dynamic_cast<ExtrusionPath*>(ee)) {
+        if (path->role() == erExternalPerimeter)
+            path->set_extrusion_role(erPerimeter);
+    } else if (auto *loop = dynamic_cast<ExtrusionLoop*>(ee)) {
+        for (ExtrusionPath &p : loop->paths) {
+            if (p.inset_idx >= 0)
+                p.inset_idx += inset_offset;
+            if (p.role() == erExternalPerimeter)
+                p.set_extrusion_role(erPerimeter);
+        }
+    } else if (auto *mpath = dynamic_cast<ExtrusionMultiPath*>(ee)) {
+        for (ExtrusionPath &p : mpath->paths) {
+            if (p.inset_idx >= 0)
+                p.inset_idx += inset_offset;
+            if (p.role() == erExternalPerimeter)
+                p.set_extrusion_role(erPerimeter);
+        }
+    } else if (auto *coll = dynamic_cast<ExtrusionEntityCollection*>(ee)) {
+        for (ExtrusionEntity *child : coll->entities)
+            convert_external_perimeters_to_internal(child, inset_offset);
+    }
+}
+
+void LayerRegion::make_extra_inner_perimeters(const SurfaceCollection &slices, int extra_wall_loops, int base_wall_loops, SurfaceCollection* fill_surfaces, ExPolygons* fill_no_overlap)
+{
+    this->perimeters.clear();
+    this->thin_fills.clear();
+    if (extra_wall_loops <= 0 || slices.empty())
+        return;
+
+    const PrintConfig       &print_config  = this->layer()->object()->print_config();
+    const PrintObjectConfig &object_config = this->layer()->object()->config();
+
+    // Build a local region config for internal reinforcement walls so they print strictly
+    // with inner wall width/speed/filament and without outer-wall-only effects.
+    PrintRegionConfig extra_cfg = this->region().config();
+    extra_cfg.wall_loops.value                = extra_wall_loops;
+    extra_cfg.outer_wall_line_width           = extra_cfg.inner_wall_line_width;
+    extra_cfg.outer_wall_speed                = extra_cfg.inner_wall_speed;
+    extra_cfg.outer_wall_filament_id          = extra_cfg.inner_wall_filament_id;
+    extra_cfg.only_one_wall_first_layer.value = false;
+    extra_cfg.only_one_wall_top.value         = false;
+    extra_cfg.fuzzy_skin.value                = FuzzySkinType::None;
+    extra_cfg.seam_slope_type.value           = SeamScarfType::None;
+
+    double model_rotation_rad = 0.0;
+    if (extra_cfg.align_infill_direction_to_model) {
+        auto m = this->layer()->object()->trafo().matrix();
+        model_rotation_rad = std::atan2((double)m(1, 0), (double)m(0, 0));
+    }
+
+    LayerRegionPtrs self_regions{ this };
+    const Flow inner_flow = this->flow(frPerimeter);
+    PerimeterGenerator g(
+        &slices,
+        &self_regions,
+        this->layer()->height,
+        this->layer()->slice_z,
+        inner_flow,
+        &extra_cfg,
+        &object_config,
+        &print_config,
+        false,
+        model_rotation_rad,
+        &this->perimeters,
+        &this->thin_fills,
+        fill_surfaces,
+        fill_no_overlap
+    );
+
+    if (this->layer()->upper_layer != nullptr)
+        g.upper_slices = &this->layer()->upper_layer->lslices;
+
+    int region_id = this->region().print_object_region_id();
+    if (this->layer()->upper_layer != nullptr)
+        g.upper_slices_same_region = &this->layer()->upper_layer->get_region(region_id)->slices;
+
+    g.layer_id           = (int)this->layer()->id();
+    g.ext_perimeter_flow = inner_flow;
+    g.overhang_flow      = this->bridging_flow(frPerimeter, object_config.thick_bridges);
+    g.solid_infill_flow  = this->flow(frSolidInfill);
+
+    ExPolygons lower_slices;
+    if (this->layer()->lower_layer != nullptr) {
+        lower_slices   = g.printable_slices(this->layer()->lower_layer->lslices);
+        g.lower_slices = &lower_slices;
+    }
+
+    if (object_config.wall_generator.value == PerimeterGeneratorType::Arachne)
+        g.process_arachne();
+    else
+        g.process_classic();
+
+    for (ExtrusionEntity *ee : this->perimeters.entities)
+        convert_external_perimeters_to_internal(ee, base_wall_loops);
 }
 
 #if 1
@@ -561,6 +687,58 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
         ExpansionZone{std::move(top_expolygons), expansion_params_into_solid_infill},
     };
 
+    // Convert narrow sub-threshold stBottomBridge collars/slivers into solidly anchored stInternalSolid
+    // (which detect_narrow_internal_solid_infill routes to smooth concentric wall-following loops instead
+    // of jagged short zigzag bridge strips). Uses geodesic morphological reconstruction so wide bridges
+    // retain 100% of their sharp corners untouched.
+    const float min_bridge_sliver_w = scaled<float>(
+        this->region().config().min_bridge_sliver_width.get_abs_value(this->flow(frSolidInfill).width()));
+    if (min_bridge_sliver_w > float(SCALED_EPSILON) &&
+        std::any_of(this->fill_surfaces.surfaces.begin(), this->fill_surfaces.surfaces.end(),
+                    [](const Surface &s) { return s.surface_type == stBottomBridge; })) {
+        const float half_w = 0.5f * min_bridge_sliver_w;
+        Surfaces    rebuilt_surfaces;
+        rebuilt_surfaces.reserve(this->fill_surfaces.surfaces.size());
+        ExPolygons  narrow_collars;
+
+        for (Surface &surface : this->fill_surfaces.surfaces) {
+            if (surface.surface_type != stBottomBridge) {
+                rebuilt_surfaces.emplace_back(std::move(surface));
+                continue;
+            }
+            ExPolygons core = opening_ex(ExPolygons{surface.expolygon}, half_w);
+            ExPolygons kept = core.empty()
+                ? ExPolygons{}
+                : intersection_ex(offset_ex(core, half_w + float(SCALED_EPSILON)), ExPolygons{surface.expolygon});
+            ExPolygons slivers = diff_ex(ExPolygons{surface.expolygon}, kept);
+            append(narrow_collars, std::move(slivers));
+            for (ExPolygon &k : kept) {
+                Surface s(surface, std::move(k));
+                rebuilt_surfaces.emplace_back(std::move(s));
+            }
+        }
+
+        // Always restore rebuilt_surfaces because non-bridge surfaces (stBottom, stTop, etc.)
+        // were moved into it regardless of whether any narrow bridge slivers were found.
+        this->fill_surfaces.surfaces = std::move(rebuilt_surfaces);
+
+        if (!narrow_collars.empty()) {
+            narrow_collars = union_ex(narrow_collars);
+
+            // Tie the narrow solid collar cleanly into adjacent sparse infill by expansion_min
+            // (1 * perimeter_spacing) so it forms a solid anchor before deferred overhang walls print.
+            if (!expansion_zones[1].expolygons.empty() && expansion_min > float(SCALED_EPSILON)) {
+                ExPolygons anchor = intersection_ex(offset_ex(narrow_collars, expansion_min), expansion_zones[1].expolygons);
+                if (!anchor.empty()) {
+                    expansion_zones[1].expolygons = diff_ex(expansion_zones[1].expolygons, anchor);
+                    append(narrow_collars, std::move(anchor));
+                }
+            }
+            append(narrow_collars, std::move(expansion_zones[0].expolygons));
+            expansion_zones[0].expolygons = union_ex(narrow_collars);
+        }
+    }
+
     SurfaceCollection bridges;
     {
         BOOST_LOG_TRIVIAL(trace) << "Processing external surface, detecting bridges. layer" << this->layer()->print_z;
@@ -610,7 +788,7 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     Surfaces tops = expand_merge_surfaces(this->fill_surfaces.surfaces, stTop, expansion_zones, closing_radius);
 
     // turn too small internal regions into solid regions according to the user setting
-    if (!this->layer()->object()->print()->config().spiral_mode && this->region().config().sparse_infill_density.value > 0) {
+    if (!this->layer()->object()->print_config().spiral_mode && this->region().config().sparse_infill_density.value > 0) {
         // scaling an area requires two calls!
         double min_area = scale_(scale_(this->region().config().minimum_sparse_infill_area.value));
         ExPolygons small_regions{};
@@ -973,7 +1151,7 @@ void LayerRegion::prepare_fill_surfaces()
         alter fill_surfaces boundaries on which our idempotency relies since that's
         the only meaningful information returned by psPerimeters. */
     
-    bool spiral_mode = this->layer()->object()->print()->config().spiral_mode;
+    bool spiral_mode = this->layer()->object()->print_config().spiral_mode;
 
     // if no solid layers are requested, turn top/bottom surfaces to internal
     if (! spiral_mode && this->region().config().top_shell_layers == 0) {
@@ -1100,7 +1278,7 @@ void LayerRegion::simplify_entity_collection(ExtrusionEntityCollection* entity_c
 
 void LayerRegion::simplify_path(ExtrusionPath* path)
 {
-    const auto &print_config = this->layer()->object()->print()->config();
+    const auto &print_config = this->layer()->object()->print_config();
     const ArcFittingMode arc_fitting = print_config.enable_arc_fitting.value;
     const bool is_sparse_infill = path->role() == erInternalInfill;
     const auto scaled_resolution = scaled<double>(print_config.resolution.value);

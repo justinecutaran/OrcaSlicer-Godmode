@@ -1279,14 +1279,20 @@ static PrintObjectRegions* generate_print_object_regions(
 // off rather than letting a wrong compensation through.
 void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int> &variant_index)
 {
-    const auto set_compensation = [this](unsigned int extruder) {
+    const double machine_x = 100.0 / m_config.printer_shrinkage_compensation_x.value;
+    const double machine_y = 100.0 / m_config.printer_shrinkage_compensation_y.value;
+    const auto set_compensation = [this, machine_x, machine_y](unsigned int extruder) {
         // 100% from the user is the equivalent to 0 in orca.
         const double xy_compensation = 100.0 / m_config.filament_shrink.get_at(extruder);
+        const double x_compensation  = machine_x * xy_compensation * (100.0 / m_config.filament_shrinkage_compensation_x.get_at(extruder));
+        const double y_compensation  = machine_y * xy_compensation * (100.0 / m_config.filament_shrinkage_compensation_y.get_at(extruder));
         const double z_compensation  = 100.0 / m_config.filament_shrinkage_compensation_z.get_at(extruder);
-        m_shrinkage_compensation = { xy_compensation, xy_compensation, z_compensation };
+        m_shrinkage_compensation = { x_compensation, y_compensation, z_compensation };
     };
     const auto same_shrinkage = [this](unsigned int a, unsigned int b) {
         return m_config.filament_shrink.get_at(a) == m_config.filament_shrink.get_at(b) &&
+               m_config.filament_shrinkage_compensation_x.get_at(a) == m_config.filament_shrinkage_compensation_x.get_at(b) &&
+               m_config.filament_shrinkage_compensation_y.get_at(a) == m_config.filament_shrinkage_compensation_y.get_at(b) &&
                m_config.filament_shrinkage_compensation_z.get_at(a) == m_config.filament_shrinkage_compensation_z.get_at(b);
     };
     // Usually all filaments share the same shrinkage, then it does not matter which of them print.
@@ -1341,7 +1347,7 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
 
     m_same_shrinkage_compensations = ! extruders.empty() &&
         std::all_of(extruders.begin(), extruders.end(), [&](unsigned int extruder) { return same_shrinkage(extruders.front(), extruder); });
-    m_shrinkage_compensation = Vec3d::Ones();
+    m_shrinkage_compensation = { machine_x, machine_y, 1.0 };
     if (m_same_shrinkage_compensations)
         set_compensation(extruders.front());
 }
@@ -1932,6 +1938,37 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     }
                 }
             }
+            if (! print_diff.empty() || object_config_changed || num_extruders_changed) {
+                static const PrintConfig default_print_cfg;
+                const DynamicPrintConfig &obj_dyn_cfg = model_object.config.get();
+                bool has_print_override = false;
+                for (const std::string &key : obj_dyn_cfg.keys()) {
+                    if (default_print_cfg.has(key)) {
+                        has_print_override = true;
+                        break;
+                    }
+                }
+                const bool has_seq_override = model_object.config.has("print_sequence");
+                for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
+                    PrintObject *po = print_object_status.print_object;
+                    std::unique_ptr<PrintConfig> new_print_override;
+                    if (has_print_override) {
+                        new_print_override = std::make_unique<PrintConfig>(m_config);
+                        new_print_override->apply(obj_dyn_cfg, true);
+                    }
+                    const PrintConfig &old_effective = po->print_config();
+                    const PrintConfig &new_effective = new_print_override ? *new_print_override : m_config;
+                    t_config_option_keys p_diff = old_effective.diff(new_effective);
+                    const bool seq_flag_changed = (po->has_print_sequence_override() != has_seq_override);
+                    if (! p_diff.empty() || seq_flag_changed) {
+                        if (! p_diff.empty())
+                            update_apply_status(this->invalidate_state_by_config_options(new_effective, p_diff));
+                        if (seq_flag_changed)
+                            update_apply_status(this->invalidate_steps({psWipeTower, psGCodeExport}));
+                    }
+                    po->set_print_config_override(std::move(new_print_override), has_seq_override);
+                }
+            }
             // Synchronize (just copy) the remaining data of ModelVolumes (name, config, custom supports data).
             //FIXME What to do with m_material_id?
 			model_volume_list_copy_configs(model_object /* dst */, model_object_new /* src */, ModelVolumeType::MODEL_PART);
@@ -2000,6 +2037,21 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 print_object->config_apply(print_object_last ?
                     print_object_last->config() :
                     PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index));
+                static const PrintConfig default_print_cfg;
+                const DynamicPrintConfig &obj_dyn_cfg = model_object->config.get();
+                bool has_print_override = false;
+                for (const std::string &key : obj_dyn_cfg.keys()) {
+                    if (default_print_cfg.has(key)) {
+                        has_print_override = true;
+                        break;
+                    }
+                }
+                std::unique_ptr<PrintConfig> print_override;
+                if (has_print_override) {
+                    print_override = std::make_unique<PrintConfig>(m_config);
+                    print_override->apply(obj_dyn_cfg, true);
+                }
+                print_object->set_print_config_override(std::move(print_override), model_object->config.has("print_sequence"));
                 print_object_last = print_object;
             };
             if (old.empty()) {

@@ -93,6 +93,14 @@ struct FillParams
     // For Gyroid: when true, use the parameterized "optimized" variant.
     bool        gyroid_optimized { false };
 
+    // For Truss Wall infill (configurable multi-wall internal CAD-style truss ribs).
+    int         truss_infill_wall_loops    { 2 };
+    float       truss_infill_angle         { 45.f };
+    float       truss_infill_cell_size     { 0.f };
+    bool        truss_infill_chord_ties    { true };
+    bool        truss_infill_boundary_wall { true };
+    bool        truss_infill_z_shift       { true };
+
     // For TPMS: grade the density from the surface to the interior of the object. Density fraction.
     AdaptiveInfillMode     adaptive_infill_mode { AdaptiveInfillMode::Disabled };
     float                adaptive_infill_interior_density { 0.f };

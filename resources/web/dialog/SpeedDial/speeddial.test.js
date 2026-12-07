@@ -526,15 +526,17 @@ assert.equal(ctx.needsModeSwitch({ mode: "advanced" }, "advanced"), false, "an A
 assert.equal(ctx.needsModeSwitch({ mode: "develop" }, "develop"), false, "a Developer setting is not gated in Developer mode");
 assert.equal(ctx.needsModeSwitch({}, "simple"), false, "a command with no mode is never gated");
 
-// MODE_RANK must match the C++ ConfigOptionMode order (comSimple < comAdvanced < comExpert < comDevelop).
-assert.deepEqual(ctx.MODE_RANK, { simple: 0, advanced: 1, expert: 2, develop: 3 },
+// MODE_RANK must match the C++ ConfigOptionMode order (comSimple < comAdvanced < comExpert < comGodmode < comDevelop).
+assert.deepEqual(ctx.MODE_RANK, { simple: 0, advanced: 1, expert: 2, godmode: 3, develop: 4 },
     "mode rank matches the C++ ConfigOptionMode order");
 
 // modeBadge: the tag text for gated settings, empty once the setting is available.
 assert.equal(ctx.modeBadge({ mode: "advanced" }, "simple"), "Advanced", "Advanced badge text");
 assert.equal(ctx.modeBadge({ mode: "expert" }, "simple"), "Expert", "Expert badge text");
+assert.equal(ctx.modeBadge({ mode: "godmode" }, "expert"), "Godmode", "Godmode badge text");
 assert.equal(ctx.modeBadge({ mode: "develop" }, "simple"), "Developer", "Developer badge text");
 assert.equal(ctx.modeBadge({ mode: "advanced" }, "advanced"), "", "no badge when the mode already matches");
+assert.equal(ctx.modeBadge({ mode: "godmode" }, "godmode"), "", "no badge when Godmode is active");
 
 // modeFilterFromQuery: whole-word, case-insensitive mode keywords -> internal mode values. "developer"
 // maps to the internal "develop"; "simple" is deliberately not a keyword; a prefix is not a match.

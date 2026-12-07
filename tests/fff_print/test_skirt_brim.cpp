@@ -28,6 +28,8 @@
 #include "libslic3r/libslic3r.h"
 #include <string_view>
 #include <limits>
+#include <set>
+#include <sstream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1707,4 +1709,39 @@ TEST_CASE("Belt brim slices when every object is a flush target", "[SkirtBrim][b
     REQUIRE(print.validate().string.empty());
     const std::string out = gcode(print);
     CHECK(out.find(";TYPE:Brim") != std::string::npos);
+}
+
+TEST_CASE("Multi-layer brim emits brim extrusions on the configured number of layers", "[SkirtBrim]")
+{
+    const int brim_layers = GENERATE(1, 3);
+    CAPTURE(brim_layers);
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "skirt_loops", 0 },
+        { "brim_type", "outer_only" },
+        { "brim_width", 4 },
+        { "brim_height", brim_layers },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "layer_change_gcode", "G92 E0\n" },
+    });
+
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    REQUIRE(print.validate().string.empty());
+    const std::string out = gcode(print);
+
+    std::set<int> brim_layer_indices;
+    int current_layer = -1;
+    std::istringstream ss(out);
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (line.rfind(";LAYER_CHANGE", 0) == 0 || line.rfind("; CHANGE_LAYER", 0) == 0)
+            ++current_layer;
+        else if (line.find(";TYPE:Brim") != std::string::npos)
+            brim_layer_indices.insert(current_layer);
+    }
+    CHECK(int(brim_layer_indices.size()) == brim_layers);
 }

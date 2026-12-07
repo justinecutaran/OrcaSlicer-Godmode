@@ -370,9 +370,14 @@ public:
     // Size of an object: XYZ in scaled coordinates. The size might not be quite snug in XY plane.
     const Vec3crd&               size() const			{ return m_size; }
     const PrintObjectConfig&     config() const         { return m_config; }
+    // Godmode: effective PrintConfig for this object (per-object override if set, otherwise Print::config()).
+    const PrintConfig&           print_config() const;
+    bool                         has_print_config_override() const { return m_print_config_override != nullptr; }
+    bool                         has_print_sequence_override() const { return m_has_print_sequence_override; }
     void                         configBrimWidth(double m)      {m_config.brim_width.value = m; }
     ConstLayerPtrsAdaptor        layers() const         { return ConstLayerPtrsAdaptor(&m_layers); }
     ConstSupportLayerPtrsAdaptor support_layers() const { return ConstSupportLayerPtrsAdaptor(&m_support_layers); }
+    SupportLayerPtrs&            support_layers_mut()   { return m_support_layers; }
     const Transform3d&           trafo() const          { return m_trafo; }
     // Trafo with the center_offset() applied after the transformation, to center the object in XY before slicing.
     Transform3d                  trafo_centered() const
@@ -503,7 +508,7 @@ public:
     std::vector<std::reference_wrapper<const PrintRegion>> all_regions() const;
     const PrintObjectRegions*   shared_regions() const throw() { return m_shared_regions; }
 
-    static bool                 has_support(const PrintObjectConfig &config)          { return config.enable_support || config.enforce_support_layers > 0; }
+    static bool                 has_support(const PrintObjectConfig &config)          { return config.enable_support || config.enforce_support_layers > 0 || config.support_vertical_stability; }
     static bool                 has_raft(const PrintObjectConfig &config)             { return config.raft_layers > 0; }
     static bool                 has_support_material(const PrintObjectConfig &config) { return has_support(config) || has_raft(config); }
     bool                        has_support()           const { return has_support(m_config); }
@@ -560,6 +565,10 @@ public:
 
     void                    config_apply(const ConfigBase &other, bool ignore_nonexistent = false) { m_config.apply(other, ignore_nonexistent); }
     void                    config_apply_only(const ConfigBase &other, const t_config_option_keys &keys, bool ignore_nonexistent = false) { m_config.apply_only(other, keys, ignore_nonexistent); }
+    void                    set_print_config_override(std::unique_ptr<PrintConfig> cfg, bool has_print_sequence_override) {
+        m_print_config_override = std::move(cfg);
+        m_has_print_sequence_override = has_print_sequence_override;
+    }
     PrintBase::ApplyStatus  set_instances(PrintInstances &&instances);
     // Invalidates the step, and its depending steps in PrintObject and Print.
     bool                    invalidate_step(PrintObjectStep step);
@@ -665,6 +674,8 @@ private:
     Vec3crd									m_size;
     double                                  m_max_z;
     PrintObjectConfig                       m_config;
+    std::unique_ptr<PrintConfig>            m_print_config_override;
+    bool                                    m_has_print_sequence_override { false };
     // Translation in Z + Rotation + Scaling / Mirroring.
     Transform3d                             m_trafo = Transform3d::Identity();
     // Slic3r::Point objects in scaled G-code coordinates
@@ -1111,6 +1122,14 @@ public:
     bool                has_auto_brim() const    {
         return std::any_of(m_objects.begin(), m_objects.end(), [](PrintObject* object) { return object->config().brim_type == btAutoBrim; });
     }
+
+    // Godmode: mixed print sequence support (e.g., ByLayer assembly inside a ByObject plate, or vice versa).
+    struct PrintSequenceGroup {
+        bool                              is_by_layer { false };
+        std::vector<const PrintInstance*> instances;
+    };
+    bool                has_mixed_print_sequence() const;
+    std::vector<PrintSequenceGroup> build_print_sequence_groups(const std::vector<const PrintInstance*> &ordered_instances) const;
 
     // Returns an empty string if valid, otherwise returns an error message.
     StringObjectException validate(std::vector<StringObjectException> *warnings = nullptr, Polygons* collison_polygons = nullptr, std::vector<std::pair<Polygon, float>>* height_polygons = nullptr) const override;

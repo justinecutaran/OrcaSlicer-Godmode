@@ -223,6 +223,52 @@ void AppConfig::set_defaults()
     if (get("seq_top_layer_only").empty())
         set("seq_top_layer_only", "1");
 
+    // Cost estimation & Customer's Order preview view defaults
+    if (get("cost_default_currency").empty())
+        set("cost_default_currency", "Auto");
+    if (get("cost_markup_percent").empty())
+        set("cost_markup_percent", "0");
+    if (get("cost_fixed_fee").empty())
+        set("cost_fixed_fee", "0");
+    if (get("cost_hourly_rate").empty())
+        set("cost_hourly_rate", "0");
+    if (get("cost_failure_buffer_percent").empty())
+        set("cost_failure_buffer_percent", "0");
+
+    if (get("cost_default_show_filament").empty())
+        set_bool("cost_default_show_filament", true);
+    if (get("cost_default_show_electricity").empty())
+        set_bool("cost_default_show_electricity", true);
+    if (get("cost_default_show_wear").empty())
+        set_bool("cost_default_show_wear", true);
+    if (get("cost_default_show_fixed_fee").empty())
+        set_bool("cost_default_show_fixed_fee", true);
+    if (get("cost_default_show_markup").empty())
+        set_bool("cost_default_show_markup", true);
+    if (get("cost_default_show_total").empty())
+        set_bool("cost_default_show_total", true);
+
+    if (get("cost_order_title").empty())
+        set("cost_order_title", "Customer's Order");
+    if (get("cost_order_show_filament_usage").empty())
+        set_bool("cost_order_show_filament_usage", true);
+    if (get("cost_order_show_print_time").empty())
+        set_bool("cost_order_show_print_time", true);
+    if (get("cost_order_show_filament_cost").empty())
+        set_bool("cost_order_show_filament_cost", true);
+    if (get("cost_order_show_electricity_cost").empty())
+        set_bool("cost_order_show_electricity_cost", true);
+    if (get("cost_order_show_wear_cost").empty())
+        set_bool("cost_order_show_wear_cost", false);
+    if (get("cost_order_show_fixed_fee").empty())
+        set_bool("cost_order_show_fixed_fee", true);
+    if (get("cost_order_show_markup").empty())
+        set_bool("cost_order_show_markup", false);
+    if (get("cost_order_show_total_price").empty())
+        set_bool("cost_order_show_total_price", true);
+    if (get("cost_order_show_unit_price").empty())
+        set_bool("cost_order_show_unit_price", true);
+
     // ORCA: darken the layers the preview layer slider is not scrubbed to
     if (get("preview_dim_previous_layers").empty())
         set_bool("preview_dim_previous_layers", false);
@@ -294,6 +340,35 @@ void AppConfig::set_defaults()
 
     if (get("camera_orbit_mult").empty())
         set("camera_orbit_mult", "1.0");
+
+    // Customizable 3D viewport navigation defaults (camera_control_preset stays empty
+    // until saved so legacy configs hydrate seamlessly via CameraControlSettings::load_from_app_config).
+    if (get("camera_orbit_mode").empty())
+        set("camera_orbit_mode", "turntable");
+    if (get("camera_orbit_pivot_mode").empty())
+        set("camera_orbit_pivot_mode", "selection_or_plate");
+    if (get("camera_allow_orbit_below_bed").empty())
+        set_bool("camera_allow_orbit_below_bed", false);
+    if (get("camera_show_pivot_indicator").empty())
+        set_bool("camera_show_pivot_indicator", false);
+    if (get("camera_zoom_target_mode").empty())
+        set("camera_zoom_target_mode", "screen_center");
+    if (get("camera_middle_dclick_action").empty())
+        set("camera_middle_dclick_action", "none");
+    if (get("camera_invert_orbit_x").empty())
+        set_bool("camera_invert_orbit_x", false);
+    if (get("camera_invert_orbit_y").empty())
+        set_bool("camera_invert_orbit_y", false);
+    if (get("camera_invert_pan_x").empty())
+        set_bool("camera_invert_pan_x", false);
+    if (get("camera_invert_pan_y").empty())
+        set_bool("camera_invert_pan_y", false);
+    if (get("camera_invert_drag_zoom").empty())
+        set_bool("camera_invert_drag_zoom", false);
+    if (get("camera_pan_mult").empty())
+        set("camera_pan_mult", "1.0");
+    if (get("camera_zoom_mult").empty())
+        set("camera_zoom_mult", "1.0");
 
     if (get(SETTING_OPENGL_AA_SAMPLES).empty())
         set(SETTING_OPENGL_AA_SAMPLES, "4");

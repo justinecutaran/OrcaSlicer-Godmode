@@ -1,0 +1,374 @@
+# OrcaSlicer Godmode — Custom Features Added Over Vanilla OrcaSlicer 2.5.2
+
+> **Upstream Credit:** **OrcaSlicer Godmode** is a community fork maintained by Justine Cutaran ([@justinecutaran](https://github.com/justinecutaran)), built on top of **[vanilla OrcaSlicer 2.5.2](https://github.com/OrcaSlicer/OrcaSlicer)** (`f92a7c06`, `Set the Version to 2.5.2`). Full credit for the core slicer, UI, profiles, calibration engine, and open-source ecosystem goes to SoftFever, OrcaSlicer Pte Ltd, and the OrcaSlicer community (as well as its predecessors Bambu Studio, PrusaSlicer, SuperSlicer, and Slic3r). Licensed under **AGPL-3.0**.
+>
+> **User Guides:**
+> - **Full Markdown Guide:** [`docs/GODMODE_FEATURES_GUIDE.md`](docs/GODMODE_FEATURES_GUIDE.md)
+> - **Printable PDF Guide:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
+
+All additions below preserve backward compatibility with stock `.3mf` project files and printer/filament/process profiles (existing defaults are unchanged).
+
+---
+
+## 1. Godmode Visibility Mode, Per-Object Process Preset Overrides & Mixed Print Sequence
+
+### Godmode Visibility Tier (`comGodmode`)
+- Adds a **Godmode** visibility tier (`comGodmode`) above Expert, toggled from the UI alongside Simple/Advanced/Expert/Develop controls (including SpeedDial & Preferences).
+- Key files: `src/libslic3r/Config.hpp`, `src/slic3r/GUI/GUI_App.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/OptionsGroup.cpp`, `src/slic3r/GUI/ParamsPanel.cpp`, `src/slic3r/GUI/Widgets/SwitchButton.cpp`, `src/slic3r/GUI/SpeedDialDialog.cpp`, `resources/web/dialog/SpeedDial/speeddial.js`.
+
+### Per-Object / Assembly Process Preset Override (`object_process_preset`)
+- **Setting:** `Others → Process preset override` (`object_process_preset`, string, Godmode)
+- Lets each object or assembly on a plate select a **full Process preset** override instead of manually tweaking individual per-object parameters.
+- Key files: `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`, `src/slic3r/GUI/Plater.cpp`.
+
+### Mixed Print Sequence (`By object` + `By layer` on the Same Plate)
+- Allows combining `By object` and `By layer` print sequences within a single plate, updating slicing, tool ordering, and G-code generation so grouped `By layer` objects/assemblies and sequential `By object` objects are scheduled and exported cleanly without collisions or broken layer transitions.
+- Key files: `src/libslic3r/Print.hpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/ToolOrdering.hpp`, `src/libslic3r/GCode/ToolOrdering.cpp`.
+- Tests: `tests/fff_print/test_print.cpp`.
+
+---
+
+## 2. Custom Print-Order Drag-and-Drop & Order-Aware Toolhead Clearance Validation
+
+- Drag-and-drop reordering of objects directly in the **Objects** list panel (`GUI_ObjectList`) to control explicit print order (including a `Short -> tall` sort button).
+- **Per-volume assembly footprints:** Computes 2D clearance hulls per model-part volume (`ModelVolume::get_convex_hull_2d`) instead of a single global convex hull across an entire assembly, so concave/L-shaped multi-part `By layer` assemblies do not falsely block empty bed pockets occupied by another assembly.
+- **Order-aware & `nozzle_height`-tiered XY/Z clearance:** Evaluates sequential clearance per ordered group pair (`earlier_group < later_group`) across both `Print::sequential_print_clearance_valid()` and live GUI validation/drag overlays (`GUI_ObjectList`, `GLCanvas3D`):
+  - Earlier parts strictly below `nozzle_height` (with no tall per-object skirt) are cleared by the toolhead body and require only bare nozzle-cone clearance (`MAX_OUTER_NOZZLE_DIAMETER`) against later groups, allowing tall objects/assemblies printed later to nest closely beside short earlier assemblies.
+  - Earlier parts at or above `nozzle_height` continue to require full `extruder_clearance_radius` toolhead-body clearance, and vertical gantry rod/lid clearance is checked per part against strictly later groups (skipping instances sharing a `By layer` group).
+- Refreshes live clearance overlays and status automatically on object reorder, 3D drag, `nozzle_height` changes, per-object `print_sequence` overrides, and process preset overrides.
+- Key files: `src/libslic3r/Print.cpp`, `src/slic3r/GUI/SequentialPrintClearance.hpp`, `src/slic3r/GUI/GUI_ObjectList.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/GLCanvas3D.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- Tests: `tests/slic3rutils/test_sequential_clearance.cpp`, `tests/fff_print/test_print.cpp`.
+
+---
+
+## 3. Multi-Layer Brim (`brim_height`)
+
+- **Setting:** `Others / Support → Brim height` (`brim_height`, integer in layers, default `1`, range `1–10000`, Advanced)
+- Prints additional brim layers stacked on top of layer 1 (up to `brim_height` layers) to increase bed adhesion, stiffen thin parts, and keep multi-part or calibration plates securely bonded together.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Brim.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/GCode.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- Tests: `tests/fff_print/test_skirt_brim.cpp`.
+
+---
+
+## 4. True Modifier Seam & Outer Wall Merging (`merge_outer_walls`)
+
+- **Setting:** `Strength → Merge outer walls` (`merge_outer_walls`, bool, default `false`, Advanced)
+- Eliminates the visible split/seam on outer walls when a modifier mesh overrides wall count (e.g., reinforcing around screw bosses or holes).
+- Generates continuous outer perimeters across the merged model boundary while adding the modifier's extra walls internally inside the modifier volume.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Layer.hpp`, `src/libslic3r/Layer.cpp`, `src/libslic3r/LayerRegion.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- Tests: `tests/fff_print/test_perimeters.cpp`.
+
+---
+
+## 5. Separate X and Y Shrinkage Compensation
+
+- Replaces external post-processing scripts (like `scale_xy.py`) with native, independent X and Y dimensional shrinkage compensation at both the **Filament** and **Printer** levels:
+  - **Filament settings:**
+    - `Shrinkage (X)` (`filament_shrinkage_compensation_x`, `%`, default `100%`, range `50–150%`, Advanced)
+    - `Shrinkage (Y)` (`filament_shrinkage_compensation_y`, `%`, default `100%`, range `50–150%`, Advanced)
+  - **Printer settings:**
+    - `X-axis shrinkage compensation` (`printer_shrinkage_compensation_x`, `%`, default `100%`, range `50–150%`, Advanced)
+    - `Y-axis shrinkage compensation` (`printer_shrinkage_compensation_y`, `%`, default `100%`, range `50–150%`, Advanced)
+- Multiplies cleanly with existing `Shrinkage (XY)` (`filament_shrink`) and `Shrinkage (Z)` (`filament_shrinkage_compensation_z`) across slicing, supports, and G-code scaling. Leave at `100%` for identical stock behavior.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/libslic3r/PrintRegion.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/TreeSupport.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- Tests: `tests/fff_print/test_print.cpp`.
+
+---
+
+## 6. Five Experimental Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns
+
+All 5 patterns are selectable in:
+- **Strength → Top surface pattern** (`top_surface_pattern`)
+- **Strength → Bottom surface pattern** (`bottom_surface_pattern`)
+- **Quality → Ironing Pattern** (`ironing_pattern`)
+
+Every variant overrides `no_sort() == true` so the G-code path planner preserves the exact thermal / monotonic execution order.
+
+| # | UI Label | Config Key | Enum | Strategy |
+|---|---|---|---|---|
+| 1 | **Concentric Outward** | `concentric_outward` | `ipConcentricOutward` | Concentric rings unconditionally reversed to run strictly inside-out (`innermost → outermost`), including during ironing, pushing excess outward instead of trapping it at the center. |
+| 2 | **Concentric Interleaved** | `concentric_interleaved` | `ipConcentricInterleaved` | Per-depth skip-loop concentric: Pass 1 prints even depths inward (`0, 2, 4, …`), Pass 2 prints odd depths outward (`…, 5, 3, 1`), separating adjacent rings in time for cooling and balancing radial push. |
+| 3 | **Corner Wavefront** | `corner_wavefront` | `ipCornerWavefront` | Center-free open quarter-circle arcs expanding monotonically from a bounding-box corner (selectable via fill/ironing angle) with CCW/CW serpentine alternation and zero closed center loops. |
+| 4 | **Bilateral Rectilinear** | `bilateral_rectilinear` | `ipBilateralRectilinear` | Rotated linear scanlines reordered inside-out alternating opposite sides (`mid, mid-1, mid+1, mid-2, mid+2, …`) with expanding thermal cooldown gaps and nearest-end serpentine chaining. |
+| 5 | **Conformal Monotonic** | `conformal_monotonic` | `ipConformalMonotonic` | **Flagship:** Uses `Geometry::MedialAxis` branch decomposition + one-sided wall-to-wall conformal wavefronts + ladder junction traversal. Aligns strokes along each feature's local long axis (e.g., vertical legs and horizontal rungs with fillet conformance) and sweeps strictly wall-to-wall with zero center seam, weaving into internal rungs on the final hole-adjacent leg pass without double-printing. |
+
+- Also enables `ironing_angle` / `ironing_angle_fixed` in the UI for `Corner Wavefront` and `Bilateral Rectilinear` in addition to `Rectilinear`.
+- Key files:
+  - `src/libslic3r/Fill/FillAntiBulge.hpp`, `src/libslic3r/Fill/FillAntiBulge.cpp`
+  - `src/libslic3r/Fill/FillConformalMonotonic.hpp`, `src/libslic3r/Fill/FillConformalMonotonic.cpp`
+  - `src/libslic3r/Fill/FillBase.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/Layer.cpp`
+  - `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`
+  - `src/libslic3r/CMakeLists.txt`
+- Tests: `tests/libslic3r/test_conformal_monotonic_fill.cpp` (includes an `#ifdef ORCA_CONFORMAL_FILL_DEBUG_SVG` SVG visualization helper).
+
+---
+
+## 7. Engineered Anti-Warp Rafts
+
+Replaces brittle linear-raster rafts with CAD-grade anti-warp raft geometry under **Support → Raft**:
+- **Footprint shaping:**
+  - `Raft corner rounding radius` (`raft_corner_radius`, mm, default `0`, max `50`) — morphological `jtRound` rounding of sharp outer raft corners.
+  - `Circular raft footprint` (`raft_circular`, bool, default `false`) — encloses each raft island in its minimum enclosing circle (Welzl MEC) to eliminate corner warp stress concentrations.
+- **First-layer stress relief** (applied to raft Layer 1 ONLY; layers 2+ bridge solidly over):
+  - `Raft first-layer stress relief` (`raft_first_layer_relief`: `none`, `center_hollow`, `cross_x`, `center_and_cross`)
+  - `Raft relief rim margin` (`raft_first_layer_relief_margin`, mm, default `4.0`)
+  - `Raft relief slot width` (`raft_first_layer_relief_slot_width`, mm, default `1.2`)
+- **Topmost contact layer style** (applied after full raft base/interface layers are generated):
+  - `Raft contact style` (`raft_contact_style`: `standard`, `breakaway_struts` perimeter zipper tie-downs, `velcro_rows` parallel single-layer strips)
+  - `Raft strut / strip width` (`raft_strut_width`, mm, default `1.0`)
+  - `Raft strut / strip spacing` (`raft_strut_spacing`, mm, default `4.0`)
+- Key files: `src/libslic3r/Support/EngineeredRaft.hpp`, `src/libslic3r/Support/EngineeredRaft.cpp`, `src/libslic3r/Support/SupportCommon.cpp`.
+
+---
+
+## 8. Embedded Internal Truss-Wall Infill & Vertical-Stability Buttress Supports
+
+### Internal Truss-Wall Infill (`truss_wall` / `ipTrussWall`)
+- Selectable under **Strength → Sparse infill pattern** (`Truss Wall`), complete with custom `param_truss_wall.svg` icon (plus matching icons for all 5 custom surface/ironing patterns and Start Sequence Studio).
+- Builds a boolean-unioned 2D truss rib network and generates **true continuous multi-loop perimeter walls** around every truss rib, void pocket, and optional enclosing internal boundary frame (eliminating crossing blobs while mimicking CAD-cutout internal trusses).
+- Fully configurable under **Strength → Infill** (auto-enabled when `Truss Wall` is selected):
+  - `Truss wall loops` (`truss_infill_wall_loops`, `1–6`, default `2`)
+  - `Truss rib angle` (`truss_infill_angle`, `15–75°`, default `45°`)
+  - `Truss cell size` (`truss_infill_cell_size`, mm, `0` = auto from density, max `100`)
+  - `Truss horizontal chord ties` (`truss_infill_chord_ties`, bool, default `true`)
+  - `Truss internal boundary wall` (`truss_infill_boundary_wall`, bool, default `true`)
+  - `Truss 3D Z-climbing shift` (`truss_infill_z_shift`, bool, default `true`)
+- Key files: `src/libslic3r/Fill/FillTrussWall.hpp`, `src/libslic3r/Fill/FillTrussWall.cpp`, `src/libslic3r/Fill/FillBase.hpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `resources/images/param_truss_wall.svg`.
+
+### Vertical-Stability Buttress Supports
+- Settings under **Support → Support**:
+  - `Vertical stability buttresses` (`support_vertical_stability`, bool, default `false`)
+  - `Stability min aspect ratio` (`support_stability_min_aspect_ratio`, default `3.0`)
+  - `Stability buttress height` (`support_stability_height_ratio`, `%`, default `60%`)
+  - `Stability buttress base width` (`support_stability_buttress_width`, mm, default `8.0`)
+- Analyzes each footprint island's principal axes; slender tall walls receive 2 tapered opposing buttress fins perpendicular to the weak axis (and near-circular/square slender columns receive 4 cruciform fins), trimmed by `support_object_xy_distance`. Works even on tall parts with zero overhangs.
+- Key files: `src/libslic3r/Support/StabilityButtress.hpp`, `src/libslic3r/Support/StabilityButtress.cpp`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Print.hpp`, `src/libslic3r/PrintObject.cpp`.
+
+---
+
+## 9. Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density Cap
+
+- Settings under **Quality → Overhangs**:
+  - `Wave overhangs (support-free 90°)` (`enable_wave_overhangs`, bool, default `false`)
+  - `Wave overhang line spacing` (`wave_overhang_spacing_ratio`, `%`, default `80%`)
+  - `Wave overhang max distance` (`wave_overhang_max_distance`, mm, default `25.0`)
+  - `Wave overhang flow ratio` (`wave_overhang_flow_ratio`, default `1.0`)
+  - `Wave overhang speed` (`wave_overhang_speed`, mm/s, default `10.0`)
+- Seeds from supported lower-layer geometry adjacent to external horizontal overhangs (`stBottomBridge`) and expands constrained Huygens wavefronts (`jtRound`) strictly outward (`no_sort() == true`), diffracting around concave corners and holes.
+- Also raises `bridge_density` and `internal_bridge_density` max cap from `125%` to `150%`.
+- Key files: `src/libslic3r/Fill/FillWaveOverhang.hpp`, `src/libslic3r/Fill/FillWaveOverhang.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/Fill/FillBase.cpp`, `src/libslic3r/GCode.cpp`.
+
+---
+
+## 10. Granular Overhang Wall Controls (Per-Island Override for `Inner/Outer/Inner`)
+
+- Settings under **Quality → Overhangs**:
+  - `Overhang wall order` (`overhang_wall_order`: `default`, `inner_outer`, `outer_inner`)
+  - `Overhang wall min width` (`overhang_wall_min_width`, mm or `%`, default `0%`)
+  - `Overhang wall min angle` (`overhang_wall_min_angle`, deg from vertical, default `30°`)
+  - `Overhang wall flow ratio` (`overhang_wall_flow_ratio`, default `0` = standard)
+- Evaluates each island independently in both Classic and Arachne perimeter generators: islands overhanging beyond `max(min_width, layer_height * tan(min_angle))` switch to the configured wall order (e.g. `Inner/Outer` so inner walls print before outer overhang walls) and flow multiplier, while non-overhanging islands on the same layer keep the global `wall_sequence` (such as `Inner/Outer/Inner`).
+- Key files: `src/libslic3r/PerimeterGenerator.hpp`, `src/libslic3r/PerimeterGenerator.cpp`.
+
+---
+
+## 11. Profiled Multi-Layer Elephant's Foot Compensation (Independent Contour & Hole)
+
+- Settings under **Quality → Precision**:
+  - `Elephant foot compensation height` (`elefant_foot_compensation_height`, mm, default `0.0`, max `20.0`) — exact Z-height cutoff; strictly `0` at and above this height (leaves the rest of the print completely unaffected).
+  - `Separate outer contour and hole compensation` (`elefant_foot_separate_contour_hole`, bool, default `false`)
+  - `Elephant foot hole compensation` (`elefant_foot_hole_compensation`, mm, default `0.0`, range `-5.0` to `+5.0`; `0` leaves holes untouched while compensating outer walls).
+  - `Elephant foot taper profile` (`elefant_foot_compensation_profile`: `linear`, `quadratic`, `convex`, `uniform`).
+- Raises the GUI auto-reset limit on `elefant_foot_compensation` from `1.0 mm` to `5.0 mm` so large multi-layer compensations (e.g. `1.0 mm` horizontal over `2.0 mm` height) are not silently reset to `0`.
+- Preserves uncompensated `lslices` for compensated layers so upper layers never misdetect the transition as an overhang.
+- Key files: `src/libslic3r/ElephantFootCompensation.hpp`, `src/libslic3r/ElephantFootCompensation.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
+- Tests: `tests/libslic3r/test_custom_slicer_features.cpp`.
+
+---
+
+## 12. Ironing Elephant's Foot Compensation
+
+Counteracts top-edge mushrooming / lateral bulge and hole shrinkage caused by nozzle pressure and extra flow during ironing, under **Quality → Ironing**:
+- `Ironing elephant foot compensation` (`ironing_elefant_foot_compensation`, mm, default `0.0`, max `5.0`) — shrinks outer walls (and holes unless separate mode is enabled) on ironed top layer(s).
+- `Ironing elephant foot layers` (`ironing_elefant_foot_layers`, layers, default `1`, max `50`) — number of layers at and below each ironed top surface over which compensation tapers to zero.
+- `Ironing elephant foot height` (`ironing_elefant_foot_height`, mm, default `0.0`, max `20.0`) — optional exact Z depth below each ironed top surface overriding layer count; strictly zero below.
+- `Separate ironing contour and hole compensation` (`ironing_elefant_foot_separate_contour_hole`, bool, default `false`) & `Ironing elephant foot hole compensation` (`ironing_elefant_foot_hole_compensation`, mm, `-5.0` to `+5.0`, default `0.0`) — independent hole sizing (`0` leaves holes untouched).
+- `Ironing elephant foot taper profile` (`ironing_elefant_foot_profile`: `linear`, `quadratic`, `convex`, `uniform`).
+- `Ironing hole extra inset` (`ironing_hole_inset`, mm, default `0.0`, max `10.0`) — additional pullback of ironing toolpaths from internal hole rims on top of `Ironing inset`.
+- Only compensates regions directly under ironed top surfaces (`TopmostOnly`, `TopSurfaces`, `AllSolid`); continuing vertical walls/towers and all layers below the depth limit stay untouched, `lslices` remain uncompensated so lower layers never generate spurious top slivers, and ironing paths clip cleanly to the compensated wall geometry.
+- Key files: `src/libslic3r/ElephantFootCompensation.hpp`, `src/libslic3r/ElephantFootCompensation.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
+- Tests: `tests/libslic3r/test_custom_slicer_features.cpp`.
+
+---
+
+## 13. Combine Overlapping Supports Between Objects (`combine_overlapping_supports`)
+
+- **Setting:** `Support → Support → Combine overlapping supports` (`combine_overlapping_supports`, bool, default `true`, Advanced)
+- When supports generated for two or more objects overlap on the same Z band in `By layer` mode, automatically merges and deduplicates the shared support footprint instead of double-extruding and raising G-code path conflict errors.
+- Preserves overhang contact priority (a neighboring object's support interface always takes priority over another object's support base) and clips overlapping extrusions cleanly at the abutment seam, while `ConflictChecker` continues to flag all real model-vs-model and model-vs-support collisions.
+- Key files: `src/libslic3r/Support/SupportMerge.hpp`, `src/libslic3r/Support/SupportMerge.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/Print.hpp`, `src/libslic3r/GCode/ConflictChecker.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- Tests: `tests/libslic3r/test_custom_slicer_features.cpp` (`[SupportMerge]`).
+
+---
+
+## 14. Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator
+
+- **Entry points:**
+  - Top menu **Calibration → Start Sequence Studio & 3D Simulator**
+  - **Printer** sidebar titlebar 1-click icon button (`param_start_studio`)
+  - `Printer Settings → Machine G-code → Machine start G-code → Sequence Studio & 3D Sim…` (`TabPrinter::open_start_sequence_studio`)
+  - SpeedDial action `open_start_sequence_studio`
+- **C++ WebView Host (`StartSequenceStudioDialog`):** Inherits from `WebViewHostDialog`, integrates OrcaSlicer dark/light theming, evaluates OrcaSlicer `[placeholder]` / `{if ...}` templates live via `Slic3r::PlaceholderParser::process()`, and writes validated G-code back to `machine_start_gcode`.
+- **Self-Contained Zero-CDN Offline Frontend (`resources/web/dialog/StartSequenceStudio/`):** Zero external CDNs; also runs standalone in any desktop browser.
+  - **Authentic Stock-Derived Bambu Lab A1 Presets (`a1_presets.js`):** All 5 built-in presets (`Stock Bambu A1`, `Fast Start`, `Fast + Fresh Mesh`, `Silent / Night`, `Minimal Re-Print`) are derived directly from the official Bambu Lab A1 start G-code template — preserving `M211 X0 Y0 Z0` / `M211 S/R` soft endstops, full AMS Lite `M620`/`M621`/`T[...]` handshake, firmware protocols (`G392`, `M9833.2`, `M982.2 S1`, `M975 S1`, `M17`, `M412 S1`, `M620.3 W1`, `G2814`, `M1007 S1`, `G29.4`), exact A1 hardware coordinates (purge wiper `X-48.2 F3000` / `X-28.5`, rear steel scrub tab `X128 Y261 Z-1.01`, rear silicone brush `X20..65 Y260..262.5 Z1.3`, off-bed front prime line `Y-0.5` with `M900 S/C/R` & volumetric speed scaling), Textured PEI `G29.1 Z{-0.02}`, and all 3 slicer checkboxes (`build_plate_detect_flag`, `extrude_cali_flag`, `g29_before_print_flag`).
+  - **Full 3D WebGL2 Bambu Lab A1 Bedslinger Renderer (`a1_scene3d.js`):** True bedslinger kinematics (heated PEI plate + extruded prime lines + probe markers move along Y while X carriage & Z gantry stay frame-anchored), left purge wiper with growing/dropping poop blob on rapid X-flicks, cutter lever actuation glow, real-coordinate rear silicone brush (`X20..65`) & rear steel wipe tab (`X112..144`), thermal-glowing nozzle, spinning fan, G29 probe taps, M970/M974 vibration shake, color-coded trails, 5 camera presets (including Follow Nozzle), and 5 layer toggles.
+  - **Bidirectional Visual Stage Editor (`a1_parser.js`, `a1_presets.js`, `app.js`):** Lossless enable/disable (`; [STUDIO_DISABLED]`), drag-and-drop reorder, per-stage parameter controls, `+ Add Stage`, Raw & Resolved G-code tabs, time savings readout, and dual-curve Thermal & Z-Height Canvas graph.
+  - **Hardware-Aware Safety Linter (`a1_linter.js`):** Detects `E_OOB_X/Y/Z`, `E_SOFT_ENDSTOP_CLAMP` (moving outside `0..256` without `M211 X0 Y0 Z0`), `E_UNHOMED_LOW_Z`, `E_COLD_EXTRUSION`, `E_PLACEHOLDER_SYNTAX`, `W_HOT_BED_PROBE`, `W_WIPER_UNSAFE_Z`, `W_WIPER_OVERSPEED` (slamming wiper faster than `F6000`), `W_COLD_BED_Z_HOME`, `W_LEFT_RELATIVE_XYZ`, `W_MESH_DISABLED`, `W_NO_HOMING`, `I_NO_AMS_HANDSHAKE`, and `I_SEQUENTIAL_HEAT`, with clickable jump-to-time/line and error-gated apply confirmation.
+- **Custom Pattern & Feature Icons (`resources/images/`):** Added matching 24×24 Orca-style SVGs (`param_truss_wall.svg`, `param_concentric_outward.svg`, `param_concentric_interleaved.svg`, `param_corner_wavefront.svg`, `param_bilateral_rectilinear.svg`, `param_conformal_monotonic.svg`, `param_start_studio.svg`).
+- Key files: `src/slic3r/GUI/StartSequenceStudioDialog.hpp`, `src/slic3r/GUI/StartSequenceStudioDialog.cpp`, `src/slic3r/GUI/Tab.hpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `src/slic3r/CMakeLists.txt`, `resources/web/dialog/StartSequenceStudio/*`.
+- Tests: `resources/web/dialog/StartSequenceStudio/start_sequence.test.js` (Node), `tests/slic3rutils/test_start_sequence_studio.cpp` (Catch2).
+
+---
+
+## 15. Hardened Unsupported Overhang Wall Deferral & Narrow Bridge-to-Solid Collar Filter
+
+- **Settings:**
+  - `Quality → Overhangs → Unsupported wall overhang threshold` (`unsupported_wall_threshold`, `%`, default `85%`, range `50–100%`, active when `unsupported_wall_last` is enabled)
+  - `Quality → Bridging → Narrow bridge to solid threshold` (`min_bridge_sliver_width`, `mm or %` of line width, default `0` = disabled)
+- **Hardened Overhang Deferral (`ExtrusionEntity.hpp`, `PerimeterGenerator.cpp`, `GCode.cpp`):**
+  - Promoted `print_after_infill` from `ExtrusionLoop` up to `ExtrusionEntity` so both closed loops and open Arachne overhang wall paths (`ExtrusionMultiPath` / `ExtrusionPath`) can be deferred until after infill/bridges.
+  - Replaced the rigid 100% `std::all_of` check with `entity_overhang_fraction() >= unsupported_wall_threshold` and guarded the anchor flood-fill with meaningful contact-length measurement (`>= 1.5 × spacing`), preventing a tiny grazing corner from un-deferring an entire floating overhang cutout wall stack.
+- **Narrow Bridge Collar → Smooth Concentric Solid Infill (`LayerRegion.cpp`):**
+  - Uses morphological opening + geodesic reconstruction on `stBottomBridge` surfaces before bridge expansion, converting sub-threshold narrow collars/slivers into `stInternalSolid` anchored into adjacent sparse infill (`1 × perimeter_spacing`) while leaving genuinely wide bridges with 100% intact sharp corners.
+  - Preserves all non-bridge `stBottom`/`stTop` surfaces intact when a layer has no narrow `stBottomBridge` slivers.
+  - `detect_narrow_internal_solid_infill` automatically routes these narrow solid collars to `ipConcentricInternal` (`FillConcentricInternal`), eliminating jagged sawtooth bridge zigzags on perpendicular cutout ends.
+- **Anchor-First Infill Ordering (`GCode.cpp`):**
+  - When `unsupported_wall_last` or `min_bridge_sliver_width > 0` is active, `GCode::extrude_infill()` emits sparse infill (`erInternalInfill`) first and solid/bridge anchor collars second, guaranteeing: **anchored walls → sparse infill → solid/bridge collar → deferred floating overhang walls (innermost → outermost)**.
+- Key files: `src/libslic3r/ExtrusionEntity.hpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Layer.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
+- Tests: `tests/fff_print/test_overhang_bridge_order.cpp` (`[OverhangBridgeOrder]`, including bottom/top solid surface regression test).
+
+---
+
+## 16. Top Surface Optimizer Calibration Helper (Box-Behnken RSM → Bayesian GP)
+
+- **Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** and SpeedDial action `calib_top_surface_optimizer`. Runs as a modeless `WebViewHostDialog` so plates can be sliced and inspected alongside the optimizer.
+- **3-Factor Experimental Design & Surrogate Engine (`resources/web/dialog/TopSurfaceOptimizer/optimizer_math.js`):**
+  - **Round 1 (Box-Behnken Design):** Generates a 13-tile 3-factor Box-Behnken design across **Top Surface Line Width** (`top_surface_line_width`), **Top Solid Infill Flow Ratio** (`top_solid_infill_flow_ratio`), and **Top Surface Speed** (`top_surface_speed`).
+  - **Quadratic Response Surface Model (RSM):** Fits a 10-term quadratic OLS surface with \(R^2\) goodness-of-fit and renders interactive 2D contour heatmaps.
+  - **Bayesian Optimization Rounds:** Fits a Matérn-5/2 Gaussian Process surrogate (Cholesky solver) and proposes focused follow-up tile batches via Expected Improvement / UCB + Kriging Believer batch acquisition.
+- **Plater & Preset Integration (`TopSurfaceOptimizerDialog`, `Plater::calib_top_surface_tiles()`):**
+  - Spawns grid-arranged, uniquely labeled (`TSO_01`, `TSO_02`, …) test tiles on the active plate with exact per-object overrides and `IroningType::NoIroning` so un-ironed top surface quality is measured cleanly.
+  - Auto-saves sessions to `data_dir()/top_surface_optimizer_session.json` and applies winning parameters directly to the active Process preset in one click.
+- Key files: `src/slic3r/GUI/TopSurfaceOptimizerDialog.hpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.cpp`, `src/slic3r/GUI/Plater.hpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/MainFrame.hpp`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `src/slic3r/CMakeLists.txt`, `resources/web/dialog/TopSurfaceOptimizer/*`.
+- Tests: `resources/web/dialog/TopSurfaceOptimizer/optimizer_math.test.js` (Node).
+
+---
+
+## 17. Bambu Lab A1 / A1 Mini Error Code Catalog & Offline HMS Fallback
+
+- **Bundled A1 & A1 Mini Catalogs (`resources/hms/`):** Ships `hms_en_039.json`, `hms_en_030.json`, `hms_action_039.json`, and `hms_action_030.json` containing 5,233 verified HMS codes and 1,089 `device_error` codes (including A1, A1 Mini, and AMS Lite specific entries).
+- **Offline & LAN-Only Resolution (`HMS.hpp`, `HMS.cpp`):**
+  - Registers serial prefixes `"039"` (Bambu Lab A1) and `"030"` (Bambu Lab A1 Mini) in `package_dev_id_types`.
+  - Falls back directly to `resources_dir()/hms/` in `HMSQuery::load_from_local()` so LAN-only / offline setups resolve error labels immediately without cloud sync.
+  - Normalizes hex error code lookup (`normalize_error_code()`), falls back to the `"039"` catalog when a printer-specific file lacks an entry, and uses `describe_bambu_code_fallback()` to decode unknown Bambu HMS / `print_error` module, subsystem, and severity hex codes into readable descriptions instead of `"Unknown error."`.
+- Key files: `src/slic3r/GUI/HMS.hpp`, `src/slic3r/GUI/HMS.cpp`, `resources/hms/hms_en_039.json`, `resources/hms/hms_en_030.json`, `resources/hms/hms_action_039.json`, `resources/hms/hms_action_030.json`.
+- Tests: `tests/slic3rutils/test_start_sequence_studio.cpp` (`[HMS]`).
+
+---
+
+## 18. Currency-Aware Cost Estimation, Printer Power Cost & `"Customer's Order"` View
+
+- **Filament Settings → Notes → Filament Cost:**
+  - `filament_cost` (moved into the `Filament Cost` group under **Notes**)
+  - `filament_cost_currency` (`coStrings`, editable selector, default `"USD"`, supports `USD`, `EUR`, `PHP`, `GBP`, `JPY`, `CAD`, `AUD`, `CNY`, `CHF`, `KRW`, `INR`, `SGD`, `MYR`, `THB`, `BRL`, `MXN`, or custom codes)
+- **Printer Settings → Notes → Electricity & Consumption Cost:**
+  - `printer_power_consumption` (`coFloat`, Watts)
+  - `printer_electricity_cost` (`coFloat`, cost per kWh)
+  - `printer_cost_currency` (`coString`, editable selector, default `"USD"`)
+  - Registered as non-slicing options in `Print.cpp` so updating cost or currency values never invalidates sliced G-code.
+- **Preferences → Cost Estimation (`PreferencesTab::Cost`):**
+  - Pricing & Overhead: `cost_default_currency`, `cost_markup_percent`, `cost_fixed_fee`, `cost_hourly_rate`, `cost_failure_buffer_percent`.
+  - Default Preview Views (`Summary`, `Line Type`, `All Plates`): toggle visibility of filament cost, electricity cost, machine/overhead cost, fixed fee, markup, and total cost (`cost_default_show_*`).
+  - `"Customer's Order"` View: customizable heading (`cost_order_title`) and row visibility toggles (`cost_order_show_filament_usage`, `cost_order_show_print_time`, `cost_order_show_filament_cost`, `cost_order_show_electricity_cost`, `cost_order_show_wear_cost`, `cost_order_show_fixed_fee`, `cost_order_show_markup`, `cost_order_show_total_price`, `cost_order_show_unit_price`).
+- **Preview Color Scheme → `Customer's Order` (`libvgcode::EViewType::CustomerOrder`):**
+  - Selectable directly under `Summary` in the G-code preview dropdown (and configurable as the default preview view in Preferences).
+  - Renders formatted currency cost breakdowns across `Summary`, `Line Type`, `All Plates Stats`, and `Customer's Order`, with 1-click **Copy Quote** (to clipboard) and **Customize…** (jumps directly to Preferences → Cost Estimation).
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/AppConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Preferences.hpp`, `src/slic3r/GUI/Preferences.cpp`, `src/slic3r/GUI/CostEstimation.hpp`, `src/slic3r/GUI/GCodeViewer.cpp`, `src/libvgcode/include/Types.hpp`, `src/libvgcode/src/ViewerImpl.cpp`.
+- Tests: `tests/slic3rutils/test_start_sequence_studio.cpp` (`[CostEstimation]`).
+
+---
+
+## 19. Add/Remove Filament Dialog Fast Load & Responsive Cancellation (`WebGuideDialog`)
+
+- Avoids redundant full-disk vendor scans (`require_all_resource_vendors = false`) in `GuideFrame::BuildProfileDataFromPresetBundle()` when opening `BBL_FILAMENT_ONLY` and `OrcaFilamentLibrary` is already loaded in memory.
+- Honors `*m_cancel_token` immediately after `BuildProfileDataFromVendors()` and across every loop of `LoadProfileFamily()` so cancelling or closing the dialog never stalls the UI thread in `m_load_task->join()`.
+- Key files: `src/slic3r/GUI/WebGuideDialog.cpp`.
+
+---
+
+## 20. Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode
+
+Extends Spiral Vase mode (`spiral_mode`) with continuous multi-wall and full solid-to-center Fermat-helical extrusion — zero vertical seams, zero retractions, zero wall-crossing collisions, exact \(\Delta Z = 1.0 \times h\) on every wall, and brick-layer vertical staggering — with zero impact when `spiral_mode` is off or `spiral_mode_walls == 1 && !spiral_mode_solid`:
+- **Settings (Others → Special mode):**
+  - `Spiral vase wall count` (`spiral_mode_walls`, int, default `1`, range `1–100`) — number of continuous concentric Fermat-helical walls (`1` = stock single-wall vase).
+  - `Solid spiral to center` (`spiral_mode_solid`, bool, default `false`) — continuously spirals all the way to the center of single-island cross sections, ignoring the wall count cap.
+  - `Spiral wall transition length` (`spiral_mode_blend_length`, mm, default `4.0`, range `0.5–20.0`) — tangent cosine S-curve blend distance between adjacent spiral rings.
+- **Geometry & Pipeline (`SpiralFermat.hpp/.cpp`, `LayerRegion.cpp`, `SpiralVase.cpp`, `GCode.cpp`):**
+  - Visits concentric rings in Fermat radial order (`0, 2, 4, …, 5, 3, 1 → next layer 0`) on every spiral layer so every wall climbs smoothly by exact `layer_height` and every 2-step radial transition clears the skipped track above the previously extruded bead.
+  - Enforces a strict single-loop invariant (stops adding deeper rings before any empty/split/hole/tiny contour and falls back cleanly to standard single-wall `PerimeterGenerator::process_classic()` when fewer than 2 rings fit).
+  - Uses a stateless, TBB thread-safe geometric ray anchor from the object's XY bounding-box center to align `W_0` phase deterministically across layers (eliminating Clipper vertex-rotation jumps), emits one non-reversible `ExtrusionMultiPath` (`erExternalPerimeter` on `W_0`, `erPerimeter` on inner walls/blends), disables `spiral_mode_smooth` cross-ring snapping, skips wipe-path updates on active spiral layers, and preserves the pre-extrusion move at `Z_bottom` on the first spiral transition layer.
+- Key files: `src/libslic3r/GCode/SpiralFermat.hpp`, `src/libslic3r/GCode/SpiralFermat.cpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/GCode/SpiralVase.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/spiral-fermat-vase.md`.
+- Tests: `tests/libslic3r/test_spiral_fermat.cpp` (`[SpiralFermat]`).
+
+---
+
+## 21. Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets
+
+Replaces hardcoded bare-button viewport mouse mapping with a modifier- and chord-aware CAD camera control system across **Prepare (3D View)**, **Preview (G-Code)**, and **Assemble** canvases, with zero regression on `OrcaSlicer Default` and seamless migration of legacy `AppConfig` keys:
+- **Built-in CAD Presets (`Preferences → Control → Camera`):** `OrcaSlicer Default`, `SketchUp`, `Fusion 360`, `Blender`, `SolidWorks`, `Tinkercad`, and `Custom` (plus inline **Reset Preset** button and live auto-`Custom` detection).
+- **Modifier & Chord Binding Resolver (`CameraControlConfig.hpp/.cpp`):**
+  - Resolves `Left`, `Middle`, `Right`, and chorded `Left+Middle` buttons combined with `Shift`, `Ctrl/Cmd`, and `Alt` by highest specificity (chord → exact `(button, mods)` with no fallback from modified to bare button) to `None`, `Pan`, `Orbit`, `ZoomDolly`, or `BoxSelect`.
+  - Supports smooth mid-drag transitions (e.g. SketchUp `MMB` orbit → `Shift+MMB` or `LMB+MMB` pan) without dropping mouse capture or jumping the camera, 3px-threshold Shift-free empty-space `BoxSelect` (preserving single-click selection and right-click context menus), and configurable `Middle Double-Click` actions (`None`, `Zoom to Fit Plate`, `Zoom to Selection or Fit`, `Reset Iso View`).
+- **Orbit Pivot, Trackball, Visual Indicator & Focal Zoom (`GLCanvas3D.hpp/.cpp`):**
+  - Orbit modes: `Constrained (Turntable Z-up)` and `Free (Trackball)` (using `Camera::rotate_local_with_target()` so free camera respects off-origin pivots), plus `Allow orbiting below build plate`.
+  - Orbit pivot policies (`Selection / Plate`, `Cursor Surface Hit`, `Viewport Center Hit`, `Active Plate Center`, `Camera Target`) latched once on orbit start via `m_active_orbit_pivot` for jitter-free orbiting, with optional screen-size-invariant 3D crosshair + dot pivot indicator (depth-tested + X-ray pass).
+  - Zoom target modes (`Viewport Center`, `Cursor 3D Position` with bed-plane fallback over empty sky, `Selected Object`), independent `Orbit / Pan / Zoom` speed multipliers (`0.1–5.0`), and 6 independent axis/wheel/drag-zoom inversion flags.
+- Key files: `src/slic3r/GUI/CameraControlConfig.hpp`, `src/slic3r/GUI/CameraControlConfig.cpp`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/GLCanvas3D.cpp`, `src/slic3r/GUI/Preferences.hpp`, `src/slic3r/GUI/Preferences.cpp`, `src/libslic3r/AppConfig.cpp`, `src/slic3r/CMakeLists.txt`, `docs/HLSD/camera-controls.md`.
+- Tests: `tests/slic3rutils/test_camera_controls.cpp` (`[CameraControls]`).
+
+---
+
+## 22. Dedicated Support Process Preset, Decoupled Support Dynamics & Filament-Throttle Bypass
+
+Decouples disposable support printing performance from slow, quality-calibrated model Process and Filament profiles — inert at defaults with byte-identical stock regression:
+- **Settings (Speed → Acceleration/Jerk & Support → Support process preset, global and per-object):**
+  - `Support acceleration` (`support_acceleration`, mm/s², default `0` = inherit `default_acceleration`) — applies to `erSupportMaterial` and `erSupportTransition`.
+  - `Support interface acceleration` (`support_interface_acceleration`, mm/s², default `0` = inherit `support_acceleration` → `default_acceleration`) — applies to `erSupportMaterialInterface`.
+  - `Support jerk` (`support_jerk`, mm/s, default `0` = inherit `default_jerk`) — applies to support base, transition, and interface extrusions (preserving Layer 0 `initial_layer_acceleration` / `initial_layer_jerk` precedence).
+  - `Support max volumetric speed` (`support_max_volumetric_speed`, mm³/s, default `0` = use filament limit) — overrides conservative filament MVS and adaptive MVS caps on `erSupportMaterial` and `erSupportTransition` while keeping `erSupportMaterialInterface` under the filament cap and respecting physical machine feedrate limits.
+  - `Don't slow down supports for layer cooling` (`dont_slow_down_support`, bool, default `false`) — emits internal `;_SUPPORT_NO_SLOWDOWN` cooling markers (stripped cleanly before export) so `CoolingBuffer` exempts support base/transition extrusions from minimum-layer-time throttling without affecting model cooling.
+  - `Support process preset` (`support_process_preset`) & `Support preset scope` (`support_process_preset_scope`: `Speeds & Dynamics only` vs `Full Support Profile`) with **Apply** / **Reset** buttons in both Global Process (`TabPrint`) and Per-Object (`TabPrintModel`) Support tabs.
+- **Preset Sync Helper (`SupportPreset.hpp/.cpp`):**
+  - `apply_support_preset_to_config()` copies support speeds, line width, flow ratio, and `independent_support_layer_height` from any compatible Process preset, automatically mapping the chosen preset's fast `default_acceleration` → `support_acceleration` and `default_jerk` → `support_jerk` when dedicated values are `0`, without altering any model keys (and preserving user-tuned support geometry such as `support_top_z_distance` in `SpeedsAndDynamics` scope).
+- Key files: `src/libslic3r/Support/SupportPreset.hpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.hpp`, `src/slic3r/GUI/Tab.cpp`, `docs/HLSD/support-process-override.md`.
+- Tests: `tests/fff_print/test_support_process_override.cpp` (`[SupportProcessOverride]`).
+
+---
+
+## 23. Physics-Aware Travel Optimization Suite
+
+Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours with opt-in physics-aware travel optimization (zero regression at stock defaults):
+- **Settings:**
+  - **Speed → Travel speed:**
+    - `Travel path optimization` (`travel_opt_mode`: `Distance` [default] / `Time and Retraction`)
+    - `Retraction travel penalty` (`travel_opt_retract_penalty`, mm eq., default `40.0`, range `0–500`)
+    - `Cross-layer island order` (`travel_opt_layer_continuity`: `Fixed` [default] / `Nearest start` / `Alternating`)
+  - **Quality → Walls and surfaces:**
+    - `Simplify wall-avoidance detours` (`travel_opt_shortcut_detours`, bool, default `false`)
+- **Capabilities:**
+  - **Physics `TravelCostModel` (`ShortestPath.hpp/.cpp`):** Replaces raw Euclidean edge cost in both exact subset DP (`n <= 8`) and `improve_chain_by_local_search()` with trapezoidal acceleration travel time (`2 * sqrt(d/a)` for short hops, `d/v + v/a` for cruise), retraction/Z-hop penalties past `retraction_minimum_travel`, infill-containment exemption under `reduce_infill_retraction`, wall-crossing penalty, and sound monotonic lower-bound pruning.
+  - **Lookahead Endpoint Steering (`end_near`):** Guides `extrude_support()` toward the first object island and `extrude_infill()` toward the next island in the layer visit plan (or wipe tower before toolchanges) via `end_neighbors` and DP terminal cost, leaving `no_sort` collections untouched.
+  - **Cross-Layer Island Continuity (`GCode.cpp`):** Rotates (`NearestStart`) or alternates (`Alternating`, suppressed on thin towers below `slow_down_layer_time`) the layer's local copy of the island visit tour to eliminate full-bed layer-change jumps without mutating `m_ordering_cache` or affecting `ByObject` / `AsObjectList`.
+  - **Detour Visibility String-Pulling (`AvoidCrossingPerimeters.cpp`):** `simplify_detour_string_pull()` collapses jagged wall-hugging detour vertices via straight chords verified strictly inside the safe region (`diff_pl` empty).
+- Key files: `src/libslic3r/ShortestPath.hpp`, `src/libslic3r/ShortestPath.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/AvoidCrossingPerimeters.hpp`, `src/libslic3r/GCode/AvoidCrossingPerimeters.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/travel-optimization.md`.
+- Tests: `tests/libslic3r/test_travel_optimization.cpp` (`[TravelOpt]`).

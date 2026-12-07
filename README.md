@@ -1,8 +1,50 @@
 <div align="center">
 
 <picture>
-  <img alt="OrcaSlicer logo" src="resources/images/OrcaSlicer.png" width="15%" height="15%">
+  <img alt="OrcaSlicer Godmode logo" src="resources/images/OrcaSlicer.png" width="15%" height="15%">
 </picture>
+
+# OrcaSlicer Godmode
+
+**A community fork of [vanilla OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) `v2.5.2` maintained by [Justine Cutaran (@justinecutaran)](https://github.com/justinecutaran)**
+
+[![Based on Vanilla OrcaSlicer](https://img.shields.io/badge/Based%20on-Vanilla%20OrcaSlicer%202.5.2-009688?style=flat)](https://github.com/OrcaSlicer/OrcaSlicer)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE.txt)
+[![Features Guide (Markdown)](https://img.shields.io/badge/Guide-Markdown-1E293B?style=flat)](docs/GODMODE_FEATURES_GUIDE.md)
+[![Features Guide (PDF)](https://img.shields.io/badge/Guide-PDF%20Manual-D97706?style=flat)](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
+
+</div>
+
+> **Credit to Vanilla OrcaSlicer:**  
+> **OrcaSlicer Godmode** is built directly on top of **[vanilla OrcaSlicer 2.5.2](https://github.com/OrcaSlicer/OrcaSlicer)** (`f92a7c06`). Full credit for the core slicing engine, calibration framework, user interface, printer/filament ecosystem, and open-source leadership belongs to **SoftFever**, **OrcaSlicer Pte Ltd**, and all **upstream OrcaSlicer contributors** — along with its predecessors **Bambu Studio**, **PrusaSlicer**, **SuperSlicer**, and **Slic3r**.  
+> Visit the official vanilla OrcaSlicer project at **[orcaslicer.com](https://www.orcaslicer.com/)** and **[github.com/OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer)**.
+
+---
+
+## What's New in OrcaSlicer Godmode
+
+OrcaSlicer Godmode adds **23 custom slicing, calibration, hardware, costing, and UX capabilities** on top of stock OrcaSlicer 2.5.2 while preserving **100% backward compatibility** with vanilla `.3mf` project files, profiles, and default slicing output:
+
+- **Complete User Guide (Markdown):** [`docs/GODMODE_FEATURES_GUIDE.md`](docs/GODMODE_FEATURES_GUIDE.md)
+- **Printable PDF Guide:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
+- **Technical Feature Index & File Map:** [`CUSTOM_FEATURES.md`](CUSTOM_FEATURES.md)
+
+### Highlights
+
+| Category | Features Included |
+|---|---|
+| **Workflow & Sequential Control** | **Godmode** visibility tier (`comGodmode`), per-object full Process preset override (`object_process_preset`), mixed `By object` + `By layer` print sequence on the same plate, drag-and-drop print ordering (`Short -> tall`), and order-aware / `nozzle_height`-tiered per-volume clearance validation |
+| **Dimensional & Surface Precision** | Multi-layer brim (`brim_height`), seamless modifier outer-wall merging (`merge_outer_walls`), independent X/Y shrinkage compensation (Filament & Printer), profiled multi-layer Elephant's Foot compensation (separate contour/hole), and Ironing Elephant's Foot compensation |
+| **Experimental Fill & Overhangs** | 5 anti-bulge / low-heat top, bottom & ironing patterns (**Concentric Outward**, **Concentric Interleaved**, **Corner Wavefront**, **Bilateral Rectilinear**, **Conformal Monotonic**), Wave Overhangs (support-free 90° Huygens wavefronts) + 150% bridge density cap, per-island overhang wall ordering, hardened unsupported overhang deferral & narrow bridge-to-solid collar filter |
+| **Structural Infill & Spiral Vase** | **Internal Truss-Wall Infill** (`truss_wall`) with continuous multi-loop rib walls, **Vertical-Stability Buttress Supports**, and **Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode** |
+| **Rafts, Supports & Travel Physics** | Engineered Anti-Warp Rafts (rounded/circular footprints, layer-1 stress relief, breakaway struts / velcro rows), Combine Overlapping Supports between objects, Dedicated Support Process Preset & decoupled support acceleration/jerk/MVS/cooling bypass, and Physics-Aware Travel Optimization Suite |
+| **Calibration, A1 Tools, Costing & UX** | **Bambu Lab A1 Start Sequence Studio & Full 3D WebGL2 Bedslinger Simulator**, **Top Surface Optimizer** (Box-Behnken RSM → Matérn-5/2 Bayesian GP), bundled offline **A1 / A1 Mini HMS Error Code Catalog** (5,233+ codes), currency-aware Cost Estimation + Printer Power Cost + **`Customer's Order`** quote view, **Customizable 3D CAD Viewport Navigation** (`SketchUp`, `Fusion 360`, `Blender`, `SolidWorks`, `Tinkercad`), and fast responsive Filament Dialog loading |
+
+---
+
+# Vanilla OrcaSlicer (Upstream)
+
+<div align="center">
 
 <a href="https://trendshift.io/repositories/15552" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15552" alt="OrcaSlicer%2FOrcaSlicer | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
@@ -11,7 +53,7 @@
 OrcaSlicer: an open source Next-Gen Slicing Software for Precision 3D Prints.  
 Optimize your prints with ultra-fast slicing, intelligent support generation, and seamless printer compatibility—engineered for perfection.
 
-# Official links and community
+# Official links and community (Upstream OrcaSlicer)
 
 #### Official Website:
 

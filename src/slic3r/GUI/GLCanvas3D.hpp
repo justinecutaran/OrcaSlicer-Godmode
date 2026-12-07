@@ -37,6 +37,7 @@
 #include "MeshUtils.hpp"
 #include "GCodeViewer.hpp"
 #include "Camera.hpp"
+#include "CameraControlConfig.hpp"
 #include "SceneRaycaster.hpp"
 #include "SceneCache.hpp"
 #include "FrameProfiler.hpp"
@@ -799,7 +800,19 @@ private:
     int m_hover_ghost_plate { -1 };  // plate index for the hovered ghost, -1 when none
     //BBS if explosion_ratio is changed, need to update volume bounding box
     mutable float m_explosion_ratio = 1.0;
-    mutable Vec3d m_rotation_center{ 0.0, 0.0, 0.0};
+    std::optional<Vec3d>  m_active_orbit_pivot;
+    std::optional<Vec3d>  m_active_zoom_anchor;
+    CameraNavAction       m_active_camera_action{ CameraNavAction::None };
+    CameraControlSettings m_camera_control_cfg;
+    bool                  m_camera_control_cfg_loaded{ false };
+    Point                 m_mouse_down_pos{ 0, 0 };
+    bool                  m_box_select_pending{ false };
+    Point                 m_box_select_start_pos{ 0, 0 };
+    struct OrbitPivotIndicator {
+        GLModel axes[3];
+        GLModel dot;
+        bool    initialized{ false };
+    } m_pivot_indicator;
     //BBS store camera view
     Camera camera;
 
@@ -872,7 +885,7 @@ public:
         bool m_render_fill{ true };
         bool m_visible{ false };
 
-        std::vector<Pointf3s> m_hull_2d_cache;
+        std::vector<std::vector<Pointf3s>> m_hull_2d_cache;
 
     public:
         //BBS: add the height logic
@@ -1308,6 +1321,8 @@ public:
     void on_paint(wxPaintEvent& evt);
     void on_set_focus(wxFocusEvent& evt);
     void force_set_focus();
+    void reload_camera_control_config();
+    const CameraControlSettings& get_camera_control_config();
 
     enum class MouseButton { None, Left, Middle, Right };
     enum class MouseAction { None, Pan, Rotation };
@@ -1458,6 +1473,7 @@ public:
     }
 
     bool can_sequential_clearance_show_in_gizmo();
+    void invalidate_sequential_print_clearance_cache() { m_sequential_print_clearance_first_displacement = true; }
     void update_sequential_clearance();
     // Orca: by-layer counterpart, for a prime tower compacted by "No sparse layers".
     void update_compacted_wipe_tower_clearance();
@@ -1643,6 +1659,12 @@ private:
     ClippingPlane get_raycaster_clipping_plane() const;
     bool is_bed_visible() const;
     std::optional<Vec3d> get_camera_orbit_target(ECameraNavigationType navigation_type) const;
+    std::optional<Vec3d> resolve_orbit_pivot(const CameraControlSettings& cfg, const Vec2d& screen_pos) const;
+    std::optional<Vec3d> resolve_zoom_anchor_3d(const Camera& camera, const Vec2d& screen_pos) const;
+    void _render_orbit_pivot_indicator();
+    void _apply_camera_zoom_at_screen_pos(double delta, const Vec2d& screen_pos, const CameraControlSettings& cfg,
+        const std::optional<Vec3d>& fixed_anchor = std::nullopt);
+    void _handle_middle_dclick(CameraMiddleDClickAction action);
     Vec3d get_camera_pan_anchor(Camera& camera, ECameraNavigationType navigation_type,
         const Vec2d& screen_position) const;
 

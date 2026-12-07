@@ -205,6 +205,23 @@ void OptionsGroup::remove_option_if(std::function<bool(std::string const&)> cons
     // TODO: remove items from g->m_options;
 }
 
+void OptionsGroup::set_option_mode_if(std::function<bool(std::string const&)> const& comp, ConfigOptionMode mode)
+{
+    for (size_t i = 0; i < m_lines.size(); ++i) {
+        auto& opts = const_cast<std::vector<Option>&>(m_lines[i].get_options());
+        for (Option& o : opts) {
+            if (comp(o.opt.opt_key) && o.opt.mode < mode)
+                o.opt.mode = mode;
+        }
+        if (!opts.empty() && i < m_options_mode.size() && m_options_mode[i] < opts.front().opt.mode)
+            m_options_mode[i] = opts.front().opt.mode;
+    }
+    for (auto& [key, opt] : m_options) {
+        if (comp(opt.opt.opt_key) && opt.opt.mode < mode)
+            opt.opt.mode = mode;
+    }
+}
+
 void OptionsGroup::show_field(const t_config_option_key& opt_key, bool show /* = true*/)
 {
     Field* field = get_field(opt_key);

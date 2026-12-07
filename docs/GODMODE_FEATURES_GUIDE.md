@@ -1,0 +1,409 @@
+# OrcaSlicer Godmode — Complete Custom Features Guide
+
+**Edition:** OrcaSlicer Godmode (based on vanilla OrcaSlicer `2.5.2`, base commit `f92a7c06`)  
+**Maintainer:** Justine Cutaran ([@justinecutaran](https://github.com/justinecutaran))  
+**PDF Edition:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](OrcaSlicer_Godmode_Features_Guide.pdf)  
+**Technical Change Index:** [`CUSTOM_FEATURES.md`](../CUSTOM_FEATURES.md)
+
+---
+
+## Upstream Attribution & License
+
+**OrcaSlicer Godmode** is a community fork built on top of **[vanilla OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer)** (`v2.5.2`).
+
+- **All credit for the core slicer, slicing engine, calibration suite, user interface, printer/filament ecosystem, and ongoing open-source leadership belongs to the upstream [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) project (SoftFever / OrcaSlicer Pte Ltd and the OrcaSlicer community).**
+- Vanilla OrcaSlicer itself builds on the open-source lineage of **[Bambu Studio](https://github.com/bambulab/BambuStudio)**, **[PrusaSlicer](https://github.com/prusa3d/PrusaSlicer)**, **[SuperSlicer](https://github.com/supermerill/SuperSlicer)**, and **[Slic3r](https://github.com/Slic3r/Slic3r)** (Alessandro Ranellucci & the RepRap community).
+- In accordance with upstream licensing, OrcaSlicer Godmode is licensed under the **GNU Affero General Public License, version 3 (AGPL-3.0)**.
+- Official vanilla OrcaSlicer website: [https://www.orcaslicer.com/](https://www.orcaslicer.com/)
+
+### Backward Compatibility Guarantee
+
+Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock behavior:
+- Stock `.3mf` project files, G-code files, and printer/filament/process profiles load and export without regressions.
+- Your existing `%APPDATA%\OrcaSlicer` (Windows) / `~/.config/OrcaSlicer` (Linux) / `~/Library/Application Support/OrcaSlicer` (macOS) configuration and presets are reused seamlessly.
+- When all Godmode options are left at their defaults, slicing output matches stock OrcaSlicer `2.5.2`.
+
+---
+
+## Table of Contents
+
+- **Part I — Visibility, Per-Object Overrides & Sequential Plate Control**
+  1. [Godmode Visibility Tier, Per-Object Process Presets & Mixed Print Sequence](#1-godmode-visibility-tier-per-object-process-presets--mixed-print-sequence)
+  2. [Custom Print-Order Drag-and-Drop & Order-Aware Toolhead Clearance](#2-custom-print-order-drag-and-drop--order-aware-toolhead-clearance)
+- **Part II — Bed Adhesion, Wall Quality & Dimensional Accuracy**
+  3. [Multi-Layer Brim (`brim_height`)](#3-multi-layer-brim-brim_height)
+  4. [True Modifier Seam & Outer Wall Merging (`merge_outer_walls`)](#4-true-modifier-seam--outer-wall-merging-merge_outer_walls)
+  5. [Separate X and Y Shrinkage Compensation](#5-separate-x-and-y-shrinkage-compensation)
+  6. [Profiled Multi-Layer Elephant's Foot Compensation](#6-profiled-multi-layer-elephants-foot-compensation)
+  7. [Ironing Elephant's Foot Compensation](#7-ironing-elephants-foot-compensation)
+- **Part III — Surface Fill Patterns, Overhangs, Infill & Spiral Vase**
+  8. [Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns](#8-five-anti-bulge--low-heat-surface--ironing-fill-patterns)
+  9. [Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density](#9-wave-overhangs-support-free-90-huygens-wavefronts--150-bridge-density)
+  10. [Granular Overhang Wall Controls (Per-Island Override)](#10-granular-overhang-wall-controls-per-island-override)
+  11. [Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter](#11-hardened-unsupported-overhang-deferral--narrow-bridge-to-solid-collar-filter)
+  12. [Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses](#12-embedded-internal-truss-wall-infill--vertical-stability-buttresses)
+  13. [Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode](#13-multi-wall--solid-continuous-fermat-helix-spiral-vase-mode)
+- **Part IV — Rafts, Supports & Travel Physics**
+  14. [Engineered Anti-Warp Rafts](#14-engineered-anti-warp-rafts)
+  15. [Combine Overlapping Supports Between Objects](#15-combine-overlapping-supports-between-objects)
+  16. [Dedicated Support Process Preset & Decoupled Support Dynamics](#16-dedicated-support-process-preset--decoupled-support-dynamics)
+  17. [Physics-Aware Travel Optimization Suite](#17-physics-aware-travel-optimization-suite)
+- **Part V — Calibration Studios, Bambu Lab A1 Tools, Costing & Viewport UX**
+  18. [Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator](#18-bambu-lab-a1-start-sequence-studio--full-3d-bedslinger-simulator)
+  19. [Top Surface Optimizer Calibration Helper (Box-Behnken RSM + Bayesian GP)](#19-top-surface-optimizer-calibration-helper-box-behnken-rsm--bayesian-gp)
+  20. [Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog](#20-bambu-lab-a1--a1-mini-offline-hms-error-code-catalog)
+  21. [Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View](#21-currency-aware-cost-estimation-printer-power-cost--customers-order-view)
+  22. [Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets](#22-customizable-3d-viewport-navigation-pivot-policies--cad-presets)
+  23. [Add/Remove Filament Dialog Fast Load & Responsive Cancellation](#23-addremove-filament-dialog-fast-load--responsive-cancellation)
+
+---
+
+## Part I — Visibility, Per-Object Overrides & Sequential Plate Control
+
+### 1. Godmode Visibility Tier, Per-Object Process Presets & Mixed Print Sequence
+
+**Problem solved:** Power users often need to mix completely different process profiles (e.g., strong 4-wall structural brackets beside fast draft organizers) or combine `By layer` grouped assemblies with `By object` sequential tall parts on a single plate—without manually duplicating dozens of per-object overrides.
+
+#### How to enable
+- Toggle **Godmode** from the process visibility switch (alongside Simple / Advanced / Expert / Develop), **Preferences**, or **SpeedDial**.
+
+#### Settings & capabilities
+| Feature | UI Path | Config Key | Type / Default | Description |
+|---|---|---|---|---|
+| **Godmode tier** | Process panel visibility switch / SpeedDial | `comGodmode` (UI mode) | Tier above Expert | Reveals Godmode-only overrides cleanly without cluttering Simple/Advanced views. |
+| **Per-object Process preset** | Objects → `Others → Process preset override` | `object_process_preset` | String (`""`) | Assigns an entire saved Process preset to a single object or assembly on the plate. |
+| **Mixed print sequence** | Global + Per-object `Others → Print sequence` | `print_sequence` | `by layer` / `by object` | Lets grouped `By layer` objects and sequential `By object` items share the same plate with synchronized slicing, tool ordering, and clean Z transitions. |
+
+**Workflow tip:** Put low-profile multi-part assemblies in `By layer` so they print together efficiently, and assign a tall hero part to `By object` after them (using Feature 2's print-order drag-and-drop) to maximize bed utilization.
+
+---
+
+### 2. Custom Print-Order Drag-and-Drop & Order-Aware Toolhead Clearance
+
+**Problem solved:** Stock sequential printing computes one coarse global convex hull per assembly and applies full toolhead-body clearance symmetrically regardless of print order or part height—falsely blocking tightly packed plates where short parts print first and tall parts print later.
+
+#### Capabilities
+- **Drag-and-drop print ordering:** Drag objects directly inside the **Objects** list panel to define exact sequential execution order, or click the **`Short -> tall`** sort button for instant optimal ordering.
+- **Per-volume assembly footprints:** Uses per-volume 2D hulls (`ModelVolume::get_convex_hull_2d`) instead of one global bounding hull across an assembly, so concave or L-shaped multi-part assemblies do not falsely block empty pockets.
+- **Order-aware & `nozzle_height`-tiered clearance:** Evaluates pairs strictly in print order (`earlier_group < later_group`):
+  - Earlier parts strictly shorter than `nozzle_height` (with no tall per-object skirt) pass beneath the toolhead body and require only bare nozzle-cone clearance (`MAX_OUTER_NOZZLE_DIAMETER`) against later groups.
+  - Earlier parts at or above `nozzle_height` enforce full `extruder_clearance_radius` toolhead clearance plus per-part gantry rod/lid clearance against strictly later groups.
+- **Live feedback:** Clearance rings and collision overlays refresh automatically when you drag objects on the bed, reorder the Objects list, edit `nozzle_height`, or switch per-object `print_sequence` / process presets.
+
+---
+
+## Part II — Bed Adhesion, Wall Quality & Dimensional Accuracy
+
+### 3. Multi-Layer Brim (`brim_height`)
+
+**Problem solved:** A single-layer brim frequently peels or snaps off tall, narrow, or high-warp parts and calibration grids.
+
+| UI Label | UI Path | Config Key | Type | Default | Range |
+|---|---|---|---|---|---|
+| **Brim height** | `Others / Support → Bed adhesion` | `brim_height` | Integer (layers) | `1` | `1 – 10000` |
+
+**How it works:** Stacks identical brim passes from layer 1 up to `brim_height` layers.  
+**Recommended use:** Set `brim_height = 2` or `3` for tall ABS/ASA/PETG parts or multi-part calibration plates where a stiff, tear-resistant skirted flange is needed. Leave at `1` for stock single-layer brims.
+
+---
+
+### 4. True Modifier Seam & Outer Wall Merging (`merge_outer_walls`)
+
+**Problem solved:** In stock slicers, placing a modifier mesh to increase wall loops around a screw boss or mounting hole cuts a visible vertical split/seam right through the outer perimeter wherever the modifier boundary meets the model surface.
+
+| UI Label | UI Path | Config Key | Type | Default |
+|---|---|---|---|---|
+| **Merge outer walls** | `Strength → Walls` | `merge_outer_walls` | Boolean | `false` |
+
+**How it works:** Unions the outer model silhouette across modifier boundaries so outer walls print continuously with zero split seam, while extra modifier walls are added cleanly **inside** the modifier volume.
+
+---
+
+### 5. Separate X and Y Shrinkage Compensation
+
+**Problem solved:** CoreXY and bedslinger printers frequently exhibit different dimensional scale errors along X vs. Y (belt tension, pulley tooth pitch, thermal shrinkage anisotropy). Previously this required external Python post-processing scripts (like `scale_xy.py`).
+
+| Level | UI Label | Config Key | Default | Range |
+|---|---|---|---|---|
+| **Filament** | `Shrinkage (X)` | `filament_shrinkage_compensation_x` | `100%` | `50 – 150%` |
+| **Filament** | `Shrinkage (Y)` | `filament_shrinkage_compensation_y` | `100%` | `50 – 150%` |
+| **Printer** | `X-axis shrinkage compensation` | `printer_shrinkage_compensation_x` | `100%` | `50 – 150%` |
+| **Printer** | `Y-axis shrinkage compensation` | `printer_shrinkage_compensation_y` | `100%` | `50 – 150%` |
+
+**Formula:** If a `100.00 mm` calibration bar measures `99.81 mm` on X, set X compensation to `100 / 99.81 * 100 = 100.19%` (or enter the measured shrinkage ratio consistent with stock `Shrinkage (XY)`). Multiplies cleanly with existing `filament_shrink` and `filament_shrinkage_compensation_z` across walls, infill, and supports.
+
+---
+
+### 6. Profiled Multi-Layer Elephant's Foot Compensation
+
+**Problem solved:** Stock elephant's foot compensation applies uniformly to layer 1 (or flat steps) and couples outer walls and holes together, often over-widening bolt holes or causing upper layers to misdetect the recessed step as an overhang.
+
+| UI Label | UI Path | Config Key | Type | Default | Range / Options |
+|---|---|---|---|---|---|
+| **Elephant foot compensation** | `Quality → Precision` | `elefant_foot_compensation` | Float (mm) | `0.15` | Up to `5.0 mm` (raised from `1.0 mm`) |
+| **Elephant foot compensation height** | `Quality → Precision` | `elefant_foot_compensation_height` | Float (mm) | `0.0` | `0.0 – 20.0 mm` (exact Z cutoff) |
+| **Separate outer contour and hole compensation** | `Quality → Precision` | `elefant_foot_separate_contour_hole` | Boolean | `false` | `true` / `false` |
+| **Elephant foot hole compensation** | `Quality → Precision` | `elefant_foot_hole_compensation` | Float (mm) | `0.0` | `-5.0 – +5.0 mm` |
+| **Elephant foot taper profile** | `Quality → Precision` | `elefant_foot_compensation_profile` | Enum | `linear` | `linear`, `quadratic`, `convex`, `uniform` |
+
+**Key safeguards:**
+- Compensation becomes strictly `0` at and above `elefant_foot_compensation_height`.
+- Uncompensated `lslices` are preserved internally so upper layers never falsely trigger overhang detection or spurious support/bridge paths.
+
+---
+
+### 7. Ironing Elephant's Foot Compensation
+
+**Problem solved:** Ironing pushes molten plastic laterally under nozzle pressure, causing top edges to "mushroom" outward and top-surface holes to shrink—ruining tight press-fits and mating enclosures.
+
+| UI Label | UI Path | Config Key | Default | Range / Options |
+|---|---|---|---|---|
+| **Ironing elephant foot compensation** | `Quality → Ironing` | `ironing_elefant_foot_compensation` | `0.0 mm` | `0.0 – 5.0 mm` |
+| **Ironing elephant foot layers** | `Quality → Ironing` | `ironing_elefant_foot_layers` | `1` | `1 – 50` layers |
+| **Ironing elephant foot height** | `Quality → Ironing` | `ironing_elefant_foot_height` | `0.0 mm` | `0.0 – 20.0 mm` (overrides layer count) |
+| **Separate ironing contour and hole compensation** | `Quality → Ironing` | `ironing_elefant_foot_separate_contour_hole` | `false` | Boolean |
+| **Ironing elephant foot hole compensation** | `Quality → Ironing` | `ironing_elefant_foot_hole_compensation` | `0.0 mm` | `-5.0 – +5.0 mm` |
+| **Ironing elephant foot taper profile** | `Quality → Ironing` | `ironing_elefant_foot_profile` | `linear` | `linear`, `quadratic`, `convex`, `uniform` |
+| **Ironing hole extra inset** | `Quality → Ironing` | `ironing_hole_inset` | `0.0 mm` | `0.0 – 10.0 mm` |
+
+**Precision scoping:** Compensates **only** regions directly beneath ironed top surfaces (`TopmostOnly`, `TopSurfaces`, `AllSolid`). Continuing vertical towers/walls passing through the same Z height remain completely untouched.
+
+---
+
+## Part III — Surface Fill Patterns, Overhangs, Infill & Spiral Vase
+
+### 8. Five Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns
+
+**Problem solved:** Traditional concentric fills trap excess plastic and heat at the center ring (creating a raised pillow/pimple), while standard rectilinear ironing can accumulate heat along narrow runs or leave awkward diagonal crossings on complex brackets.
+
+Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom surface pattern`**, and **`Quality → Ironing Pattern`**. All five enforce `no_sort() == true` so the G-code path planner preserves their exact thermal/monotonic execution sequence.
+
+| Pattern | Config Key | Best For | How It Works |
+|---|---|---|---|
+| **Concentric Outward** | `concentric_outward` | Round parts, lids, coasters | Reverses concentric rings strictly inside-out (`innermost → outermost`) so excess filament pushes harmlessly outward instead of trapping a bulge in the center. |
+| **Concentric Interleaved** | `concentric_interleaved` | Large circular surfaces sensitive to curling | Two-pass skip-loop concentric: Pass 1 prints even depths inward (`0, 2, 4, …`); Pass 2 prints odd depths outward (`…, 5, 3, 1`), giving adjacent rings cooldown time. |
+| **Corner Wavefront** | `corner_wavefront` | Rectangular panels & aesthetic ironing | Open quarter-circle arcs expanding monotonically from one corner (rotatable via `ironing_angle` / fill angle) with CCW/CW serpentine alternation and zero closed center loops. |
+| **Bilateral Rectilinear** | `bilateral_rectilinear` | Flat plates prone to heat-creep bowing | Rotated scanlines ordered inside-out alternating opposite sides (`mid, mid-1, mid+1, mid-2, mid+2, …`) with expanding thermal cooldown gaps. |
+| **Conformal Monotonic** *(Flagship)* | `conformal_monotonic` | Mechanical brackets, frames, L/H/U shapes, parts with holes | Uses Medial Axis branch decomposition + one-sided wall-to-wall conformal wavefronts + ladder junction traversal. Aligns every stroke along each feature's local long axis (including fillets) with zero center seam and no double-printing at junctions. |
+
+---
+
+### 9. Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density
+
+**Problem solved:** Standard linear bridging fails on curved, cantilevered, or 90° overhangs that lack an opposing anchor wall.
+
+| UI Label | UI Path | Config Key | Default | Range |
+|---|---|---|---|---|
+| **Wave overhangs (support-free 90°)** | `Quality → Overhangs` | `enable_wave_overhangs` | `false` | Boolean |
+| **Wave overhang line spacing** | `Quality → Overhangs` | `wave_overhang_spacing_ratio` | `80%` | `%` of line width |
+| **Wave overhang max distance** | `Quality → Overhangs` | `wave_overhang_max_distance` | `25.0 mm` | mm |
+| **Wave overhang flow ratio** | `Quality → Overhangs` | `wave_overhang_flow_ratio` | `1.0` | Multiplier |
+| **Wave overhang speed** | `Quality → Overhangs` | `wave_overhang_speed` | `10.0 mm/s` | mm/s |
+| **Bridge density / Internal bridge density** | `Quality → Bridging` | `bridge_density` / `internal_bridge_density` | `100%` | Cap raised from `125%` → **`150%`** |
+
+**How it works:** Seeds wavefront arcs from supported lower-layer geometry bordering external horizontal overhangs (`stBottomBridge`) and expands constrained Huygens wavefronts (`jtRound`) strictly outward—diffracting smoothly around corners and holes so each extruded arc clings to the previous solidified bead.
+
+---
+
+### 10. Granular Overhang Wall Controls (Per-Island Override)
+
+**Problem solved:** Global `Inner/Outer/Inner` delivers superior vertical wall sheen and dimensional accuracy, but causes outer overhang walls to droop when printed before inner support walls.
+
+| UI Label | UI Path | Config Key | Default | Values / Range |
+|---|---|---|---|---|
+| **Overhang wall order** | `Quality → Overhangs` | `overhang_wall_order` | `default` | `default`, `inner_outer`, `outer_inner` |
+| **Overhang wall min width** | `Quality → Overhangs` | `overhang_wall_min_width` | `0%` | mm or `%` |
+| **Overhang wall min angle** | `Quality → Overhangs` | `overhang_wall_min_angle` | `30°` | Degrees from vertical |
+| **Overhang wall flow ratio** | `Quality → Overhangs` | `overhang_wall_flow_ratio` | `0` (standard) | Flow multiplier |
+
+**How it works:** Evaluates every island independently (in both Classic and Arachne): islands exceeding `max(min_width, layer_height * tan(min_angle))` switch automatically to `inner_outer` (and optional overhang flow), while vertical islands on the exact same layer keep your global `Inner/Outer/Inner` quality.
+
+---
+
+### 11. Hardened Unsupported Overhang Deferral & Narrow Bridge-to-Solid Collar Filter
+
+**Problem solved:** Floating cutout walls sometimes fail to defer until after bridging because a single grazing corner touches a lower wall, and thin bridge collars around cutouts often generate jagged sawtooth zigzags.
+
+| UI Label | UI Path | Config Key | Default | Range |
+|---|---|---|---|---|
+| **Unsupported wall overhang threshold** | `Quality → Overhangs` | `unsupported_wall_threshold` | `85%` | `50 – 100%` (active with `unsupported_wall_last`) |
+| **Narrow bridge to solid threshold** | `Quality → Bridging` | `min_bridge_sliver_width` | `0` (off) | mm or `%` of line width |
+
+**Execution order guarantee when enabled:**  
+`Anchored walls` → `Sparse infill` → `Solid / bridge anchor collars (concentric)` → `Deferred floating overhang walls (innermost → outermost)` — works for both Classic loops and open Arachne paths.
+
+---
+
+### 12. Embedded Internal Truss-Wall Infill & Vertical-Stability Buttresses
+
+#### Internal Truss-Wall Infill (`truss_wall`)
+Selectable under **`Strength → Sparse infill pattern → Truss Wall`**. Generates a boolean-unioned 2D truss rib network with **true continuous multi-loop perimeter walls** around every rib and void pocket—eliminating crossing-extrusion nozzle collisions while delivering CAD-cutout structural stiffness.
+
+| UI Label | Config Key | Default | Range |
+|---|---|---|---|
+| **Truss wall loops** | `truss_infill_wall_loops` | `2` | `1 – 6` |
+| **Truss rib angle** | `truss_infill_angle` | `45°` | `15 – 75°` |
+| **Truss cell size** | `truss_infill_cell_size` | `0` (auto) | `0 – 100 mm` |
+| **Truss horizontal chord ties** | `truss_infill_chord_ties` | `true` | Boolean |
+| **Truss internal boundary wall** | `truss_infill_boundary_wall` | `true` | Boolean |
+| **Truss 3D Z-climbing shift** | `truss_infill_z_shift` | `true` | Boolean |
+
+#### Vertical-Stability Buttress Supports
+Under **`Support → Support`**, automatically braces tall, thin, high-aspect-ratio walls or columns even when the model has **zero overhangs**.
+
+| UI Label | Config Key | Default | Purpose |
+|---|---|---|---|
+| **Vertical stability buttresses** | `support_vertical_stability` | `false` | Enables principal-axis stability analysis. |
+| **Stability min aspect ratio** | `support_stability_min_aspect_ratio` | `3.0` | Minimum height-to-thickness ratio to trigger buttresses. |
+| **Stability buttress height** | `support_stability_height_ratio` | `60%` | Buttress height as `%` of island height. |
+| **Stability buttress base width** | `support_stability_buttress_width` | `8.0 mm` | Tapered base width perpendicular to weak axis (2 fins for thin walls, 4 cruciform fins for slender columns). |
+
+---
+
+### 13. Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode
+
+**Problem solved:** Standard Spiral Vase mode is limited to a single fragile wall. OrcaSlicer Godmode introduces continuous Fermat-helical multi-wall and full solid-to-center spiralization with **zero vertical seams, zero retractions, zero wall-crossing collisions, exact `1.0 × layer_height` Z climb on every wall, and brick-layer vertical staggering**.
+
+| UI Label | UI Path | Config Key | Default | Range |
+|---|---|---|---|---|
+| **Spiral vase wall count** | `Others → Special mode` | `spiral_mode_walls` | `1` (stock) | `1 – 100` |
+| **Solid spiral to center** | `Others → Special mode` | `spiral_mode_solid` | `false` | Boolean (spirals to center, ignoring wall cap) |
+| **Spiral wall transition length** | `Others → Special mode` | `spiral_mode_blend_length` | `4.0 mm` | `0.5 – 20.0 mm` (tangent cosine S-curve blend) |
+
+**How it works:** Traverses concentric walls in Fermat order (`0, 2, 4, …, 5, 3, 1 → next layer 0`) using a deterministic ray anchor from the object's XY center so `W_0` phase never jumps between layers. Automatically falls back to standard single-wall vase mode on layers where fewer than 2 continuous single-loop rings fit.  
+*(Full design doc: [`docs/HLSD/spiral-fermat-vase.md`](HLSD/spiral-fermat-vase.md))*
+
+---
+
+## Part IV — Rafts, Supports & Travel Physics
+
+### 14. Engineered Anti-Warp Rafts
+
+Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD-grade raft structures under **`Support → Raft`**:
+
+| Group | UI Label | Config Key | Default | Options / Range |
+|---|---|---|---|---|
+| **Footprint** | `Raft corner rounding radius` | `raft_corner_radius` | `0 mm` | `0 – 50 mm` (`jtRound`) |
+| **Footprint** | `Circular raft footprint` | `raft_circular` | `false` | Minimum enclosing circle (Welzl MEC) |
+| **Layer-1 Relief** | `Raft first-layer stress relief` | `raft_first_layer_relief` | `none` | `none`, `center_hollow`, `cross_x`, `center_and_cross` |
+| **Layer-1 Relief** | `Raft relief rim margin` | `raft_first_layer_relief_margin` | `4.0 mm` | Rim border width on layer 1 |
+| **Layer-1 Relief** | `Raft relief slot width` | `raft_first_layer_relief_slot_width` | `1.2 mm` | Thermal expansion slot width |
+| **Contact Layer** | `Raft contact style` | `raft_contact_style` | `standard` | `standard`, `breakaway_struts`, `velcro_rows` |
+| **Contact Layer** | `Raft strut / strip width` | `raft_strut_width` | `1.0 mm` | Width of breakaway ties / strips |
+| **Contact Layer** | `Raft strut / strip spacing` | `raft_strut_spacing` | `4.0 mm` | Center-to-center spacing |
+
+**Recipe for ABS / ASA warping parts:** Enable `Circular raft footprint` (or `Raft corner rounding radius = 8 mm`), set `Raft first-layer stress relief = center_and_cross`, and use `Raft contact style = breakaway_struts` for effortless peeling.
+
+---
+
+### 15. Combine Overlapping Supports Between Objects
+
+| UI Label | UI Path | Config Key | Default |
+|---|---|---|---|
+| **Combine overlapping supports** | `Support → Support` | `combine_overlapping_supports` | `true` |
+
+**What it does:** When closely packed `By layer` objects generate overlapping support trees or normal supports on the same Z band, Godmode merges and deduplicates the shared support footprint instead of double-extruding and throwing G-code conflict errors—while giving support interfaces priority over support bases and keeping real model collision checks intact.
+
+---
+
+### 16. Dedicated Support Process Preset & Decoupled Support Dynamics
+
+**Problem solved:** Slow, high-quality model profiles (low acceleration, conservative filament max volumetric speed, minimum layer time cooling slowdowns) needlessly slow down disposable support towers.
+
+| UI Label | UI Path | Config Key | Default | Scope |
+|---|---|---|---|---|
+| **Support acceleration** | `Speed → Acceleration` | `support_acceleration` | `0` (inherit) | Support base & transition |
+| **Support interface acceleration** | `Speed → Acceleration` | `support_interface_acceleration` | `0` (inherit) | Support interface |
+| **Support jerk** | `Speed → Jerk` | `support_jerk` | `0` (inherit) | Base, transition & interface |
+| **Support max volumetric speed** | `Support → Support` | `support_max_volumetric_speed` | `0` (filament) | Overrides conservative filament MVS on support base/transition |
+| **Don't slow down supports for layer cooling** | `Support → Support` | `dont_slow_down_support` | `false` | Exempts support base/transition from min-layer-time throttling |
+| **Support process preset** + **Scope** | `Support → Support process preset` | `support_process_preset` / `support_process_preset_scope` | `""` / `Speeds & Dynamics only` | 1-click **Apply** / **Reset** from any Process preset (global or per-object) |
+
+*(Full design doc: [`docs/HLSD/support-process-override.md`](HLSD/support-process-override.md))*
+
+---
+
+### 17. Physics-Aware Travel Optimization Suite
+
+Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours using real trapezoidal acceleration kinematics and retraction cost modeling:
+
+| UI Label | UI Path | Config Key | Default | Options / Range |
+|---|---|---|---|---|
+| **Travel path optimization** | `Speed → Travel speed` | `travel_opt_mode` | `Distance` | `Distance` (stock), `Time and Retraction` |
+| **Retraction travel penalty** | `Speed → Travel speed` | `travel_opt_retract_penalty` | `40.0 mm` | `0 – 500 mm eq.` |
+| **Cross-layer island order** | `Speed → Travel speed` | `travel_opt_layer_continuity` | `Fixed` | `Fixed` (stock), `Nearest start`, `Alternating` |
+| **Simplify wall-avoidance detours** | `Quality → Walls and surfaces` | `travel_opt_shortcut_detours` | `false` | Visibility string-pulling on `Avoid crossing wall` detours |
+
+**Recommended fast-plate preset:** `Travel path optimization = Time and Retraction`, `Cross-layer island order = Nearest start`, `Simplify wall-avoidance detours = true`.  
+*(Full design doc: [`docs/HLSD/travel-optimization.md`](HLSD/travel-optimization.md))*
+
+---
+
+## Part V — Calibration Studios, Bambu Lab A1 Tools, Costing & Viewport UX
+
+### 18. Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator
+
+**Entry points:**
+- Top menu: **Calibration → Start Sequence Studio & 3D Simulator**
+- **Printer** sidebar titlebar: 1-click icon button
+- **Printer Settings → Machine G-code → Machine start G-code → Sequence Studio & 3D Sim…**
+- **SpeedDial:** `open_start_sequence_studio`
+
+**What's included (100% offline, zero external CDNs):**
+- **5 Authentic Stock-Derived Bambu Lab A1 Presets:** `Stock Bambu A1`, `Fast Start`, `Fast + Fresh Mesh`, `Silent / Night`, and `Minimal Re-Print` — all preserving official `M211` soft endstops, full AMS Lite `M620`/`M621`/`T[...]` handshakes, firmware protocols (`G392`, `M9833.2`, `M982.2`, `M975`, `G29.4`), exact A1 hardware coordinates (wiper, rear steel scrub tab, silicone brush, off-bed front prime line), Textured PEI offset, and all 3 slicer flags.
+- **Full 3D WebGL2 Bedslinger Simulator:** Real bedslinger kinematics (plate moves in Y, carriage/gantry frame-anchored in X/Z), growing/dropping purge poop blob, cutter lever actuation glow, nozzle thermal glow, G29 probe taps, M970/M974 vibration shake, 5 camera views (including Follow Nozzle), and dual-curve Thermal & Z-Height timeline graph.
+- **Bidirectional Visual Stage Editor:** Lossless enable/disable (`; [STUDIO_DISABLED]`), drag-and-drop stage reorder, live OrcaSlicer `[placeholder]` / `{if ...}` resolution via `PlaceholderParser::process()`, and Raw/Resolved G-code preview.
+- **Hardware-Aware Safety Linter:** Flags out-of-bounds moves, missing `M211` soft endstop unlocks, unhomed low-Z moves, cold extrusion, wiper overspeed (`> F6000`), hot bed probing, and placeholder syntax errors before writing back to `machine_start_gcode`.
+
+---
+
+### 19. Top Surface Optimizer Calibration Helper (Box-Behnken RSM + Bayesian GP)
+
+**Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate.
+
+**3-Step Closed-Loop Workflow:**
+1. **Round 1 (Box-Behnken Design):** Generates a 13-tile 3-factor experimental grid across **Top Surface Line Width** (`top_surface_line_width`), **Top Solid Infill Flow Ratio** (`top_solid_infill_flow_ratio`), and **Top Surface Speed** (`top_surface_speed`), automatically spawned on the plate as `TSO_01`…`TSO_13` with ironing disabled.
+2. **Score & Inspect:** Print the plate, score each tile visually/tactilely, and inspect the fitted 10-term quadratic Response Surface Model (\(R^2\) + 2D contour heatmaps).
+3. **Bayesian Optimization Rounds:** Uses a Matérn-5/2 Gaussian Process surrogate (Expected Improvement / UCB + Kriging Believer) to propose tight follow-up tile batches until you converge—then apply the winning settings directly to your active Process preset in one click (sessions auto-save to `data_dir()/top_surface_optimizer_session.json`).
+
+---
+
+### 20. Bambu Lab A1 / A1 Mini Offline HMS Error Code Catalog
+
+- Bundles **5,233 verified HMS codes** and **1,089 `device_error` codes** locally in `resources/hms/` (`hms_en_039.json`, `hms_en_030.json`, `hms_action_039.json`, `hms_action_030.json`) for serial prefixes `"039"` (A1) and `"030"` (A1 Mini).
+- Resolves error messages instantaneously in **LAN-only / offline** environments without cloud sync, normalizes hex codes, cross-falls back to `"039"`, and decodes unknown Bambu HMS / `print_error` hex payloads into human-readable module/subsystem/severity descriptions instead of `"Unknown error."`.
+
+---
+
+### 21. Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View
+
+Turn your G-code Preview into a complete quoting & job-costing dashboard without ever invalidating sliced G-code:
+- **Filament Settings → Notes → Filament Cost:** `filament_cost` + `filament_cost_currency` (`USD`, `EUR`, `PHP`, `GBP`, `JPY`, `CAD`, `AUD`, `CNY`, `CHF`, `KRW`, `INR`, `SGD`, `MYR`, `THB`, `BRL`, `MXN`, or any custom currency code).
+- **Printer Settings → Notes → Electricity & Consumption Cost:** `printer_power_consumption` (Watts), `printer_electricity_cost` (per kWh), `printer_cost_currency`.
+- **Preferences → Cost Estimation:** Configure default currency, markup `%`, fixed fee, hourly machine/wear rate, failure buffer `%`, and exact per-row visibility for both standard preview summaries (`Summary`, `Line Type`, `All Plates`) and the dedicated **`Customer's Order`** view.
+- **Preview Color Scheme → `Customer's Order`:** Displays a clean, client-ready price breakdown with **1-click Copy Quote** (to clipboard) and **Customize…** shortcut.
+
+---
+
+### 22. Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets
+
+Configure under **`Preferences → Control → Camera`** (applies across Prepare, Preview, and Assemble canvases):
+- **Built-in CAD Presets:** `OrcaSlicer Default`, `SketchUp`, `Fusion 360`, `Blender`, `SolidWorks`, `Tinkercad`, and `Custom` (with inline **Reset Preset**).
+- **Modifier & Chord Binding Resolver:** Bind `Left`, `Middle`, `Right`, and chorded `Left+Middle` with `Shift` / `Ctrl(Cmd)` / `Alt` to `None`, `Pan`, `Orbit`, `ZoomDolly`, or `BoxSelect`—supporting seamless mid-drag transitions (e.g., SketchUp `MMB` orbit → `Shift+MMB` pan) and configurable `Middle Double-Click` actions.
+- **Orbit Modes & Pivot Policies:** Choose `Constrained (Turntable Z-up)` or `Free (Trackball)`, optional below-bed orbiting, 5 orbit pivot policies (`Selection / Plate`, `Cursor Surface Hit`, `Viewport Center Hit`, `Active Plate Center`, `Camera Target`) with an optional screen-size-invariant 3D crosshair pivot indicator, 3 zoom target modes, independent speed multipliers (`0.1–5.0`), and 6 axis/wheel inversion flags.  
+*(Full design doc: [`docs/HLSD/camera-controls.md`](HLSD/camera-controls.md))*
+
+---
+
+### 23. Add/Remove Filament Dialog Fast Load & Responsive Cancellation
+
+Eliminates unnecessary full-disk vendor rescans when opening **Add/Remove Filaments** once `OrcaFilamentLibrary` is already loaded in memory, and checks cancellation tokens immediately across every loading loop so cancelling or closing the dialog never stalls the UI thread.
+
+---
+
+## Credits & License Summary
+
+- **OrcaSlicer Godmode** — Maintained by Justine Cutaran ([@justinecutaran](https://github.com/justinecutaran))
+- **Vanilla OrcaSlicer (Upstream)** — [https://github.com/OrcaSlicer/OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) · [https://www.orcaslicer.com/](https://www.orcaslicer.com/) — SoftFever, OrcaSlicer Pte Ltd & the OrcaSlicer community
+- **Upstream Lineage** — [Bambu Studio](https://github.com/bambulab/BambuStudio) · [PrusaSlicer](https://github.com/prusa3d/PrusaSlicer) · [SuperSlicer](https://github.com/supermerill/SuperSlicer) · [Slic3r](https://github.com/Slic3r/Slic3r)
+- **License** — GNU Affero General Public License v3.0 ([`LICENSE.txt`](../LICENSE.txt))

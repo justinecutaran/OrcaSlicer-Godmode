@@ -2985,6 +2985,7 @@ void GLCanvas3D::_render_scene(const Camera& camera, const Size& cnv_size)
 
     // After the occlusion pass, which would shade it as the surface behind it.
     m_center_of_mass.render(*this);
+    _render_orbit_pivot_indicator();
 
     if (_is_fxaa_enabled()) {
         _render_fxaa_pass(static_cast<unsigned int>(cnv_size.get_width()), static_cast<unsigned int>(cnv_size.get_height()));
@@ -4644,25 +4645,10 @@ void GLCanvas3D::on_mouse_wheel(wxMouseEvent& evt)
         return;
     }
     // Calculate the zoom delta and apply it to the current zoom factor
-    double direction_factor = wxGetApp().app_config->get_bool("reverse_mouse_wheel_zoom") ? -1.0 : 1.0;
-    auto delta = direction_factor * (double)evt.GetWheelRotation() / (double)evt.GetWheelDelta();
-    bool zoom_to_mouse = wxGetApp().app_config->get("zoom_to_mouse") == "true";
-    if (!zoom_to_mouse) {// zoom to center
-        _update_camera_zoom(delta);
-    }
-    else {
-        auto cnv_size = get_canvas_size();
-        float z{0.f};
-        auto screen_center_3d_pos = _mouse_to_3d({ cnv_size.get_width() * 0.5, cnv_size.get_height() * 0.5 }, &z);
-        auto mouse_3d_pos = _mouse_to_3d({evt.GetX(), evt.GetY()}, &z);
-        Vec3d displacement = mouse_3d_pos - screen_center_3d_pos;
-
-        wxGetApp().plater()->get_camera().translate(displacement);
-        auto origin_zoom = wxGetApp().plater()->get_camera().get_zoom();
-        _update_camera_zoom(delta);
-        auto new_zoom = wxGetApp().plater()->get_camera().get_zoom();
-        wxGetApp().plater()->get_camera().translate((-displacement) / (new_zoom / origin_zoom));
-    }
+    const CameraControlSettings& cam_cfg = get_camera_control_config();
+    const double direction_factor = (cam_cfg.invert_zoom_wheel ? -1.0 : 1.0) * cam_cfg.zoom_speed;
+    const double delta = direction_factor * (double)evt.GetWheelRotation() / (double)evt.GetWheelDelta();
+    _apply_camera_zoom_at_screen_pos(delta, Vec2d(double(evt.GetX()), double(evt.GetY())), cam_cfg);
 }
 
 void GLCanvas3D::on_timer(wxTimerEvent& evt)
@@ -5068,7 +5054,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 plate->clear_exclusion_volume_intersections();
             GLGizmosManager::EType c = m_gizmos.get_current_type();
             if (current_printer_technology() == ptFFF &&
-                (fff_print()->config().print_sequence == PrintSequence::ByObject)) {
+                (fff_print()->config().print_sequence == PrintSequence::ByObject || fff_print()->has_mixed_print_sequence())) {
                 if (can_sequential_clearance_show_in_gizmo())
                     update_sequential_clearance();
             } else {
@@ -5108,10 +5094,38 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
 
     bool any_gizmo_active = m_gizmos.get_current() != nullptr;
 
-    std::map<MouseButton, MouseAction> button_mappings;
-    button_mappings[MouseButton::Left] = static_cast<MouseAction>(std::atoi(wxGetApp().app_config->get("left_mouse_drag_action").c_str()));
-    button_mappings[MouseButton::Middle] = static_cast<MouseAction>(std::atoi(wxGetApp().app_config->get("middle_mouse_drag_action").c_str()));
-    button_mappings[MouseButton::Right] = static_cast<MouseAction>(std::atoi(wxGetApp().app_config->get("right_mouse_drag_action").c_str()));
+    const CameraControlSettings& cam_cfg = get_camera_control_config();
+    auto get_wx_mods = [](const wxMouseEvent& e) -> uint8_t {
+        uint8_t mods = CameraModNone;
+        if (e.ShiftDown())
+            mods |= CameraModShift;
+        if (e.CmdDown())
+            mods |= CameraModCtrl;
+        if (e.AltDown())
+            mods |= CameraModAlt;
+        return mods;
+    };
+    const uint8_t event_mods = get_wx_mods(evt);
+    const CameraNavAction resolved_nav_action = resolve_camera_action(
+        cam_cfg,
+        evt.LeftIsDown(),
+        evt.MiddleIsDown(),
+        evt.RightIsDown(),
+        event_mods,
+        evt.Moving(),
+        evt.Dragging());
+    const bool is_nav_orbit      = (resolved_nav_action == CameraNavAction::Orbit);
+    const bool is_nav_pan        = (resolved_nav_action == CameraNavAction::Pan);
+    const bool is_nav_zoom_dolly = (resolved_nav_action == CameraNavAction::ZoomDolly);
+    const bool is_nav_camera     = is_nav_orbit || is_nav_pan || is_nav_zoom_dolly;
+    auto is_box_select_gizmo_blocked = [this]() -> bool {
+        const auto gtype = m_gizmos.get_current_type();
+        return gtype == GLGizmosManager::FdmSupports
+            || gtype == GLGizmosManager::Seam
+            || gtype == GLGizmosManager::Cut
+            || gtype == GLGizmosManager::MmSegmentation
+            || gtype == GLGizmosManager::FuzzySkin;
+    };
 
     if (m_mouse.drag.move_requires_threshold && m_mouse.is_move_start_threshold_position_2D_defined() && m_mouse.is_move_threshold_met(pos)) {
         m_mouse.drag.move_requires_threshold = false;
@@ -5154,6 +5168,12 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
     else if (evt.Leaving()) {
         // to remove hover on objects when the mouse goes out of this canvas
         m_mouse.position = Vec2d(-1.0, -1.0);
+        if (!has_mouse_capture()) {
+            m_active_orbit_pivot.reset();
+            m_active_zoom_anchor.reset();
+            m_active_camera_action = CameraNavAction::None;
+            m_box_select_pending = false;
+        }
         m_dirty = true;
     }
     else if (evt.LeftDClick()) {
@@ -5163,10 +5183,29 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
         else
             post_event(SimpleEvent(EVT_GLCANVAS_SWITCH_TO_GLOBAL));
     }
+    else if (evt.MiddleDClick()) {
+        if (cam_cfg.middle_dclick_action != CameraMiddleDClickAction::None)
+            _handle_middle_dclick(cam_cfg.middle_dclick_action);
+    }
     else if (evt.LeftDown() || evt.RightDown() || evt.MiddleDown()) {
+        // Chord transition mid-drag (e.g. pressing LMB while holding MMB for SketchUp LMB+MMB pan):
+        // smoothly re-anchor without restarting selection or dropping capture.
+        if (m_camera_movement && ((evt.LeftDown() && evt.MiddleIsDown()) || (evt.MiddleDown() && evt.LeftIsDown()))) {
+            m_mouse.drag.start_position_2D = pos;
+            m_mouse.drag.start_position_3D = Vec3d((double)pos(0), (double)pos(1), 0.0);
+            m_mouse.drag.camera_pan_anchor.reset();
+            m_active_orbit_pivot.reset();
+            m_active_zoom_anchor.reset();
+            m_active_camera_action = CameraNavAction::None;
+            m_box_select_pending = false;
+            return;
+        }
+
         // Orca: Retain the click position even if the first motion event crosses a surface edge.
         m_mouse.set_start_position_2D_as_invalid();
         m_mouse.drag.start_position_2D = pos;
+        m_mouse_down_pos = pos;
+        m_box_select_pending = false;
 
         //BBS: add orient deactivate logic
         if (!m_gizmos.on_mouse(evt)) {
@@ -5189,20 +5228,33 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
         else {
             // BBS: define Alt key to enable volume selection mode
             m_selection.set_volume_selection_mode(evt.AltDown() ? Selection::Volume : Selection::Instance);
-            if (evt.LeftDown() && evt.ShiftDown() && m_picking_enabled && m_layers_editing.state != LayersEditing::Editing) {
-                if (/*m_gizmos.get_current_type() != GLGizmosManager::SlaSupports
-                    &&*/ m_gizmos.get_current_type() != GLGizmosManager::FdmSupports
-                    && m_gizmos.get_current_type() != GLGizmosManager::Seam
-                    && m_gizmos.get_current_type() != GLGizmosManager::Cut
-                    && m_gizmos.get_current_type() != GLGizmosManager::MmSegmentation
-                    && m_gizmos.get_current_type() != GLGizmosManager::FuzzySkin) {
-                    m_rectangle_selection.start_dragging(m_mouse.position, evt.ShiftDown() ? GLSelectionRectangle::Select : GLSelectionRectangle::Deselect);
+            const CameraNavAction lmb_down_action = evt.LeftDown()
+                ? resolve_button_down_action(cam_cfg, CameraMouseButton::Left, event_mods)
+                : CameraNavAction::None;
+            const bool shift_box_select = evt.LeftDown() && evt.ShiftDown() && m_picking_enabled && m_layers_editing.state != LayersEditing::Editing;
+            const bool bare_empty_box_select = evt.LeftDown() && !evt.ShiftDown() && m_hover_volume_idxs.empty()
+                && m_picking_enabled && m_layers_editing.state != LayersEditing::Editing
+                && (lmb_down_action == CameraNavAction::BoxSelect)
+                && !is_box_select_gizmo_blocked()
+                && m_canvas_type != ECanvasType::CanvasAssembleView;
+
+            if (shift_box_select) {
+                if (!is_box_select_gizmo_blocked()) {
+                    m_rectangle_selection.start_dragging(m_mouse.position, GLSelectionRectangle::Select);
 
                     if (!has_mouse_capture())  // ORCA keep tracking mouse position while drag active and cursor not in window bounds
                         m_canvas->CaptureMouse();
 
                     m_dirty = true;
                 }
+            }
+            else if (bare_empty_box_select) {
+                // Defer rectangle start until cursor drags past a small threshold so a bare single-click
+                // on empty space / plate still deselects or selects the plate cleanly.
+                m_box_select_pending = true;
+                m_box_select_start_pos = pos;
+                if (!has_mouse_capture())
+                    m_canvas->CaptureMouse();
             }
             else {
                 // Select volume in this 3D canvas.
@@ -5340,7 +5392,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 // Ghost transforms refresh from _render_imex_ghosts via the live GLVolume
                 // lookup, so no explicit update call is needed here.
                 if (current_printer_technology() == ptFFF) {
-                    if (fff_print()->config().print_sequence == PrintSequence::ByObject)
+                    if (fff_print()->config().print_sequence == PrintSequence::ByObject || fff_print()->has_mixed_print_sequence())
                         update_sequential_clearance();
                     else
                         update_compacted_wipe_tower_clearance();
@@ -5349,6 +5401,17 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 //wxGetApp().obj_manipul()->set_dirty();
                 m_dirty = true;
             }
+        }
+    }
+    else if (evt.Dragging() && evt.LeftIsDown() && !evt.MiddleIsDown() && !evt.RightIsDown() && m_box_select_pending && m_picking_enabled) {
+        if ((pos - m_box_select_start_pos).cast<double>().norm() >= 3.0) {
+            m_box_select_pending = false;
+            m_mouse.dragging = true;
+            m_rectangle_selection.start_dragging(m_box_select_start_pos.cast<double>(), GLSelectionRectangle::Select);
+            m_rectangle_selection.dragging(pos.cast<double>());
+            if (!has_mouse_capture())
+                m_canvas->CaptureMouse();
+            m_dirty = true;
         }
     }
     else if (evt.Dragging() && evt.LeftIsDown() && m_picking_enabled && m_rectangle_selection.is_dragging()) {
@@ -5362,8 +5425,11 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             m_dirty = true;
         }
     }
-    else if (evt.Dragging() || is_camera_rotate(evt, button_mappings) || is_camera_pan(evt, button_mappings)) {
-        m_mouse.dragging = true;
+    else if (evt.Dragging() || is_nav_camera) {
+        m_box_select_pending = false;
+        const bool drag_past_threshold = (pos - m_mouse_down_pos).cast<double>().norm() >= 3.0;
+        if (drag_past_threshold || m_camera_movement || m_layers_editing.state == LayersEditing::Editing)
+            m_mouse.dragging = true;
 
         if (m_layers_editing.state != LayersEditing::Unknown && layer_editing_object_idx != -1) {
             if (m_layers_editing.state == LayersEditing::Editing) {
@@ -5375,105 +5441,134 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             }
         }
         // do not process the dragging if the left mouse was set down in another canvas
-        else if (is_camera_rotate(evt, button_mappings)) {
-            // Orca: Rotation and panning use different drag coordinates and cached anchors.
-            // Clear the pan state before processing rotation or switching buttons mid-drag.
-            m_mouse.set_start_position_2D_as_invalid();
+        else if (is_nav_orbit) {
+            // Smoothly handle mid-drag switch from another camera action (e.g. Shift+MMB Pan -> MMB Orbit).
+            if (m_active_camera_action != CameraNavAction::Orbit) {
+                m_mouse.set_start_position_2D_as_invalid();
+                m_mouse.drag.camera_pan_anchor.reset();
+                m_active_zoom_anchor.reset();
+                m_active_orbit_pivot.reset();
+                m_mouse.drag.start_position_3D = Vec3d((double)pos(0), (double)pos(1), 0.0);
+                m_active_camera_action = CameraNavAction::Orbit;
+            }
 
             if (!has_mouse_capture()) // ORCA keep tracking mouse position while drag active and cursor not in window bounds
                 m_canvas->CaptureMouse();
 
-            // Orca: Sphere rotation for painting view
-            // if dragging over blank area with left button or other button mapped to rotate, then rotate
-            bool middle_or_right_button_used_as_rotate = (evt.MiddleIsDown() && button_mappings[MouseButton::Middle] == MouseAction::Rotation) ||
-                                                         (evt.RightIsDown() && button_mappings[MouseButton::Right] == MouseAction::Rotation);         
-            if ((any_gizmo_active || middle_or_right_button_used_as_rotate || m_hover_volume_idxs.empty()) &&
+            const bool non_left_orbit = evt.MiddleIsDown() || evt.RightIsDown() || cam_cfg.touchpad_mode;
+            if ((any_gizmo_active || non_left_orbit || m_hover_volume_idxs.empty()) &&
                 m_mouse.is_start_position_3D_defined()) {
-                Camera& camera = wxGetApp().plater()->get_camera();
-                auto mult_pref = wxGetApp().app_config->get("camera_orbit_mult");
-                const double mult = mult_pref.empty() ? 1.0 : string_to_double_decimal_point(mult_pref);
-                const Vec3d rot = (Vec3d(pos.x(), pos.y(), 0.) - m_mouse.drag.start_position_3D) * (PI * TRACKBALLSIZE / 180.) * mult;
-                if (this->m_canvas_type == ECanvasType::CanvasAssembleView || m_gizmos.get_current_type() == GLGizmosManager::FdmSupports ||
-                    m_gizmos.get_current_type() == GLGizmosManager::Seam || m_gizmos.get_current_type() == GLGizmosManager::MmSegmentation ||
-                    m_gizmos.get_current_type() == GLGizmosManager::FuzzySkin) {
-                    // Orca: Reuse the centralized pivot policy for scene-oriented tools.
-                    const std::optional<Vec3d> rotate_target = get_camera_orbit_target(ECameraNavigationType::Mouse);
-                    if (rotate_target.has_value())
-                        camera.rotate_on_sphere_with_target(rot.x(), rot.y(), false, *rotate_target);
-                    else
-                        camera.rotate_on_sphere(rot.x(), rot.y(), false);
+                // Latch orbit pivot ONCE at drag start so the pivot never jitters mid-orbit.
+                if (!m_active_orbit_pivot.has_value()) {
+                    const Vec2d pivot_screen = m_mouse.is_start_position_2D_defined()
+                        ? m_mouse.drag.start_position_2D.cast<double>()
+                        : pos.cast<double>();
+                    m_active_orbit_pivot = resolve_orbit_pivot(cam_cfg, pivot_screen);
                 }
-                else {
-                    if (wxGetApp().app_config->get_bool("use_free_camera"))
-                        // Virtual track ball (similar to the 3DConnexion mouse).
-                        camera.rotate_local_around_target(Vec3d(rot.y(), rot.x(), 0.));
-                    else {
-                        // Forces camera right vector to be parallel to XY plane in case it has been misaligned using the 3D mouse free rotation.
-                        // It is cheaper to call this function right away instead of testing wxGetApp().plater()->get_mouse3d_controller().connected(),
-                        // which checks an atomics (flushes CPU caches).
-                        // See GH issue #3816.
-                        bool rotate_limit = current_printer_technology() != ptSLA;
 
-                        camera.recover_from_free_camera();
-                        if (evt.ControlDown() || evt.CmdDown()) {
-                            if ((m_rotation_center.x() == 0.f) && (m_rotation_center.y() == 0.f) && (m_rotation_center.z() == 0.f)) {
-                                auto canvas_w = float(get_canvas_size().get_width());
-                                auto canvas_h = float(get_canvas_size().get_height());
-                                Point screen_center(canvas_w/2, canvas_h/2);
-                                m_rotation_center = _mouse_to_3d(screen_center);
-                                m_rotation_center(2) = 0.f;
-                            }
-                            camera.rotate_on_sphere_with_target(rot.x(), rot.y(), rotate_limit, m_rotation_center);
-                        } else {
-                            // Orca: Keep regular mouse orbit and perspective-pan fallback centered
-                            // on the same selection, active-plate, or scene reference.
-                            const std::optional<Vec3d> rotate_target = get_camera_orbit_target(ECameraNavigationType::Mouse);
-                            if (rotate_target.has_value())
-                                camera.rotate_on_sphere_with_target(rot.x(), rot.y(), rotate_limit, *rotate_target);
-                            else
-                                camera.rotate_on_sphere(rot.x(), rot.y(), rotate_limit);
-                        }
-                    }
+                Camera& camera = wxGetApp().plater()->get_camera();
+                const double sign_x = cam_cfg.invert_orbit_x ? -1.0 : 1.0;
+                const double sign_y = cam_cfg.invert_orbit_y ? -1.0 : 1.0;
+                const Vec3d delta_px = Vec3d(pos.x(), pos.y(), 0.) - m_mouse.drag.start_position_3D;
+                const double scale_rad = (PI * TRACKBALLSIZE / 180.) * cam_cfg.orbit_speed;
+                const double rot_x = delta_px.x() * scale_rad * sign_x;
+                const double rot_y = delta_px.y() * scale_rad * sign_y;
+
+                const bool paint_or_assemble_mode =
+                    this->m_canvas_type == ECanvasType::CanvasAssembleView ||
+                    m_gizmos.get_current_type() == GLGizmosManager::FdmSupports ||
+                    m_gizmos.get_current_type() == GLGizmosManager::Seam ||
+                    m_gizmos.get_current_type() == GLGizmosManager::MmSegmentation ||
+                    m_gizmos.get_current_type() == GLGizmosManager::FuzzySkin;
+
+                if (cam_cfg.orbit_mode == CameraOrbitMode::FreeTrackball) {
+                    if (m_active_orbit_pivot.has_value())
+                        camera.rotate_local_with_target(Vec3d(rot_y, rot_x, 0.), *m_active_orbit_pivot);
+                    else
+                        camera.rotate_local_around_target(Vec3d(rot_y, rot_x, 0.));
+                } else {
+                    const bool rotate_limit = !paint_or_assemble_mode && !cam_cfg.allow_orbit_below_bed && current_printer_technology() != ptSLA;
+                    camera.recover_from_free_camera();
+                    if (m_active_orbit_pivot.has_value())
+                        camera.rotate_on_sphere_with_target(rot_x, rot_y, rotate_limit, *m_active_orbit_pivot);
+                    else
+                        camera.rotate_on_sphere(rot_x, rot_y, rotate_limit);
                 }
 
                 camera.auto_type(Camera::EType::Perspective);
                 m_dirty = true;
-                m_mouse.ignore_right_up = true;  // will be reset on button up event even if not right button is pressed
+                if (drag_past_threshold)
+                    m_mouse.ignore_right_up = true;
             }
 
             m_camera_movement = true;
             m_mouse.drag.start_position_3D = Vec3d((double)pos(0), (double)pos(1), 0.0);
         }
-        else if (is_camera_pan(evt, button_mappings)) {
-            // Orca: Pan uses screen coordinates and must not inherit the rotation start point.
-            m_mouse.set_start_position_3D_as_invalid();
+        else if (is_nav_pan) {
+            if (m_active_camera_action != CameraNavAction::Pan) {
+                m_mouse.set_start_position_3D_as_invalid();
+                m_active_orbit_pivot.reset();
+                m_active_zoom_anchor.reset();
+                m_mouse.drag.camera_pan_anchor.reset();
+                if (!m_mouse.is_start_position_2D_defined())
+                    m_mouse.drag.start_position_2D = pos;
+                m_active_camera_action = CameraNavAction::Pan;
+            }
 
             if (!has_mouse_capture()) // ORCA keep tracking mouse position while drag active and cursor not in window bounds
                 m_canvas->CaptureMouse();
 
-            // if dragging with right button or if button functions swapped and dragging with left button over blank area then pan
             if (m_mouse.is_start_position_2D_defined()) {
                 Camera& camera = wxGetApp().plater()->get_camera();
-                if (this->m_canvas_type != ECanvasType::CanvasAssembleView) {
-                    // Orca: Use a constrained camera when navigating the 3D scene with a regular mouse, if the free camera is not selected
-                    if (!wxGetApp().app_config->get_bool("use_free_camera"))
-                        // Forces camera right vector to be parallel to XY plane in case it has been misaligned using the 3D mouse free rotation.
-                        // It is cheaper to call this function right away instead of testing wxGetApp().plater()->get_mouse3d_controller().connected(),
-                        // which checks an atomics (flushes CPU caches).
-                        // See GH issue #3816.
-                        camera.recover_from_free_camera();
-                }
+                if (this->m_canvas_type != ECanvasType::CanvasAssembleView &&
+                    cam_cfg.orbit_mode != CameraOrbitMode::FreeTrackball)
+                    camera.recover_from_free_camera();
 
-                // Orca: Cache the surface under the initial click and apply every incremental
-                // cursor delta at that depth, so perspective zoom and camera angle stay exact.
-                const Vec2d screen_delta =
-                    pos.cast<double>() - m_mouse.drag.start_position_2D.cast<double>();
+                Vec2d screen_delta = pos.cast<double>() - m_mouse.drag.start_position_2D.cast<double>();
+                screen_delta.x() *= (cam_cfg.invert_pan_x ? -1.0 : 1.0) * cam_cfg.pan_speed;
+                screen_delta.y() *= (cam_cfg.invert_pan_y ? -1.0 : 1.0) * cam_cfg.pan_speed;
                 if (!m_mouse.drag.camera_pan_anchor.has_value())
                     m_mouse.drag.camera_pan_anchor = get_camera_pan_anchor(camera, ECameraNavigationType::Mouse,
                         m_mouse.drag.start_position_2D.cast<double>());
                 pan_camera(camera, screen_delta, *m_mouse.drag.camera_pan_anchor);
                 m_dirty = true;
-                m_mouse.ignore_right_up = true;  // will be reset on button up event even if not right button is pressed
+                if (drag_past_threshold)
+                    m_mouse.ignore_right_up = true;
+            }
+
+            m_camera_movement = true;
+            m_mouse.drag.start_position_2D = pos;
+        }
+        else if (is_nav_zoom_dolly) {
+            if (m_active_camera_action != CameraNavAction::ZoomDolly) {
+                m_mouse.set_start_position_3D_as_invalid();
+                m_active_orbit_pivot.reset();
+                m_mouse.drag.camera_pan_anchor.reset();
+                m_active_zoom_anchor.reset();
+                if (!m_mouse.is_start_position_2D_defined())
+                    m_mouse.drag.start_position_2D = pos;
+                Camera& camera = wxGetApp().plater()->get_camera();
+                if (cam_cfg.zoom_target == CameraZoomTargetMode::CursorHit3D)
+                    m_active_zoom_anchor = resolve_zoom_anchor_3d(camera, m_mouse.drag.start_position_2D.cast<double>());
+                else if (cam_cfg.zoom_target == CameraZoomTargetMode::SelectionCenter && !m_selection.is_empty())
+                    m_active_zoom_anchor = m_selection.get_bounding_box().center();
+                m_active_camera_action = CameraNavAction::ZoomDolly;
+            }
+
+            if (!has_mouse_capture())
+                m_canvas->CaptureMouse();
+
+            if (m_mouse.is_start_position_2D_defined()) {
+                static constexpr double kDragZoomSensitivity = 0.02;
+                const double dy = double(pos.y() - m_mouse.drag.start_position_2D.y());
+                const double sign = cam_cfg.invert_drag_zoom ? 1.0 : -1.0;
+                const double delta = dy * sign * cam_cfg.zoom_speed * kDragZoomSensitivity;
+                if (std::abs(delta) > EPSILON) {
+                    _apply_camera_zoom_at_screen_pos(delta, pos.cast<double>(), cam_cfg, m_active_zoom_anchor);
+                    m_dirty = true;
+                }
+                if (drag_past_threshold)
+                    m_mouse.ignore_right_up = true;
             }
 
             m_camera_movement = true;
@@ -5481,15 +5576,27 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
         }
     }
     else if ((evt.LeftUp() || evt.MiddleUp() || evt.RightUp()) ||
-               (m_camera_movement && !is_camera_rotate(evt, button_mappings) && !is_camera_pan(evt, button_mappings))) {
+               (m_camera_movement && !is_nav_camera)) {
         m_mouse.position = pos.cast<double>();
+        m_box_select_pending = false;
 
-        // Check if the button that was released is mapped to rotation
-        if ((evt.LeftUp() && button_mappings[MouseButton::Left] == MouseAction::Rotation) ||
-            (evt.MiddleUp() && button_mappings[MouseButton::Middle] == MouseAction::Rotation) ||
-            (evt.RightUp() && button_mappings[MouseButton::Right] == MouseAction::Rotation)) {
-            m_rotation_center(0) = m_rotation_center(1) = m_rotation_center(2) = 0.f;
+        // If another mouse button is still held during a camera chord (e.g. releasing LMB while
+        // holding MMB in SketchUp LMB+MMB pan), smoothly hand off without dropping mouse capture.
+        const bool any_button_still_down = evt.LeftIsDown() || evt.MiddleIsDown() || evt.RightIsDown();
+        if (m_camera_movement && any_button_still_down && (evt.LeftUp() || evt.MiddleUp() || evt.RightUp())) {
+            m_active_orbit_pivot.reset();
+            m_active_zoom_anchor.reset();
+            m_mouse.drag.camera_pan_anchor.reset();
+            m_active_camera_action = CameraNavAction::None;
+            m_mouse.drag.start_position_2D = pos;
+            m_mouse.drag.start_position_3D = Vec3d((double)pos(0), (double)pos(1), 0.0);
+            m_dirty = true;
+            return;
         }
+
+        m_active_orbit_pivot.reset();
+        m_active_zoom_anchor.reset();
+        m_active_camera_action = CameraNavAction::None;
 
         if (m_layers_editing.state != LayersEditing::Unknown) {
             m_layers_editing.state = LayersEditing::Unknown;
@@ -5505,9 +5612,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             post_event(SimpleEvent(EVT_GLCANVAS_MOUSE_DRAGGING_FINISHED));
         }
         else if (evt.LeftUp() && m_picking_enabled && m_rectangle_selection.is_dragging() && m_layers_editing.state != LayersEditing::Editing) {
-            //BBS: don't use alt as de-select
-            //if (evt.ShiftDown() || evt.AltDown())
-            if (evt.ShiftDown())
+            if (evt.ShiftDown() || m_rectangle_selection.get_width() > 2.0f || m_rectangle_selection.get_height() > 2.0f)
                 _update_selection_from_hover();
 
             m_rectangle_selection.stop_dragging();
@@ -5687,7 +5792,23 @@ void GLCanvas3D::on_set_focus(wxFocusEvent& evt)
     m_tooltip_enabled = false;
     _refresh_if_shown_on_screen();
     m_tooltip_enabled = true;
-    m_is_touchpad_navigation = wxGetApp().app_config->get_bool("camera_navigation_style");
+    reload_camera_control_config();
+}
+
+void GLCanvas3D::reload_camera_control_config()
+{
+    if (wxGetApp().app_config != nullptr) {
+        m_camera_control_cfg = CameraControlSettings::load_from_app_config(*wxGetApp().app_config);
+        m_is_touchpad_navigation = m_camera_control_cfg.touchpad_mode;
+        m_camera_control_cfg_loaded = true;
+    }
+}
+
+const CameraControlSettings& GLCanvas3D::get_camera_control_config()
+{
+    if (!m_camera_control_cfg_loaded)
+        reload_camera_control_config();
+    return m_camera_control_cfg;
 }
 
 bool GLCanvas3D::clicked_button_matches_action(const wxMouseEvent& evt, const MouseAction action, const std::map<MouseButton, MouseAction>& mappings) const
@@ -6418,6 +6539,10 @@ void GLCanvas3D::mouse_up_cleanup()
 
     m_moving = false;
     m_camera_movement = false;
+    m_active_orbit_pivot.reset();
+    m_active_zoom_anchor.reset();
+    m_active_camera_action = CameraNavAction::None;
+    m_box_select_pending = false;
     m_mouse.drag.move_volume_idx = -1;
     m_mouse.set_start_position_3D_as_invalid();
     m_mouse.set_start_position_2D_as_invalid();
@@ -6541,7 +6666,7 @@ void GLCanvas3D::update_compacted_wipe_tower_clearance()
 
 void GLCanvas3D::update_sequential_clearance()
 {
-    if (current_printer_technology() != ptFFF || (fff_print()->config().print_sequence == PrintSequence::ByLayer))
+    if (current_printer_technology() != ptFFF || (fff_print()->config().print_sequence == PrintSequence::ByLayer && !fff_print()->has_mixed_print_sequence()))
         return;
 
     if (m_gizmos.is_dragging())
@@ -6573,44 +6698,104 @@ void GLCanvas3D::update_sequential_clearance()
             transform = v->get_instance_transformation();
     }
 
-    // calculates objects 2d hulls (see also: Print::sequential_print_horizontal_clearance_valid())
+    // calculates objects 2d hulls (see also: Print::sequential_print_clearance_valid())
     // this is done only the first time this method is called while moving the mouse,
     // the results are then cached for following displacements
+    PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_curr_plate();
+    const PrintSequence plate_seq = plate ? plate->get_real_print_seq() : fff_print()->config().print_sequence.value;
+    auto effective_seq = [plate_seq](const ModelObject* mo) -> PrintSequence {
+        if (mo->config.has("print_sequence")) {
+            const PrintSequence s = mo->config.get().opt_enum<PrintSequence>("print_sequence");
+            if (s != PrintSequence::ByDefault)
+                return s;
+        }
+        return plate_seq;
+    };
+
     if (m_sequential_print_clearance_first_displacement) {
         m_sequential_print_clearance.m_hull_2d_cache.clear();
-        auto [object_skirt_offset, _] = fff_print()->object_skirt_offset();
-        float shrink_factor;
-        if (fff_print()->is_all_objects_are_short())
-            shrink_factor = scale_(std::max(0.5f * MAX_OUTER_NOZZLE_DIAMETER, object_skirt_offset) - 0.1);
-        else
-            shrink_factor = static_cast<float>(scale_(0.5 * fff_print()->config().extruder_clearance_radius.value + object_skirt_offset - 0.1));
+        const auto& pc = fff_print()->config();
+        const double nozzle_height = pc.nozzle_height.value;
+        float short_skirt_offset = 0.f;
+        float full_skirt_offset  = 0.f;
+        bool  tall_skirt         = false;
+        if (pc.skirt_loops > 0 && pc.skirt_type == stPerObject && !fff_print()->objects().empty()) {
+            const float max_nozzle_diameter = *std::max_element(pc.nozzle_diameter.values.begin(), pc.nozzle_diameter.values.end());
+            const float max_layer_height    = *std::max_element(pc.max_layer_height.values.begin(), pc.max_layer_height.values.end());
+            const float line_width          = pc.initial_layer_line_width.get_abs_value(max_nozzle_diameter);
+            const float object_skirt_width  = fff_print()->skirt_flow().width() + (pc.skirt_loops - 1) * fff_print()->skirt_flow().spacing();
+            short_skirt_offset = pc.skirt_distance + object_skirt_width;
+            tall_skirt         = (pc.skirt_height * max_layer_height >= nozzle_height);
+            if (pc.draft_shield == dsEnabled || pc.skirt_height * max_layer_height > nozzle_height)
+                full_skirt_offset = pc.skirt_distance + line_width;
+            else if (pc.skirt_distance + object_skirt_width > pc.extruder_clearance_radius / 2)
+                full_skirt_offset = (pc.skirt_distance + object_skirt_width - pc.extruder_clearance_radius / 2);
+        }
+        const float short_half = float(scale_(std::max(0.5f * MAX_OUTER_NOZZLE_DIAMETER, short_skirt_offset) - 0.1f));
+        const float full_half  = float(scale_(0.5 * pc.extruder_clearance_radius.value + full_skirt_offset - 0.1));
+        const double miter_limit = scale_(0.1);
 
-        double mitter_limit = scale_(0.1);
+        // Determine per-object clearance tier in print order on the current plate.
+        std::vector<bool> obj_on_plate(m_model->objects.size(), false);
+        std::vector<bool> obj_is_tall(m_model->objects.size(), false);
+        int last_plate_obj = -1;
+        for (size_t i = 0; i < m_model->objects.size(); ++i) {
+            const ModelObject* mo = m_model->objects[i];
+            for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx) {
+                if (plate && !plate->contain_instance(int(i), int(inst_idx)))
+                    continue;
+                obj_on_plate[i] = true;
+                last_plate_obj = int(i);
+                if (tall_skirt || mo->get_instance_max_z(inst_idx) >= nozzle_height)
+                    obj_is_tall[i] = true;
+            }
+        }
+
         m_sequential_print_clearance.m_hull_2d_cache.reserve(m_model->objects.size());
+        bool any_earlier_tall = false;
         for (size_t i = 0; i < m_model->objects.size(); ++i) {
             ModelObject* model_object = m_model->objects[i];
             ModelInstance* model_instance0 = model_object->instances.front();
-            Polygon hull_no_offset = model_object->convex_hull_2d(Geometry::assemble_transform({ 0.0, 0.0, model_instance0->get_offset().z() }, model_instance0->get_rotation(),
-                model_instance0->get_scaling_factor(), model_instance0->get_mirror()));
-            auto tmp = offset(hull_no_offset,
-                // Shrink the extruder_clearance_radius a tiny bit, so that if the object arrangement algorithm placed the objects
-                // exactly by satisfying the extruder_clearance_radius, this test will not trigger collision.
-                shrink_factor,
-                jtRound, mitter_limit);
-            Polygon hull_2d = !tmp.empty() ? tmp.front() : hull_no_offset;// tmp may be empty due to clipper's bug, see STUDIO-2452
+            const Transform3d base_trafo = Geometry::assemble_transform(
+                { 0.0, 0.0, model_instance0->get_offset().z() },
+                model_instance0->get_rotation(),
+                model_instance0->get_scaling_factor(),
+                model_instance0->get_mirror());
 
-            Pointf3s& cache_hull_2d = m_sequential_print_clearance.m_hull_2d_cache.emplace_back(Pointf3s());
-            cache_hull_2d.reserve(hull_2d.points.size());
-            for (const Point& p : hull_2d.points) {
-                cache_hull_2d.emplace_back(unscale<double>(p.x()), unscale<double>(p.y()), 0.0);
+            const bool use_full = any_earlier_tall || (int(i) < last_plate_obj && obj_is_tall[i]);
+            const float shrink_factor = use_full ? full_half : short_half;
+
+            Polygons raw_vols;
+            for (const ModelVolume* v : model_object->volumes) {
+                if (!v->is_model_part())
+                    continue;
+                const Polygon& vh = v->get_convex_hull_2d(base_trafo);
+                if (!vh.points.empty())
+                    raw_vols.push_back(vh);
             }
+            if (raw_vols.empty())
+                raw_vols.push_back(model_object->convex_hull_2d(base_trafo));
+
+            Polygons grown = union_(offset(raw_vols, shrink_factor, jtRound, miter_limit));
+            if (grown.empty())
+                grown = raw_vols;
+
+            auto& cache_polys = m_sequential_print_clearance.m_hull_2d_cache.emplace_back();
+            cache_polys.reserve(grown.size());
+            for (const Polygon& poly : grown) {
+                Pointf3s& pts = cache_polys.emplace_back();
+                pts.reserve(poly.points.size());
+                for (const Point& p : poly.points)
+                    pts.emplace_back(unscale<double>(p.x()), unscale<double>(p.y()), 0.0);
+            }
+            if (obj_on_plate[i] && obj_is_tall[i])
+                any_earlier_tall = true;
         }
         m_sequential_print_clearance_first_displacement = false;
     }
 
-    // calculates instances 2d hulls (see also: Print::sequential_print_horizontal_clearance_valid())
+    // calculates instances 2d hulls (see also: Print::sequential_print_clearance_valid())
     //BBS: add the height logic
-    PartPlate* plate = wxGetApp().plater()->get_partplate_list().get_curr_plate();
     Polygons polygons;
     polygons.reserve(instances_count);
     std::vector<SequentialClearanceInstance> convex_and_bounding_boxes;
@@ -6620,34 +6805,78 @@ void GLCanvas3D::update_sequential_clearance()
         for (const PrintInstance& instance : print_object->instances())
             print_order.emplace(instance.model_instance->id(), instance.model_instance->arrange_order);
 
+    int next_group_id = 0;
+    int shared_by_layer_group_id = -1;
+    std::map<const ModelObject*, int> object_by_layer_group_id;
+    const BoundingBox plate_bb = plate->get_bounding_box_crd();
+
     for (size_t i = 0; i < instance_transforms.size(); ++i) {
         const size_t first_instance = convex_and_bounding_boxes.size();
         const auto& instances = instance_transforms[i];
+        if (instances.empty() || !instances.front().has_value())
+            continue;
         double rotation_z0 = instances.front()->get_rotation().z();
+        const ModelObject* mo = m_model->objects[i];
+        const PrintSequence obj_seq = effective_seq(mo);
         int index = 0;
         for (const auto& instance : instances) {
+            if (!instance.has_value()) {
+                ++index;
+                continue;
+            }
             Geometry::Transformation transformation;
             const Vec3d& offset = instance->get_offset();
             transformation.set_offset({ offset.x(), offset.y(), 0.0 });
             transformation.set_rotation(Z, instance->get_rotation().z() - rotation_z0);
             const Transform3d& trafo = transformation.get_matrix();
-            const Pointf3s& hull_2d = m_sequential_print_clearance.m_hull_2d_cache[i];
-            Points inst_pts;
-            inst_pts.reserve(hull_2d.size());
-            for (size_t j = 0; j < hull_2d.size(); ++j) {
-                const Vec3d p = trafo * hull_2d[j];
-                inst_pts.emplace_back(scaled<double>(p.x()), scaled<double>(p.y()));
+            const auto& cached_polys = m_sequential_print_clearance.m_hull_2d_cache[i];
+            Polygons inst_polys;
+            inst_polys.reserve(cached_polys.size());
+            BoundingBox combined_bb;
+            for (const Pointf3s& hull_2d : cached_polys) {
+                Points inst_pts;
+                inst_pts.reserve(hull_2d.size());
+                for (const Vec3d& pt : hull_2d) {
+                    const Vec3d p = trafo * pt;
+                    inst_pts.emplace_back(scaled<double>(p.x()), scaled<double>(p.y()));
+                }
+                Polygon poly(std::move(inst_pts));
+                combined_bb.merge(poly.bounding_box());
+                inst_polys.emplace_back(std::move(poly));
             }
-            Polygon convex_hull(std::move(inst_pts));
-            BoundingBox bouding_box = convex_hull.bounding_box();
-            BoundingBox plate_bb = plate->get_bounding_box_crd();
-            const ObjectID instance_id = m_model->objects[i]->instances[index]->id();
-            double instance_height = m_model->objects[i]->get_instance_max_z(index++);
+            const ObjectID instance_id = mo->instances[index]->id();
+            double instance_height = mo->get_instance_max_z(index++);
             //skip the object for not current plate
-            if (!plate_bb.overlap(bouding_box))
+            if (!plate_bb.overlap(combined_bb))
                 continue;
-            convex_and_bounding_boxes.push_back({instance_height, bouding_box, convex_hull, instance_id});
-            polygons.emplace_back(std::move(convex_hull));
+
+            int group_id = -1;
+            if (plate_seq == PrintSequence::ByObject) {
+                if (obj_seq == PrintSequence::ByLayer) {
+                    auto it = object_by_layer_group_id.find(mo);
+                    if (it == object_by_layer_group_id.end()) {
+                        group_id = next_group_id++;
+                        object_by_layer_group_id.emplace(mo, group_id);
+                    } else {
+                        group_id = it->second;
+                    }
+                } else {
+                    group_id = next_group_id++;
+                }
+            } else {
+                if (obj_seq == PrintSequence::ByObject) {
+                    group_id = next_group_id++;
+                } else {
+                    if (shared_by_layer_group_id < 0)
+                        shared_by_layer_group_id = next_group_id++;
+                    group_id = shared_by_layer_group_id;
+                }
+            }
+
+            for (Polygon& poly : inst_polys) {
+                convex_and_bounding_boxes.push_back({ instance_height, poly.bounding_box(), poly, instance_id, group_id });
+                polygons.emplace_back(std::move(poly));
+            }
         }
         sort_sequential_clearance_instances(convex_and_bounding_boxes.begin() + first_instance, convex_and_bounding_boxes.end(), print_order);
     }
@@ -12314,6 +12543,368 @@ std::optional<Vec3d> GLCanvas3D::get_camera_orbit_target(ECameraNavigationType n
 
     // Orca: Preserve the existing zero sentinel used by regular mouse orbit.
     return target.isZero() ? std::nullopt : std::make_optional(target);
+}
+
+std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings& cfg, const Vec2d& screen_pos) const
+{
+    Camera& camera = wxGetApp().plater()->get_camera();
+    const Vec3d cam_pos  = camera.get_position();
+    const Vec3d cam_fwd  = camera.get_dir_forward();
+    auto is_valid_pivot = [&](const Vec3d& p) {
+        return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
+    };
+
+    const BoundingBoxf3 plate_box = _current_plate_box();
+
+    auto fallback_chain = [&]() -> std::optional<Vec3d> {
+        if (!m_selection.is_empty())
+            return m_selection.get_bounding_box().center();
+        if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data()) {
+            const BoundingBoxf3 gbox = m_gcode_viewer.get_paths_bounding_box();
+            if (gbox.defined)
+                return gbox.center();
+        }
+        const BoundingBoxf3 active_vols = volumes_bounding_box(true);
+        if (active_vols.defined)
+            return active_vols.center();
+        if (plate_box.defined)
+            return plate_box.center();
+        return camera.get_target();
+    };
+
+    auto raycast_surface_at = [&](const Vec2d& sp) -> std::optional<Vec3d> {
+        const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
+        const bool bed_visible = is_bed_visible();
+        if (m_canvas_type == ECanvasType::CanvasPreview) {
+            // Try volumes first if pickable, then intersect ray against G-code bounding box,
+            // then fall back to visible bed surface.
+            const SceneRaycaster::HitResult vol_hit = m_scene_raycaster.hit(
+                sp, camera, &clipping_plane, SceneRaycaster::EHitMode::VolumesOnly);
+            if (vol_hit.is_valid()) {
+                const Vec3d p = vol_hit.position.cast<double>();
+                if (is_valid_pivot(p))
+                    return p;
+            }
+            if (m_gcode_viewer.has_data()) {
+                const BoundingBoxf3 gbox = m_gcode_viewer.get_paths_bounding_box();
+                if (gbox.defined) {
+                    Vec3d ray_o, ray_d;
+                    CameraUtils::ray_from_screen_pos(camera, sp, ray_o, ray_d);
+                    if (ray_o.allFinite() && ray_d.allFinite()) {
+                        double t_min = 0.0;
+                        double t_max = std::numeric_limits<double>::max();
+                        bool hit_box = true;
+                        for (int axis = 0; axis < 3; ++axis) {
+                            if (std::abs(ray_d[axis]) < 1e-9) {
+                                if (ray_o[axis] < gbox.min[axis] || ray_o[axis] > gbox.max[axis]) {
+                                    hit_box = false;
+                                    break;
+                                }
+                            } else {
+                                double t1 = (gbox.min[axis] - ray_o[axis]) / ray_d[axis];
+                                double t2 = (gbox.max[axis] - ray_o[axis]) / ray_d[axis];
+                                if (t1 > t2) std::swap(t1, t2);
+                                t_min = std::max(t_min, t1);
+                                t_max = std::min(t_max, t2);
+                                if (t_min > t_max) {
+                                    hit_box = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (hit_box && t_max > EPSILON) {
+                            const double t_hit = t_min > EPSILON ? t_min : 0.5 * (t_min + t_max);
+                            const Vec3d p = ray_o + t_hit * ray_d;
+                            if (is_valid_pivot(p))
+                                return p;
+                        }
+                    }
+                }
+            }
+            if (bed_visible) {
+                const SceneRaycaster::HitResult bed_hit = m_scene_raycaster.hit(
+                    sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly);
+                if (bed_hit.is_valid()) {
+                    const Vec3d p = bed_hit.position.cast<double>();
+                    if (is_valid_pivot(p))
+                        return p;
+                }
+            }
+            return std::nullopt;
+        }
+
+        const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
+            sp, camera, &clipping_plane,
+            bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly);
+        if (hit.is_valid()) {
+            const Vec3d p = hit.position.cast<double>();
+            if (is_valid_pivot(p))
+                return p;
+        }
+        return std::nullopt;
+    };
+
+    switch (cfg.orbit_pivot) {
+    case CameraOrbitPivotMode::CursorHit: {
+        if (auto p = raycast_surface_at(screen_pos); p.has_value())
+            return p;
+        return fallback_chain();
+    }
+    case CameraOrbitPivotMode::ScreenCenterHit: {
+        const Size cnv = get_canvas_size();
+        const Vec2d center(double(cnv.get_width()) * 0.5, double(cnv.get_height()) * 0.5);
+        if (auto p = raycast_surface_at(center); p.has_value())
+            return p;
+        return fallback_chain();
+    }
+    case CameraOrbitPivotMode::ActivePlateCenter: {
+        return plate_box.defined ? std::make_optional(plate_box.center()) : std::nullopt;
+    }
+    case CameraOrbitPivotMode::CameraTarget: {
+        return std::nullopt;
+    }
+    case CameraOrbitPivotMode::SelectionOrPlate:
+    default: {
+        // Honor selection/plate pivot for BOTH ConstrainedTurntable and FreeTrackball
+        // (and cleanly allow selection/gcode center in Preview when not in stock zero-sentinel fallback).
+        const GLGizmosManager::EType gizmo_type = m_gizmos.get_current_type();
+        const bool use_scene_target = m_canvas_type == ECanvasType::CanvasAssembleView ||
+            gizmo_type == GLGizmosManager::FdmSupports || gizmo_type == GLGizmosManager::Seam ||
+            gizmo_type == GLGizmosManager::MmSegmentation || gizmo_type == GLGizmosManager::FuzzySkin;
+        if (use_scene_target) {
+            if (!m_selection.is_empty())
+                return m_selection.get_bounding_box().center();
+            const BoundingBoxf3 vb = volumes_bounding_box();
+            return vb.defined ? std::make_optional(vb.center()) : std::nullopt;
+        }
+        if (m_canvas_type == ECanvasType::CanvasPreview) {
+            if (!m_selection.is_empty())
+                return m_selection.get_bounding_box().center();
+            if (plate_box.defined)
+                return plate_box.center();
+            return std::nullopt;
+        }
+        if (!m_selection.is_empty())
+            return m_selection.get_bounding_box().center();
+        BoundingBoxf3 bbox = volumes_bounding_box(true);
+        if (!bbox.defined)
+            bbox = plate_box;
+        return (bbox.defined && !bbox.center().isZero()) ? std::make_optional(bbox.center()) : std::nullopt;
+    }
+    }
+}
+
+std::optional<Vec3d> GLCanvas3D::resolve_zoom_anchor_3d(const Camera& camera, const Vec2d& screen_pos) const
+{
+    const Vec3d cam_pos = camera.get_position();
+    const Vec3d cam_fwd = camera.get_dir_forward();
+    auto is_valid_anchor = [&](const Vec3d& p) {
+        return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
+    };
+
+    // 1. Prefer 3D raycast surface hit under cursor.
+    const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
+    const bool bed_visible = is_bed_visible();
+    const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
+        screen_pos, camera, &clipping_plane,
+        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly);
+    if (hit.is_valid()) {
+        const Vec3d p = hit.position.cast<double>();
+        if (is_valid_anchor(p))
+            return p;
+    }
+
+    // 2. Fallback: intersect screen ray with active build-plate bed plane Z = plate_z (avoids
+    //    background depth=1.0 backward jumps on empty sky!).
+    Vec3d ray_o, ray_d;
+    CameraUtils::ray_from_screen_pos(camera, screen_pos, ray_o, ray_d);
+    if (ray_o.allFinite() && ray_d.allFinite() && std::abs(ray_d.z()) > 0.02) {
+        const BoundingBoxf3 plate_box = _current_plate_box();
+        const double plate_z = plate_box.defined ? plate_box.center().z() : 0.0;
+        const double t = (plate_z - ray_o.z()) / ray_d.z();
+        if (t > 0.0) {
+            const Vec3d p = ray_o + t * ray_d;
+            const double eye_depth = (p - cam_pos).dot(cam_fwd);
+            if (is_valid_anchor(p) && eye_depth >= camera.get_near_z() && eye_depth <= camera.get_far_z() * 4.0)
+                return p;
+        }
+    }
+
+    return std::nullopt;
+}
+
+void GLCanvas3D::_apply_camera_zoom_at_screen_pos(
+    double delta,
+    const Vec2d& screen_pos,
+    const CameraControlSettings& cfg,
+    const std::optional<Vec3d>& fixed_anchor)
+{
+    Camera& camera = wxGetApp().plater()->get_camera();
+
+    std::optional<Vec3d> anchor = fixed_anchor;
+    if (!anchor.has_value()) {
+        if (cfg.zoom_target == CameraZoomTargetMode::CursorHit3D)
+            anchor = resolve_zoom_anchor_3d(camera, screen_pos);
+        else if (cfg.zoom_target == CameraZoomTargetMode::SelectionCenter && !m_selection.is_empty())
+            anchor = m_selection.get_bounding_box().center();
+    }
+
+    if (!anchor.has_value() || cfg.zoom_target == CameraZoomTargetMode::ScreenCenter) {
+        _update_camera_zoom(delta);
+        return;
+    }
+
+    const double old_zoom = camera.get_zoom();
+    _update_camera_zoom(delta);
+    const double new_zoom = camera.get_zoom();
+    if (old_zoom <= EPSILON || new_zoom <= EPSILON || std::abs(new_zoom - old_zoom) <= EPSILON)
+        return;
+
+    // Lateral translation in camera XY plane at anchor's depth keeps *anchor locked to the exact
+    // same screen pixel before and after the focal-zoom change (both Perspective and Ortho).
+    const Vec3d cam_fwd = camera.get_dir_forward();
+    const Vec3d rel     = *anchor - camera.get_position();
+    const Vec3d d_perp  = rel - rel.dot(cam_fwd) * cam_fwd;
+    const Vec3d shift   = d_perp * (1.0 - old_zoom / new_zoom);
+    if (shift.allFinite())
+        camera.translate_world(shift);
+}
+
+void GLCanvas3D::_handle_middle_dclick(CameraMiddleDClickAction action)
+{
+    switch (action) {
+    case CameraMiddleDClickAction::ZoomToFitPlate:
+        if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data())
+            zoom_to_gcode();
+        else
+            zoom_to_plate(REQUIRES_ZOOM_TO_CUR_PLATE);
+        m_dirty = true;
+        break;
+    case CameraMiddleDClickAction::ZoomToSelectionOrFit:
+        if (!m_selection.is_empty())
+            zoom_to_selection();
+        else if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data())
+            zoom_to_gcode();
+        else
+            zoom_to_plate(REQUIRES_ZOOM_TO_CUR_PLATE);
+        m_dirty = true;
+        break;
+    case CameraMiddleDClickAction::ResetView:
+        select_view("iso");
+        zoom_to_plate(REQUIRES_ZOOM_TO_CUR_PLATE);
+        m_dirty = true;
+        break;
+    case CameraMiddleDClickAction::None:
+    default:
+        break;
+    }
+}
+
+void GLCanvas3D::_render_orbit_pivot_indicator()
+{
+    const CameraControlSettings& cfg = get_camera_control_config();
+    if (!cfg.show_pivot_indicator || !m_active_orbit_pivot.has_value() ||
+        !m_camera_movement || m_active_camera_action != CameraNavAction::Orbit)
+        return;
+
+    if (!m_pivot_indicator.initialized) {
+        // Unit-radius 3-axis crosshair + small central octahedron dot.
+        const ColorRGBA axis_colors[3] = {
+            ColorRGBA(0.0f, 0.90f, 0.80f, 1.0f),
+            ColorRGBA(0.0f, 0.90f, 0.80f, 1.0f),
+            ColorRGBA(0.0f, 0.90f, 0.80f, 1.0f),
+        };
+        for (int i = 0; i < 3; ++i) {
+            GLModel::Geometry g;
+            g.format = { GLModel::Geometry::EPrimitiveType::Lines, GLModel::Geometry::EVertexLayout::P3 };
+            g.index_type = GLModel::Geometry::EIndexType::USHORT;
+            g.color = axis_colors[i];
+            g.reserve_vertices(2);
+            g.reserve_indices(2);
+            Vec3f v0 = Vec3f::Zero();
+            Vec3f v1 = Vec3f::Zero();
+            v0[i] = -1.0f;
+            v1[i] =  1.0f;
+            g.add_vertex(v0);
+            g.add_vertex(v1);
+            g.add_line(0, 1);
+            m_pivot_indicator.axes[i].init_from(std::move(g));
+        }
+
+        GLModel::Geometry dot_g;
+        dot_g.format = { GLModel::Geometry::EPrimitiveType::Triangles, GLModel::Geometry::EVertexLayout::P3 };
+        dot_g.index_type = GLModel::Geometry::EIndexType::USHORT;
+        dot_g.color = ColorRGBA(0.15f, 1.0f, 0.72f, 1.0f);
+        constexpr float r = 0.28f;
+        dot_g.reserve_vertices(6);
+        dot_g.reserve_indices(24);
+        dot_g.add_vertex(Vec3f( r, 0.f, 0.f)); // 0 +X
+        dot_g.add_vertex(Vec3f(-r, 0.f, 0.f)); // 1 -X
+        dot_g.add_vertex(Vec3f(0.f,  r, 0.f)); // 2 +Y
+        dot_g.add_vertex(Vec3f(0.f, -r, 0.f)); // 3 -Y
+        dot_g.add_vertex(Vec3f(0.f, 0.f,  r)); // 4 +Z
+        dot_g.add_vertex(Vec3f(0.f, 0.f, -r)); // 5 -Z
+        dot_g.add_triangle(0, 2, 4);
+        dot_g.add_triangle(2, 1, 4);
+        dot_g.add_triangle(1, 3, 4);
+        dot_g.add_triangle(3, 0, 4);
+        dot_g.add_triangle(2, 0, 5);
+        dot_g.add_triangle(1, 2, 5);
+        dot_g.add_triangle(3, 1, 5);
+        dot_g.add_triangle(0, 3, 5);
+        m_pivot_indicator.dot.init_from(std::move(dot_g));
+
+        m_pivot_indicator.initialized = true;
+    }
+
+    GLShaderProgram* shader = wxGetApp().get_shader("flat");
+    if (shader == nullptr)
+        return;
+
+    const Camera& camera = wxGetApp().plater()->get_camera();
+    const Vec3d& pivot   = *m_active_orbit_pivot;
+
+    // Compute screen-size-invariant world radius (~12 px across both Perspective and Ortho).
+    const Point p0 = CameraUtils::project(camera, pivot);
+    const Point p1 = CameraUtils::project(camera, pivot + 10.0 * camera.get_dir_right());
+    const double px_per_mm = (p1 - p0).cast<double>().norm() / 10.0;
+    const double world_radius = std::clamp(12.0 / std::max(px_per_mm, 1e-4), 0.25, 250.0);
+
+    const Transform3d model_mat = Geometry::translation_transform(pivot) * Eigen::Scaling(world_radius);
+    const Transform3d vm_mat    = camera.get_view_matrix() * model_mat;
+
+    glsafe(::glEnable(GL_BLEND));
+    glsafe(::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+#if !SLIC3R_OPENGL_ES
+    if (!OpenGLManager::get_gl_info().is_core_profile())
+        glsafe(::glLineWidth(2.0f));
+#endif
+
+    shader->start_using();
+    shader->set_uniform("view_model_matrix", vm_mat);
+    shader->set_uniform("projection_matrix", camera.get_projection_matrix());
+
+    // Pass 1: Depth-tested crisp indicator on visible surface.
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    for (int i = 0; i < 3; ++i) {
+        m_pivot_indicator.axes[i].set_color(ColorRGBA(0.0f, 0.90f, 0.80f, 0.95f));
+        m_pivot_indicator.axes[i].render();
+    }
+    m_pivot_indicator.dot.set_color(ColorRGBA(0.15f, 1.0f, 0.72f, 0.95f));
+    m_pivot_indicator.dot.render();
+
+    // Pass 2: Subtle translucent X-ray pass so pivot stays visible even inside a mesh.
+    glsafe(::glDisable(GL_DEPTH_TEST));
+    for (int i = 0; i < 3; ++i) {
+        m_pivot_indicator.axes[i].set_color(ColorRGBA(0.0f, 0.90f, 0.80f, 0.30f));
+        m_pivot_indicator.axes[i].render();
+    }
+    m_pivot_indicator.dot.set_color(ColorRGBA(0.15f, 1.0f, 0.72f, 0.30f));
+    m_pivot_indicator.dot.render();
+
+    shader->stop_using();
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    glsafe(::glDisable(GL_BLEND));
 }
 
 bool GLCanvas3D::is_bed_visible() const

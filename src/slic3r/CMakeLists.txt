@@ -89,6 +89,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/CaliHistoryDialog.hpp
     GUI/Camera.cpp
     GUI/Camera.hpp
+    GUI/CameraControlConfig.cpp
+    GUI/CameraControlConfig.hpp
     GUI/CameraPopup.cpp
     GUI/CameraPopup.hpp
     GUI/CameraUtils.cpp
@@ -132,6 +134,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/Shortcuts.hpp
     GUI/SpeedDialDialog.cpp
     GUI/SpeedDialDialog.hpp
+    GUI/StartSequenceStudioDialog.cpp
+    GUI/StartSequenceStudioDialog.hpp
+    GUI/TopSurfaceOptimizerDialog.cpp
+    GUI/TopSurfaceOptimizerDialog.hpp
     GUI/ColorPickerDialog.cpp
     GUI/ColorPickerDialog.hpp
     GUI/ActionRegistry.cpp

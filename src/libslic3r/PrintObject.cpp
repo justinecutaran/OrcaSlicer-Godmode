@@ -1495,6 +1495,7 @@ bool PrintObject::invalidate_state_by_config_options(
             }
         } else if (
                opt_key == "wall_loops"
+            || opt_key == "merge_outer_walls"
             || opt_key == "alternate_extra_wall"
             || opt_key == "top_one_wall_type"
             || opt_key == "min_width_top_surface"
@@ -1553,10 +1554,20 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "interlocking_boundary_avoidance"
             || opt_key == "interlocking_beam_width") {
             steps.emplace_back(posSlice);
-		} else if (
+        } else if (
                opt_key == "elefant_foot_compensation"
             || opt_key == "elefant_foot_compensation_layers"
+            || opt_key == "elefant_foot_compensation_height"
+            || opt_key == "elefant_foot_separate_contour_hole"
+            || opt_key == "elefant_foot_hole_compensation"
+            || opt_key == "elefant_foot_compensation_profile"
             || opt_key == "elefant_foot_layers_density"
+            || opt_key == "ironing_elefant_foot_compensation"
+            || opt_key == "ironing_elefant_foot_layers"
+            || opt_key == "ironing_elefant_foot_height"
+            || opt_key == "ironing_elefant_foot_separate_contour_hole"
+            || opt_key == "ironing_elefant_foot_hole_compensation"
+            || opt_key == "ironing_elefant_foot_profile"
             || opt_key == "support_top_z_distance"
             || opt_key == "support_bottom_z_distance"
             || opt_key == "xy_hole_compensation"
@@ -1573,6 +1584,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "hole_to_polyhole_max_edges"
             ) {
             steps.emplace_back(posSlice);
+        } else if (opt_key == "ironing_hole_inset") {
+            steps.emplace_back(posIroning);
         } else if (opt_key == "enable_support") {
             steps.emplace_back(posSupportMaterial);
             if (m_config.support_top_z_distance == 0.) {
@@ -1588,6 +1601,18 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_on_build_plate_only"
             || opt_key == "support_critical_regions_only"
             || opt_key == "support_remove_small_overhang"
+            || opt_key == "support_vertical_stability"
+            || opt_key == "support_stability_min_aspect_ratio"
+            || opt_key == "support_stability_height_ratio"
+            || opt_key == "support_stability_buttress_width"
+            || opt_key == "raft_corner_radius"
+            || opt_key == "raft_circular"
+            || opt_key == "raft_first_layer_relief"
+            || opt_key == "raft_first_layer_relief_margin"
+            || opt_key == "raft_first_layer_relief_slot_width"
+            || opt_key == "raft_contact_style"
+            || opt_key == "raft_strut_width"
+            || opt_key == "raft_strut_spacing"
             || opt_key == "enforce_support_layers"
             || opt_key == "support_filament"
             || opt_key == "support_line_width"
@@ -1650,7 +1675,7 @@ bool PrintObject::invalidate_state_by_config_options(
             if (value_changed && this->object_extruders().size() > 1) {
                 steps.emplace_back(posSlice);
             }
-            else if (m_print->config().spiral_mode && opt_key == "bottom_shell_layers") {
+            else if (this->print_config().spiral_mode && opt_key == "bottom_shell_layers") {
                 // Changing the number of bottom layers when a spiral vase is enabled requires re-slicing the object again.
                 // Otherwise, holes in the bottom layers could be filled, as is reported in GH #5528.
                 steps.emplace_back(posSlice);
@@ -1686,7 +1711,13 @@ bool PrintObject::invalidate_state_by_config_options(
             //BBS
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
-            || opt_key == "internal_bridge_density") {
+            || opt_key == "internal_bridge_density"
+            || opt_key == "min_bridge_sliver_width"
+            || opt_key == "enable_wave_overhangs"
+            || opt_key == "wave_overhang_spacing_ratio"
+            || opt_key == "wave_overhang_max_distance"
+            || opt_key == "wave_overhang_flow_ratio"
+            || opt_key == "wave_overhang_speed") {
             steps.emplace_back(posPrepareInfill);
         } else if (
                opt_key == "top_surface_pattern"
@@ -1714,6 +1745,12 @@ bool PrintObject::invalidate_state_by_config_options(
                    || opt_key == "center_of_surface_pattern"
                    || opt_key == "separated_infills"
                    || opt_key == "sparse_infill_smooth_factor"
+                   || opt_key == "truss_infill_wall_loops"
+                   || opt_key == "truss_infill_angle"
+                   || opt_key == "truss_infill_cell_size"
+                   || opt_key == "truss_infill_chord_ties"
+                   || opt_key == "truss_infill_boundary_wall"
+                   || opt_key == "truss_infill_z_shift"
                    || opt_key == "symmetric_infill_y_axis"
                    || opt_key == "infill_shift_step"
                    || opt_key == "sparse_infill_rotate_template"
@@ -1774,9 +1811,14 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "fuzzy_skin_persistence"
             || opt_key == "detect_overhang_wall"
             || opt_key == "unsupported_wall_last"
+            || opt_key == "unsupported_wall_threshold"
             || opt_key == "overhang_reverse"
             || opt_key == "overhang_reverse_internal_only"
             || opt_key == "overhang_reverse_threshold"
+            || opt_key == "overhang_wall_order"
+            || opt_key == "overhang_wall_min_width"
+            || opt_key == "overhang_wall_min_angle"
+            || opt_key == "overhang_wall_flow_ratio"
             || opt_key == "wall_direction"
             || opt_key == "enable_overhang_speed"
             || opt_key == "detect_thin_wall"
@@ -1813,6 +1855,13 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "seam_slope_inner_walls"
             || opt_key == "support_speed"
             || opt_key == "support_interface_speed"
+            || opt_key == "support_acceleration"
+            || opt_key == "support_interface_acceleration"
+            || opt_key == "support_jerk"
+            || opt_key == "support_max_volumetric_speed"
+            || opt_key == "dont_slow_down_support"
+            || opt_key == "support_process_preset"
+            || opt_key == "support_process_preset_scope"
             || opt_key == "overhang_1_4_speed"
             || opt_key == "overhang_2_4_speed"
             || opt_key == "overhang_3_4_speed"
@@ -1845,6 +1894,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_flow_ratio"
             || opt_key == "support_interface_flow_ratio"
             || opt_key == "brim_flow_ratio"
+            || opt_key == "brim_height"
             || opt_key == "filament_flow_ratio"
             || opt_key == "scarf_joint_flow_ratio"
             || opt_key == "wipe_inward"
@@ -1947,7 +1997,7 @@ void PrintObject::detect_surfaces_type()
     // are completely hidden inside a collective body of intersecting parts.
     // This is useful if one of the parts is to be dissolved, or if it is transparent and the internal shells
     // should be visible.
-    bool spiral_mode      = this->print()->config().spiral_mode.value;
+    bool spiral_mode      = this->print_config().spiral_mode.value;
     bool interface_shells = ! spiral_mode && m_config.interface_shells.value;
     size_t num_layers     = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
 
@@ -2517,7 +2567,7 @@ void PrintObject::discover_vertical_shells()
         Polygons    bottom_surfaces;
         Polygons    holes;
     };
-    bool     spiral_mode      = this->print()->config().spiral_mode.value;
+    bool     spiral_mode      = this->print_config().spiral_mode.value;
     size_t   num_layers       = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
     std::vector<DiscoverVerticalShellsCacheEntry> cache_top_botom_regions(num_layers, DiscoverVerticalShellsCacheEntry());
     bool top_bottom_surfaces_all_regions = this->num_printing_regions() > 1 && ! m_config.interface_shells.value;
@@ -4466,7 +4516,7 @@ void PrintObject::update_slicing_parameters()
     if (!m_slicing_params.valid) {
           coordf_t object_height = this->model_object()->max_z();
           BeltTransformPipeline::BeltFloorParams belt_floor;
-          const auto &pcfg = this->print()->config();
+          const auto &pcfg = this->print_config();
           const Vec3d shrinkage_compensation = this->print()->shrinkage_compensation();
           if (pcfg.belt_printer.value) {
               // The box of the mesh in the frame it is sliced in: XY centred and Z as
@@ -5087,7 +5137,7 @@ void PrintObject::combine_infill()
 
 void PrintObject::_generate_support_material()
 {
-    if (is_tree(m_config.support_type.value)) {
+    if (is_tree(m_config.support_type.value) && (m_config.enable_support.value || m_config.enforce_support_layers.value > 0)) {
         TreeSupport tree_support(*this, m_slicing_params);
         tree_support.throw_on_cancel = [this]() { this->throw_if_canceled(); };
         tree_support.generate();

@@ -57,6 +57,7 @@ class TabCtrl;
 class ModeSwitchButton;
 class SwitchButton;
 class MultiSwitchButton;
+class Label;
 
 namespace Slic3r {
 
@@ -460,7 +461,7 @@ public:
 	// key; std::runtime_error when the preset or main window is unavailable.
 	void			apply_preset_config_values(const std::vector<std::pair<std::string, std::string>>& values);
 	virtual void	reload_config();
-    void            update_mode();
+    virtual void    update_mode();
     void            update_visibility();
     virtual void    msw_rescale();
     virtual void	sys_color_changed();
@@ -593,6 +594,17 @@ public:
 	// selects it; -1 when the printer has no such extruder variant.
 	int			extruder_variant_index(int extruder_id, NozzleVolumeType nozzle_type);
 
+protected:
+	void         update_support_preset_ui();
+	virtual void apply_support_process_preset(const std::string& preset_name);
+	virtual void reset_support_process_preset();
+
+	::ComboBox*              m_support_preset_combo { nullptr };
+	Button*                  m_support_preset_apply_btn { nullptr };
+	Button*                  m_support_preset_reset_btn { nullptr };
+	std::vector<std::string> m_support_preset_names;
+	bool                     m_updating_support_preset_ui { false };
+
 private:
 	ogStaticText*	m_recommended_thin_wall_thickness_description_line = nullptr;
 	ogStaticText*	m_top_bottom_shell_thickness_explanation = nullptr;
@@ -611,7 +623,7 @@ public:
 
 	bool has_model_config() const { return !m_object_configs.empty(); }
 
-	void update_model_config();
+	virtual void update_model_config();
 
 	virtual void reset_model_config();
 
@@ -627,6 +639,9 @@ protected:
 	virtual void	reload_config() override;
 
 	virtual void	update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
+
+	void            apply_support_process_preset(const std::string& preset_name) override;
+	void            reset_support_process_preset() override;
 
 protected:
 	std::vector<std::string> m_keys;
@@ -663,8 +678,28 @@ public:
 	//BBS: GUI refactor
 	TabPrintObject(ParamsPanel* parent);
 	~TabPrintObject() {}
+
+	void build() override;
+	void update_mode() override;
+	void update_model_config() override;
+	void reset_model_config() override;
+	void msw_rescale() override;
+	void sys_color_changed() override;
+
 protected:
 	virtual void    notify_changed(ObjectBase * object) override;
+
+private:
+	void create_preset_override_bar();
+	void update_preset_override_ui();
+	void apply_process_preset_override(const std::string& preset_name);
+
+	wxPanel*                 m_preset_override_panel { nullptr };
+	::Label*                 m_preset_override_label { nullptr };
+	::ComboBox*              m_preset_override_combo { nullptr };
+	ScalableButton*          m_preset_override_reset_btn { nullptr };
+	std::vector<std::string> m_preset_override_names;
+	bool                     m_updating_preset_override_ui { false };
 };
 
 class TabPrintPart : public TabPrintModel
@@ -767,6 +802,7 @@ public:
 	void		activate_selected_page(std::function<void()> throw_if_canceled) override;
 	void		clear_pages() override;
 	void		toggle_options() override;
+	void		open_start_sequence_studio();
     void		update() override;
     void		update_fff();
     void		update_sla();

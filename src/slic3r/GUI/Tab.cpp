@@ -10,9 +10,11 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Support/SupportPreset.hpp"
 
 #include "Search.hpp"
 #include "OG_CustomCtrl.hpp"
+#include "StartSequenceStudioDialog.hpp"
 
 #include "libslic3r/Config.hpp"
 #include <boost/any.hpp>
@@ -134,7 +136,8 @@ namespace
 {
 int mode_to_selection(ConfigOptionMode mode)
 {
-    return mode == comExpert ? 2 :
+    return mode == comGodmode ? 3 :
+           mode == comExpert ? 2 :
            mode == comAdvanced ? 1 :
            0;
 }
@@ -488,12 +491,12 @@ void Tab::create_preset_tab()
                 return; // prevent change on dev mode
 
             const int selection = m_mode_view->GetSelection();
-            m_mode_view->SelectAndNotify((selection + 1) % 3);
+            m_mode_view->SelectAndNotify((selection + 1) % 4);
         });
         m_top_sizer->Add(m_mode_icon, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::WideSpacing()));
         m_mode_view = new ModeSwitchButton(m_top_panel);
         if (wxGetApp().get_mode() == comDevelop) {
-            m_mode_view->SetSelection(mode_to_selection(comExpert));
+            m_mode_view->SetSelection(mode_to_selection(comGodmode));
             m_mode_view->Enable(false);
         } else {
             m_mode_view->SetSelection(mode_to_selection(wxGetApp().get_saved_mode()));
@@ -2402,7 +2405,7 @@ void Tab::on_value_change(const std::string& opt_key, const boost::any& value)
         }
     }
 
-    if (opt_key == "print_sequence" && m_config->opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject) {
+    if (m_type != Preset::TYPE_MODEL && opt_key == "print_sequence" && m_config->opt_enum<PrintSequence>("print_sequence") == PrintSequence::ByObject) {
         auto printer_structure_opt = m_preset_bundle->printers.get_edited_preset().config.option<ConfigOptionEnum<PrinterStructure>>("printer_structure");
         if (printer_structure_opt && printer_structure_opt->value == PrinterStructure::psI3) {
             wxString msg_text = _(L("The current printer does not support timelapse in Traditional Mode when printing By-Object."));
@@ -3085,6 +3088,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("elefant_foot_compensation", "quality_settings_precision#elephant-foot-compensation");
         optgroup->append_single_option_line("elefant_foot_layers_density", "quality_settings_precision#elephant-foot-compensation-density");
         optgroup->append_single_option_line("elefant_foot_compensation_layers", "quality_settings_precision#elephant-foot-compensation");
+        optgroup->append_single_option_line("elefant_foot_compensation_height", "quality_settings_precision#elephant-foot-compensation");
+        optgroup->append_single_option_line("elefant_foot_separate_contour_hole", "quality_settings_precision#elephant-foot-compensation");
+        optgroup->append_single_option_line("elefant_foot_hole_compensation", "quality_settings_precision#elephant-foot-compensation");
+        optgroup->append_single_option_line("elefant_foot_compensation_profile", "quality_settings_precision#elephant-foot-compensation");
         optgroup->append_single_option_line("precise_outer_wall", "quality_settings_precision#precise-wall");
         optgroup->append_single_option_line("precise_z_height", "quality_settings_precision#precise-z-height");
         optgroup->append_single_option_line("hole_to_polyhole", "quality_settings_precision#polyholes");
@@ -3098,6 +3105,13 @@ void TabPrint::build()
         optgroup->append_single_option_line("ironing_flow", "quality_settings_ironing#flow");
         optgroup->append_single_option_line("ironing_spacing", "quality_settings_ironing#line-spacing");
         optgroup->append_single_option_line("ironing_inset", "quality_settings_ironing#inset");
+        optgroup->append_single_option_line("ironing_hole_inset", "quality_settings_ironing#inset");
+        optgroup->append_single_option_line("ironing_elefant_foot_compensation", "quality_settings_ironing#elephant-foot-compensation");
+        optgroup->append_single_option_line("ironing_elefant_foot_layers", "quality_settings_ironing#elephant-foot-compensation");
+        optgroup->append_single_option_line("ironing_elefant_foot_height", "quality_settings_ironing#elephant-foot-compensation");
+        optgroup->append_single_option_line("ironing_elefant_foot_separate_contour_hole", "quality_settings_ironing#elephant-foot-compensation");
+        optgroup->append_single_option_line("ironing_elefant_foot_hole_compensation", "quality_settings_ironing#elephant-foot-compensation");
+        optgroup->append_single_option_line("ironing_elefant_foot_profile", "quality_settings_ironing#elephant-foot-compensation");
         optgroup->append_single_option_line("ironing_angle", "quality_settings_ironing#angle-offset");
         optgroup->append_single_option_line("ironing_angle_fixed", "quality_settings_ironing#fixed-angle");
 
@@ -3144,6 +3158,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("min_width_top_surface", "quality_settings_wall_and_surfaces#threshold");
         optgroup->append_single_option_line("reduce_crossing_wall", "quality_settings_wall_and_surfaces#avoid-crossing-walls");
         optgroup->append_single_option_line("max_travel_detour_distance", "quality_settings_wall_and_surfaces#max-detour-length");
+        optgroup->append_single_option_line("travel_opt_shortcut_detours", "quality_settings_wall_and_surfaces#avoid-crossing-walls");
 
         optgroup->append_single_option_line("small_area_infill_flow_compensation", "quality_settings_wall_and_surfaces#small-area-flow-compensation");
         Option option = optgroup->get_option("small_area_infill_flow_compensation_model");
@@ -3161,11 +3176,13 @@ void TabPrint::build()
         optgroup->append_single_option_line("thick_internal_bridges", "quality_settings_bridging#thick-bridges");
         optgroup->append_single_option_line("enable_extra_bridge_layer", "quality_settings_bridging#extra-bridge-layers");
         optgroup->append_single_option_line("dont_filter_internal_bridges", "quality_settings_bridging#filter-out-small-internal-bridges");
+        optgroup->append_single_option_line("min_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
         optgroup->append_single_option_line("counterbore_hole_bridging", "quality_settings_bridging#bridge-counterbore-hole");
 
         optgroup = page->new_optgroup(L("Overhangs"), L"param_overhang");
         optgroup->append_single_option_line("detect_overhang_wall", "quality_settings_overhangs#detect-overhang-wall");
         optgroup->append_single_option_line("unsupported_wall_last", "quality_settings_overhangs#unsupported-wall-last");
+        optgroup->append_single_option_line("unsupported_wall_threshold", "quality_settings_overhangs#unsupported-wall-last");
         optgroup->append_single_option_line("make_overhang_printable", "quality_settings_overhangs#make-overhang-printable");
         optgroup->append_single_option_line("make_overhang_printable_angle", "quality_settings_overhangs#maximum-angle");
         optgroup->append_single_option_line("make_overhang_printable_hole_size", "quality_settings_overhangs#hole-area");
@@ -3173,10 +3190,20 @@ void TabPrint::build()
         optgroup->append_single_option_line("overhang_reverse", "quality_settings_overhangs#reverse-on-even");
         optgroup->append_single_option_line("overhang_reverse_internal_only", "quality_settings_overhangs#reverse-internal-only");
         optgroup->append_single_option_line("overhang_reverse_threshold", "quality_settings_overhangs#reverse-threshold");
+        optgroup->append_single_option_line("overhang_wall_order", "quality_settings_overhangs#overhang-wall-order");
+        optgroup->append_single_option_line("overhang_wall_min_width", "quality_settings_overhangs#overhang-wall-order");
+        optgroup->append_single_option_line("overhang_wall_min_angle", "quality_settings_overhangs#overhang-wall-order");
+        optgroup->append_single_option_line("overhang_wall_flow_ratio", "quality_settings_overhangs#overhang-wall-order");
+        optgroup->append_single_option_line("enable_wave_overhangs", "quality_settings_overhangs#wave-overhangs");
+        optgroup->append_single_option_line("wave_overhang_spacing_ratio", "quality_settings_overhangs#wave-overhangs");
+        optgroup->append_single_option_line("wave_overhang_max_distance", "quality_settings_overhangs#wave-overhangs");
+        optgroup->append_single_option_line("wave_overhang_flow_ratio", "quality_settings_overhangs#wave-overhangs");
+        optgroup->append_single_option_line("wave_overhang_speed", "quality_settings_overhangs#wave-overhangs");
 
     page = add_options_page(L("Strength"), "custom-gcode_strength"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Walls"), L"param_wall");
         optgroup->append_single_option_line("wall_loops", "strength_settings_walls#wall-loops");
+        optgroup->append_single_option_line("merge_outer_walls", "strength_settings_walls#merge-outer-walls");
         optgroup->append_single_option_line("alternate_extra_wall", "strength_settings_walls#alternate-extra-wall");
         optgroup->append_single_option_line("detect_thin_wall", "strength_settings_walls#detect-thin-wall");
 
@@ -3210,6 +3237,12 @@ void TabPrint::build()
         optgroup->append_single_option_line("adaptive_infill_interior_density", "strength_settings_patterns#interior-density");
         optgroup->append_single_option_line("adaptive_infill_gradient", "strength_settings_patterns#adaptive-gradient");
         optgroup->append_single_option_line("gyroid_optimized", "strength_settings_patterns#gyroid-optimized");
+        optgroup->append_single_option_line("truss_infill_wall_loops", "strength_settings_patterns#truss-wall");
+        optgroup->append_single_option_line("truss_infill_angle", "strength_settings_patterns#truss-wall");
+        optgroup->append_single_option_line("truss_infill_cell_size", "strength_settings_patterns#truss-wall");
+        optgroup->append_single_option_line("truss_infill_chord_ties", "strength_settings_patterns#truss-wall");
+        optgroup->append_single_option_line("truss_infill_boundary_wall", "strength_settings_patterns#truss-wall");
+        optgroup->append_single_option_line("truss_infill_z_shift", "strength_settings_patterns#truss-wall");
         optgroup->append_single_option_line("sparse_infill_smooth_factor", "strength_settings_infill#sparse-infill-smooth-factor");
         optgroup->append_single_option_line("infill_direction", "strength_settings_infill#direction");
         optgroup->append_single_option_line("sparse_infill_rotate_template", "strength_settings_infill_rotation_template_metalanguage");
@@ -3289,6 +3322,9 @@ void TabPrint::build()
 
         optgroup = page->new_optgroup(L("Travel speed"), L"param_travel_speed", 15);
         optgroup->append_single_option_line("travel_speed", "speed_settings_travel", 0);
+        optgroup->append_single_option_line("travel_opt_mode", "speed_settings_travel");
+        optgroup->append_single_option_line("travel_opt_retract_penalty", "speed_settings_travel");
+        optgroup->append_single_option_line("travel_opt_layer_continuity", "speed_settings_travel");
 
         optgroup = page->new_optgroup(L("Acceleration"), L"param_acceleration", 15);
         optgroup->append_single_option_line("default_acceleration", "speed_settings_acceleration#normal-printing", 0);
@@ -3297,6 +3333,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("bridge_acceleration", "speed_settings_acceleration#bridge", 0);
         optgroup->append_single_option_line("sparse_infill_acceleration", "speed_settings_acceleration#sparse-infill", 0);
         optgroup->append_single_option_line("internal_solid_infill_acceleration", "speed_settings_acceleration#internal-solid-infill", 0);
+        optgroup->append_single_option_line("support_acceleration", "speed_settings_acceleration#normal-printing", 0);
+        optgroup->append_single_option_line("support_interface_acceleration", "speed_settings_acceleration#normal-printing", 0);
         optgroup->append_single_option_line("initial_layer_acceleration", "speed_settings_acceleration#initial-layer", 0);
         optgroup->append_single_option_line("initial_layer_travel_acceleration", "speed_settings_acceleration#initial-layer-travel", 0);
         optgroup->append_single_option_line("top_surface_acceleration", "speed_settings_acceleration#top-surface", 0);
@@ -3312,6 +3350,7 @@ void TabPrint::build()
         optgroup->append_single_option_line("outer_wall_jerk", "speed_settings_jerk_xy#outer-wall", 0);
         optgroup->append_single_option_line("inner_wall_jerk", "speed_settings_jerk_xy#inner-wall", 0);
         optgroup->append_single_option_line("infill_jerk", "speed_settings_jerk_xy#infill", 0);
+        optgroup->append_single_option_line("support_jerk", "speed_settings_jerk_xy#default", 0);
         optgroup->append_single_option_line("top_surface_jerk", "speed_settings_jerk_xy#top-surface", 0);
         optgroup->append_single_option_line("initial_layer_jerk", "speed_settings_jerk_xy#initial-layer", 0);
         optgroup->append_single_option_line("initial_layer_travel_jerk", "speed_settings_jerk_xy#initial-layer-travel", 0);
@@ -3323,6 +3362,56 @@ void TabPrint::build()
         optgroup->append_single_option_line("extrusion_rate_smoothing_external_perimeter_only", "speed_settings_advanced#apply-only-on-external-features");
 
     page = add_options_page(L("Support"), "custom-gcode_support"); // ORCA: icon only visible on placeholders
+        optgroup = page->new_optgroup(L("Support process preset"), L"param_support");
+        {
+            Line preset_line{ L("Support process preset"), L("Select a Process preset to copy fast support speeds, acceleration, and jerk (or full support settings) without changing model print quality parameters.") };
+            preset_line.widget = [this](wxWindow* parent) {
+                auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+                m_support_preset_combo = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(165), -1), 0, nullptr, wxCB_READONLY);
+                m_support_preset_combo->SetToolTip(_L("Choose a Process preset to supply support speeds and dynamics without altering model printing parameters."));
+                m_support_preset_combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& evt) {
+                    if (m_updating_support_preset_ui || !m_support_preset_combo) {
+                        evt.Skip();
+                        return;
+                    }
+                    const int sel = m_support_preset_combo->GetSelection();
+                    if (sel >= 0 && sel < int(m_support_preset_names.size()))
+                        apply_support_process_preset(m_support_preset_names[size_t(sel)]);
+                    evt.Skip();
+                });
+
+                m_support_preset_apply_btn = new Button(parent, _L("Apply"));
+                m_support_preset_apply_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+                m_support_preset_apply_btn->SetToolTip(_L("Re-sync support settings from the selected Support process preset."));
+                m_support_preset_apply_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+                    if (!m_support_preset_combo)
+                        return;
+                    const int sel = m_support_preset_combo->GetSelection();
+                    if (sel >= 0 && sel < int(m_support_preset_names.size()))
+                        apply_support_process_preset(m_support_preset_names[size_t(sel)]);
+                });
+
+                m_support_preset_reset_btn = new Button(parent, _L("Reset"));
+                m_support_preset_reset_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+                m_support_preset_reset_btn->SetToolTip(_L("Clear Support process preset and reset decoupled support acceleration, jerk, MVS, and cooling bypass back to defaults."));
+                m_support_preset_reset_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+                    reset_support_process_preset();
+                });
+
+                sizer->Add(m_support_preset_combo, 1, wxALIGN_CENTER_VERTICAL);
+                sizer->AddSpacer(parent->FromDIP(4));
+                sizer->Add(m_support_preset_apply_btn, 0, wxALIGN_CENTER_VERTICAL);
+                sizer->AddSpacer(parent->FromDIP(4));
+                sizer->Add(m_support_preset_reset_btn, 0, wxALIGN_CENTER_VERTICAL);
+                wxGetApp().UpdateDarkUI(m_support_preset_combo);
+                return sizer;
+            };
+            optgroup->append_line(preset_line);
+        }
+        optgroup->append_single_option_line("support_process_preset_scope", "support_settings_support");
+        optgroup->append_single_option_line("support_max_volumetric_speed", "support_settings_support");
+        optgroup->append_single_option_line("dont_slow_down_support", "support_settings_support");
+
         optgroup = page->new_optgroup(L("Support"), L"param_support");
         optgroup->append_single_option_line("enable_support", "support_settings_support");
         optgroup->append_single_option_line("support_type", "support_settings_support#type");
@@ -3334,12 +3423,25 @@ void TabPrint::build()
         optgroup->append_single_option_line("support_on_build_plate_only", "support_settings_support#on-build-plate-only");
         optgroup->append_single_option_line("support_critical_regions_only", "support_settings_support#support-critical-regions-only");
         optgroup->append_single_option_line("support_remove_small_overhang", "support_settings_support#ignore-small-overhangs");
+        optgroup->append_single_option_line("support_vertical_stability", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_min_aspect_ratio", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_height_ratio", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_buttress_width", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("combine_overlapping_supports", "support_settings_support#combine-overlapping-supports");
         //optgroup->append_single_option_line("enforce_support_layers", "support_settings_support");
 
         optgroup = page->new_optgroup(L("Raft"), L"param_raft");
         optgroup->append_single_option_line("raft_layers", "support_settings_raft");
         optgroup->append_single_option_line("raft_contact_distance", "support_settings_raft");
         optgroup->append_single_option_line("raft_expansion", "support_settings_raft");
+        optgroup->append_single_option_line("raft_corner_radius", "support_settings_raft");
+        optgroup->append_single_option_line("raft_circular", "support_settings_raft");
+        optgroup->append_single_option_line("raft_first_layer_relief", "support_settings_raft");
+        optgroup->append_single_option_line("raft_first_layer_relief_margin", "support_settings_raft");
+        optgroup->append_single_option_line("raft_first_layer_relief_slot_width", "support_settings_raft");
+        optgroup->append_single_option_line("raft_contact_style", "support_settings_raft");
+        optgroup->append_single_option_line("raft_strut_width", "support_settings_raft");
+        optgroup->append_single_option_line("raft_strut_spacing", "support_settings_raft");
 
         optgroup = page->new_optgroup(L("Filament for Supports"), L"param_support_filament");
         optgroup->append_single_option_line("support_filament", "support_settings_filament#base");
@@ -3464,6 +3566,7 @@ void TabPrint::build()
         optgroup = page->new_optgroup(L("Brim"), L"param_adhension");
         optgroup->append_single_option_line("brim_type", "others_settings_brim#type");
         optgroup->append_single_option_line("brim_width", "others_settings_brim#width");
+        optgroup->append_single_option_line("brim_height", "others_settings_brim#height");
         optgroup->append_single_option_line("leading_brim_length", "others_settings_brim#leading-length");
         optgroup->append_single_option_line("extra_brim_width", "others_settings_brim#extra-width");
         optgroup->append_single_option_line("brim_object_gap", "others_settings_brim#brim-object-gap");
@@ -3479,6 +3582,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("print_sequence", "others_settings_special_mode#print-sequence");
         optgroup->append_single_option_line("print_order", "others_settings_special_mode#intra-layer-order");
         optgroup->append_single_option_line("spiral_mode", "others_settings_special_mode#spiral-vase");
+        optgroup->append_single_option_line("spiral_mode_walls", "others_settings_special_mode#spiral-vase");
+        optgroup->append_single_option_line("spiral_mode_solid", "others_settings_special_mode#spiral-vase");
+        optgroup->append_single_option_line("spiral_mode_blend_length", "others_settings_special_mode#spiral-vase");
         optgroup->append_single_option_line("spiral_mode_smooth", "others_settings_special_mode#smooth-spiral");
         optgroup->append_single_option_line("spiral_mode_max_xy_smoothing", "others_settings_special_mode#max-xy-smoothing");
         optgroup->append_single_option_line("spiral_starting_flow_ratio", "others_settings_special_mode#spiral-starting-flow-ratio");
@@ -3710,6 +3816,7 @@ void TabPrint::update()
     m_config_manipulation.update_print_fff_config(m_config, m_type < Preset::TYPE_COUNT, m_type == Preset::TYPE_PLATE);
 
     update_description_lines();
+    update_support_preset_ui();
     //BBS: GUI refactor
     //Layout();
     m_parent->Layout();
@@ -3743,6 +3850,102 @@ void TabPrint::clear_pages()
 
     m_recommended_thin_wall_thickness_description_line = nullptr;
     m_top_bottom_shell_thickness_explanation = nullptr;
+    m_support_preset_combo = nullptr;
+    m_support_preset_apply_btn = nullptr;
+    m_support_preset_reset_btn = nullptr;
+    m_support_preset_names.clear();
+}
+
+void TabPrint::update_support_preset_ui()
+{
+    if (!m_support_preset_combo || !m_config)
+        return;
+
+    m_updating_support_preset_ui = true;
+
+    std::string current_preset;
+    if (const auto* opt = m_config->option<ConfigOptionString>("support_process_preset"))
+        current_preset = opt->value;
+
+    m_support_preset_combo->Clear();
+    m_support_preset_names.clear();
+    m_support_preset_combo->Append(_L("Inherit (Current Process)"));
+    m_support_preset_names.emplace_back();
+
+    int selected_idx = 0;
+    if (m_preset_bundle) {
+        for (const Preset& preset : m_preset_bundle->prints) {
+            if (!preset.is_visible)
+                continue;
+            if (!preset.is_compatible && preset.name != current_preset)
+                continue;
+            const int idx = int(m_support_preset_names.size());
+            m_support_preset_combo->Append(from_u8(preset.name));
+            m_support_preset_names.push_back(preset.name);
+            if (!current_preset.empty() && preset.name == current_preset)
+                selected_idx = idx;
+        }
+    }
+
+    if (!current_preset.empty() && selected_idx == 0) {
+        selected_idx = int(m_support_preset_names.size());
+        m_support_preset_combo->Append(from_u8(current_preset));
+        m_support_preset_names.push_back(current_preset);
+    }
+
+    m_support_preset_combo->SetSelection(selected_idx);
+    const bool has_preset = !current_preset.empty();
+    if (m_support_preset_apply_btn)
+        m_support_preset_apply_btn->Enable(has_preset);
+    if (m_support_preset_reset_btn)
+        m_support_preset_reset_btn->Enable(has_preset);
+
+    m_updating_support_preset_ui = false;
+}
+
+void TabPrint::apply_support_process_preset(const std::string& preset_name)
+{
+    if (!m_config)
+        return;
+    if (preset_name.empty()) {
+        reset_support_process_preset();
+        return;
+    }
+    if (!m_preset_bundle)
+        return;
+    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name);
+    if (!preset)
+        return;
+
+    SupportPresetScope scope = SupportPresetScope::SpeedsAndDynamics;
+    if (const auto* scope_opt = m_config->option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
+        scope = scope_opt->value;
+
+    wxGetApp().plater()->take_snapshot((boost::format("Apply Support Process Preset %s") % preset_name).str());
+    apply_support_preset_to_config(*m_config, preset->config, scope, preset->name);
+    if (m_presets)
+        apply_support_preset_to_config(m_presets->get_edited_preset().config, preset->config, scope, preset->name);
+
+    reload_config();
+    update();
+    update_changed_ui();
+    wxGetApp().mainframe->on_config_changed(m_config);
+}
+
+void TabPrint::reset_support_process_preset()
+{
+    if (!m_config)
+        return;
+
+    wxGetApp().plater()->take_snapshot(std::string("Reset Support Process Preset"));
+    reset_support_preset_on_config(*m_config);
+    if (m_presets)
+        reset_support_preset_on_config(m_presets->get_edited_preset().config);
+
+    reload_config();
+    update();
+    update_changed_ui();
+    wxGetApp().mainframe->on_config_changed(m_config);
 }
 
 //BBS: GUI refactor
@@ -3848,8 +4051,10 @@ void TabPrintModel::update_model_config()
         return;
     }
     m_config->apply(*m_parent_tab->m_config);
-    if (m_type != Preset::TYPE_PLATE) {
+    m_prints.get_selected_preset().config.apply(*m_parent_tab->m_config);
+    if (m_type != Preset::TYPE_PLATE && wxGetApp().plate_tab) {
         m_config->apply_only(*wxGetApp().plate_tab->get_config(), plate_keys);
+        m_prints.get_selected_preset().config.apply_only(*wxGetApp().plate_tab->get_config(), plate_keys);
     }
     m_null_keys.clear();
     if (!m_object_configs.empty()) {
@@ -4037,14 +4242,19 @@ void TabPrintModel::on_value_change(const std::string& opt_id, const boost::any&
             for (auto config : m_object_configs) {
                 auto opt  = config.second->option(opt_key);
                 if (opt) {
-                    auto opt2 = opt->clone();
-                    dynamic_cast<ConfigOptionVectorBase *>(opt2)->resize(tab_opt->size());
-                    dynamic_cast<ConfigOptionVectorBase *>(opt2)->set_at(null_vecs[tab_opt->type()], opt_index, 0);
-                    if (opt2->is_nil()) {
-                        delete opt2;
+                    auto it_null = tab_opt ? null_vecs.find(tab_opt->type()) : null_vecs.end();
+                    if (it_null == null_vecs.end()) {
                         config.second->erase(opt_key);
                     } else {
-                        config.second->set_key_value(opt_key, opt2);
+                        auto opt2 = opt->clone();
+                        dynamic_cast<ConfigOptionVectorBase *>(opt2)->resize(tab_opt->size());
+                        dynamic_cast<ConfigOptionVectorBase *>(opt2)->set_at(it_null->second, opt_index, 0);
+                        if (opt2->is_nil()) {
+                            delete opt2;
+                            config.second->erase(opt_key);
+                        } else {
+                            config.second->set_key_value(opt_key, opt2);
+                        }
                     }
                 }
             }
@@ -4057,10 +4267,15 @@ void TabPrintModel::on_value_change(const std::string& opt_id, const boost::any&
         } else {
             for (auto config : m_object_configs) {
                 auto opt = config.second->option(opt_key);
-                auto opt2 = opt ? opt->clone() : null_vecs[tab_opt->type()]->clone();
-                dynamic_cast<ConfigOptionVectorBase *>(opt2)->resize(tab_opt->size());
-                dynamic_cast<ConfigOptionVectorBase *>(opt2)->set_at(tab_opt, opt_index, opt_index);
-                config.second->set_key_value(opt_key, opt2);
+                auto it_null = tab_opt ? null_vecs.find(tab_opt->type()) : null_vecs.end();
+                if (it_null == null_vecs.end()) {
+                    config.second->apply_only(*m_config, {opt_key});
+                } else {
+                    auto opt2 = opt ? opt->clone() : it_null->second->clone();
+                    dynamic_cast<ConfigOptionVectorBase *>(opt2)->resize(tab_opt->size());
+                    dynamic_cast<ConfigOptionVectorBase *>(opt2)->set_at(tab_opt, opt_index, opt_index);
+                    config.second->set_key_value(opt_key, opt2);
+                }
             }
         }
         m_all_keys = concat(m_all_keys, {opt_id2});
@@ -4075,6 +4290,8 @@ void TabPrintModel::on_value_change(const std::string& opt_id, const boost::any&
         notify_changed(config.first);
     }
     wxGetApp().params_panel()->notify_object_config_changed();
+    if (opt_key == "print_sequence" && wxGetApp().obj_list())
+        wxGetApp().obj_list()->validate_sequential_print_order();
 }
 
 void TabPrintModel::reload_config()
@@ -4330,10 +4547,344 @@ void TabPrintPlate::update_custom_dirty(std::vector<std::string> &dirty_options,
     }
 }
 
+static std::vector<std::string> object_process_options()
+{
+    std::vector<std::string> keys;
+    const std::vector<std::string>& all_print_opts = Preset::print_options();
+    keys.reserve(all_print_opts.size());
+    for (const std::string& key : all_print_opts) {
+        if (key == "inherits" || key == "compatible_printers" ||
+            key == "compatible_printers_condition" || key == "plugins")
+            continue;
+        keys.push_back(key);
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+static const std::vector<std::string>& standard_object_options()
+{
+    static const std::vector<std::string> keys = concat(PrintObjectConfig().keys(), PrintRegionConfig().keys());
+    return keys;
+}
+
 TabPrintObject::TabPrintObject(ParamsPanel* parent) :
-    TabPrintModel(parent, concat(PrintObjectConfig().keys(), PrintRegionConfig().keys()))
+    TabPrintModel(parent, object_process_options())
 {
     m_parent_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
+}
+
+void TabPrintObject::build()
+{
+    TabPrintModel::build();
+
+    const std::vector<std::string>& std_keys = standard_object_options();
+    for (auto& p : m_pages) {
+        for (auto& g : p->m_optgroups) {
+            g->set_option_mode_if([&std_keys](std::string const& key) {
+                return !std::binary_search(std_keys.begin(), std_keys.end(), key);
+            }, comGodmode);
+        }
+    }
+
+    create_preset_override_bar();
+}
+
+void TabPrintObject::create_preset_override_bar()
+{
+    m_preset_override_panel = new wxPanel(this, wxID_ANY);
+    m_preset_override_panel->SetBackgroundColour(GetBackgroundColour());
+
+    auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+
+    m_preset_override_label = new ::Label(m_preset_override_panel, _L("Process preset:"));
+    m_preset_override_label->SetFont(Label::Body_13);
+
+    m_preset_override_combo = new ::ComboBox(
+        m_preset_override_panel, wxID_ANY, wxEmptyString, wxDefaultPosition,
+        wxSize(FromDIP(140), -1), 0, nullptr, wxCB_READONLY);
+    m_preset_override_combo->SetToolTip(_L("Override this object or assembly with a full process preset (Godmode)."));
+
+    m_preset_override_reset_btn = new ScalableButton(m_preset_override_panel, wxID_ANY, "undo");
+    m_preset_override_reset_btn->SetToolTip(_L("Reset process preset override to inherit global process settings"));
+    m_scaled_buttons.push_back(m_preset_override_reset_btn);
+
+    sizer->Add(m_preset_override_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(SidebarProps::ElementSpacing()));
+    sizer->Add(m_preset_override_combo, 1, wxALIGN_CENTER_VERTICAL);
+    sizer->Add(m_preset_override_reset_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
+    m_preset_override_panel->SetSizer(sizer);
+
+    m_preset_override_combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) {
+        if (m_updating_preset_override_ui)
+            return;
+        const int sel = m_preset_override_combo->GetSelection();
+        if (sel < 0 || size_t(sel) >= m_preset_override_names.size())
+            return;
+        if (sel > 0 && m_preset_override_names[sel].empty())
+            return; // "<Multiple presets>" placeholder
+        apply_process_preset_override(m_preset_override_names[sel]);
+    });
+
+    m_preset_override_reset_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        apply_process_preset_override(std::string());
+    });
+
+    if (m_main_sizer) {
+        m_main_sizer->Insert(0, m_preset_override_panel, 0,
+            wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(SidebarProps::ContentMarginV()));
+    }
+
+    wxGetApp().UpdateDarkUI(m_preset_override_panel);
+    wxGetApp().UpdateDarkUI(m_preset_override_label);
+    wxGetApp().UpdateDarkUI(m_preset_override_combo);
+
+    m_preset_override_panel->Show(m_mode >= comGodmode);
+}
+
+void TabPrintObject::update_preset_override_ui()
+{
+    if (!m_preset_override_panel || !m_preset_override_combo)
+        return;
+
+    const bool show_bar = (m_mode >= comGodmode);
+    m_preset_override_panel->Show(show_bar);
+    if (!show_bar)
+        return;
+
+    m_updating_preset_override_ui = true;
+
+    // Determine currently assigned process preset override across selected objects/assemblies
+    bool has_value = false;
+    bool mixed_values = false;
+    std::string current_preset;
+    for (const auto& [obj, cfg] : m_object_configs) {
+        std::string obj_preset;
+        if (const auto* opt = cfg->get().option<ConfigOptionString>("object_process_preset"))
+            obj_preset = opt->value;
+        if (!has_value) {
+            current_preset = obj_preset;
+            has_value = true;
+        } else if (current_preset != obj_preset) {
+            mixed_values = true;
+            break;
+        }
+    }
+
+    m_preset_override_combo->Clear();
+    m_preset_override_names.clear();
+
+    m_preset_override_combo->Append(_L("Inherit (Global)"));
+    m_preset_override_names.emplace_back();
+
+    int selected_idx = 0;
+    if (m_preset_bundle) {
+        for (const Preset& preset : m_preset_bundle->prints) {
+            if (!preset.is_visible)
+                continue;
+            if (!preset.is_compatible && preset.name != current_preset)
+                continue;
+            const int idx = int(m_preset_override_names.size());
+            m_preset_override_combo->Append(from_u8(preset.name));
+            m_preset_override_names.push_back(preset.name);
+            if (!mixed_values && !current_preset.empty() && preset.name == current_preset)
+                selected_idx = idx;
+        }
+    }
+
+    if (mixed_values) {
+        selected_idx = int(m_preset_override_names.size());
+        m_preset_override_combo->Append(_L("<Multiple presets>"));
+        m_preset_override_names.emplace_back();
+    } else if (!current_preset.empty() && selected_idx == 0) {
+        selected_idx = int(m_preset_override_names.size());
+        m_preset_override_combo->Append(from_u8(current_preset));
+        m_preset_override_names.push_back(current_preset);
+    }
+
+    m_preset_override_combo->SetSelection(selected_idx);
+    const bool has_override = mixed_values || !current_preset.empty();
+    if (m_preset_override_reset_btn)
+        m_preset_override_reset_btn->Show(has_override);
+    m_preset_override_panel->Enable(!m_object_configs.empty());
+    m_preset_override_panel->Layout();
+
+    m_updating_preset_override_ui = false;
+}
+
+void TabPrintObject::apply_process_preset_override(const std::string& preset_name)
+{
+    if (m_object_configs.empty())
+        return;
+
+    if (preset_name.empty()) {
+        reset_model_config();
+        return;
+    }
+
+    if (!m_preset_bundle)
+        return;
+
+    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name);
+    if (!preset)
+        return;
+
+    wxGetApp().plater()->take_snapshot((boost::format("Apply Process Preset Override %s") % preset_name).str());
+
+    for (auto& [obj, cfg] : m_object_configs) {
+        // Clear any previous process key overrides so the chosen preset applies cleanly in full.
+        auto rmkeys = intersect(m_keys, cfg->keys());
+        for (const auto& k : rmkeys)
+            cfg->erase(k);
+
+        // Apply every process setting from the selected preset.
+        for (const std::string& k : m_keys) {
+            if (const ConfigOption* opt = preset->config.option(k))
+                cfg->set_key_value(k, opt->clone());
+        }
+        cfg->set_key_value("object_process_preset", new ConfigOptionString(preset->name));
+        cfg->touch();
+        notify_changed(obj);
+    }
+
+    update_model_config();
+    wxGetApp().params_panel()->notify_object_config_changed();
+    wxGetApp().mainframe->on_config_changed(m_config);
+    if (wxGetApp().obj_list())
+        wxGetApp().obj_list()->validate_sequential_print_order();
+}
+
+void TabPrintObject::update_mode()
+{
+    TabPrintModel::update_mode();
+    update_preset_override_ui();
+    Layout();
+    if (m_parent)
+        m_parent->Layout();
+}
+
+void TabPrintObject::update_model_config()
+{
+    TabPrintModel::update_model_config();
+    update_preset_override_ui();
+}
+
+void TabPrintObject::reset_model_config()
+{
+    if (m_object_configs.empty())
+        return;
+    wxGetApp().plater()->take_snapshot(std::string("Reset Options"));
+    for (auto& [obj, cfg] : m_object_configs) {
+        cfg->erase("object_process_preset");
+        auto rmkeys = intersect(m_keys, cfg->keys());
+        for (const auto& k : rmkeys)
+            cfg->erase(k);
+        cfg->touch();
+        notify_changed(obj);
+    }
+    update_model_config();
+    wxGetApp().params_panel()->notify_object_config_changed();
+    wxGetApp().mainframe->on_config_changed(m_config);
+    if (wxGetApp().obj_list())
+        wxGetApp().obj_list()->validate_sequential_print_order();
+}
+
+void TabPrintModel::apply_support_process_preset(const std::string& preset_name)
+{
+    if (m_object_configs.empty())
+        return;
+    if (preset_name.empty()) {
+        reset_support_process_preset();
+        return;
+    }
+    if (!m_preset_bundle)
+        return;
+    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name);
+    if (!preset)
+        return;
+
+    SupportPresetScope scope = SupportPresetScope::SpeedsAndDynamics;
+    if (const auto* scope_opt = m_config->option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
+        scope = scope_opt->value;
+
+    wxGetApp().plater()->take_snapshot((boost::format("Apply Support Process Preset %s") % preset_name).str());
+
+    DynamicPrintConfig patched;
+    apply_support_preset_to_config(patched, preset->config, scope, preset->name);
+
+    for (auto& [obj, cfg] : m_object_configs) {
+        for (const std::string& k : patched.keys()) {
+            if (!has_key(k))
+                continue;
+            if (const ConfigOption* opt = patched.option(k))
+                cfg->set_key_value(k, opt->clone());
+        }
+        cfg->touch();
+        notify_changed(obj);
+    }
+
+    update_model_config();
+    wxGetApp().params_panel()->notify_object_config_changed();
+    wxGetApp().mainframe->on_config_changed(m_config);
+}
+
+void TabPrintModel::reset_support_process_preset()
+{
+    if (m_object_configs.empty())
+        return;
+
+    wxGetApp().plater()->take_snapshot(std::string("Reset Support Process Preset"));
+
+    static const std::vector<std::string> reset_keys = {
+        "support_process_preset",
+        "support_process_preset_scope",
+        "support_acceleration",
+        "support_interface_acceleration",
+        "support_jerk",
+        "support_max_volumetric_speed",
+        "dont_slow_down_support",
+        "support_speed",
+        "support_interface_speed",
+        "small_support_perimeter_speed",
+        "small_support_perimeter_threshold",
+        "support_line_width",
+        "support_flow_ratio",
+        "independent_support_layer_height",
+    };
+
+    for (auto& [obj, cfg] : m_object_configs) {
+        for (const std::string& k : reset_keys)
+            cfg->erase(k);
+        cfg->touch();
+        notify_changed(obj);
+    }
+
+    update_model_config();
+    wxGetApp().params_panel()->notify_object_config_changed();
+    wxGetApp().mainframe->on_config_changed(m_config);
+}
+
+void TabPrintObject::msw_rescale()
+{
+    TabPrintModel::msw_rescale();
+    if (m_preset_override_combo)
+        m_preset_override_combo->Rescale();
+    if (m_preset_override_panel)
+        m_preset_override_panel->Layout();
+}
+
+void TabPrintObject::sys_color_changed()
+{
+    TabPrintModel::sys_color_changed();
+    if (m_preset_override_panel) {
+        m_preset_override_panel->SetBackgroundColour(GetBackgroundColour());
+        wxGetApp().UpdateDarkUI(m_preset_override_panel);
+    }
+    if (m_preset_override_label)
+        wxGetApp().UpdateDarkUI(m_preset_override_label);
+    if (m_preset_override_combo) {
+        m_preset_override_combo->Rescale();
+        wxGetApp().UpdateDarkUI(m_preset_override_combo);
+    }
 }
 
 void TabPrintObject::notify_changed(ObjectBase * object)
@@ -4449,6 +5000,25 @@ void Tab::edit_custom_gcode(const t_config_option_key& opt_key)
         // handler, so the reserved keyword check has to run here as it does when editing in place.
         validate_custom_gcodes_was_shown = !validate_custom_gcode(custom_gcode_group_title(m_active_page, opt_key), edited_gcode);
         set_custom_gcode(opt_key, edited_gcode);
+        update_dirty();
+        update();
+    }
+}
+
+void TabPrinter::open_start_sequence_studio()
+{
+    DynamicPrintConfig snapshot;
+    if (wxGetApp().preset_bundle)
+        snapshot = wxGetApp().preset_bundle->full_config();
+    if (m_config)
+        snapshot.apply(*m_config, true);
+
+    const StartSequencePrinterMeta meta = extract_start_sequence_printer_meta(snapshot);
+    StartSequenceStudioDialog dlg(this, get_custom_gcode("machine_start_gcode"), std::move(snapshot), meta);
+    if (dlg.ShowModal() == wxID_OK) {
+        const std::string edited_gcode = dlg.get_edited_gcode();
+        validate_custom_gcodes_was_shown = !validate_custom_gcode(custom_gcode_group_title(m_active_page, "machine_start_gcode"), edited_gcode);
+        set_custom_gcode("machine_start_gcode", edited_gcode);
         update_dirty();
         update();
     }
@@ -4799,8 +5369,9 @@ void TabFilament::build()
 
         optgroup->append_single_option_line("filament_density", "material_basic_information#density");
         optgroup->append_single_option_line("filament_shrink", "material_basic_information#shrinkage-xy");
+        optgroup->append_single_option_line("filament_shrinkage_compensation_x", "material_basic_information#shrinkage-x");
+        optgroup->append_single_option_line("filament_shrinkage_compensation_y", "material_basic_information#shrinkage-y");
         optgroup->append_single_option_line("filament_shrinkage_compensation_z", "material_basic_information#shrinkage-z");
-        optgroup->append_single_option_line("filament_cost", "material_basic_information#price");
         //BBS
         optgroup->append_single_option_line("temperature_vitrification", "material_basic_information#softening-temperature");
         optgroup->append_single_option_line("idle_temperature", "material_basic_information#idle-temperature");
@@ -5140,6 +5711,10 @@ void TabFilament::build()
         optgroup->append_single_option_line(option, "material_dependencies#process-condition");
 
     page = add_options_page(L("Notes"), "custom-gcode_note"); // ORCA: icon only visible on placeholders
+        optgroup = page->new_optgroup(L("Filament Cost"), L"param_information");
+        optgroup->append_single_option_line("filament_cost", "material_basic_information#price");
+        optgroup->append_single_option_line("filament_cost_currency");
+
         optgroup = page->new_optgroup(L("Notes"),"note", 0);
         optgroup->label_width = 0;
         option = optgroup->get_option("filament_notes");
@@ -5550,6 +6125,8 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("support_multi_bed_types", "printer_basic_information_printable_space#support-multi-bed-types");
         optgroup->append_single_option_line("best_object_pos", "printer_basic_information_printable_space#best-object-position");
         optgroup->append_single_option_line("z_offset", "printer_basic_information_printable_space#z-offset");
+        optgroup->append_single_option_line("printer_shrinkage_compensation_x", "printer_basic_information_printable_space#x-axis-shrinkage");
+        optgroup->append_single_option_line("printer_shrinkage_compensation_y", "printer_basic_information_printable_space#y-axis-shrinkage");
         optgroup->append_single_option_line("preferred_orientation", "printer_basic_information_printable_space#preferred-orientation");
 
         optgroup = page->new_optgroup(L("Advanced"), L"param_advanced");
@@ -5714,6 +6291,20 @@ void TabPrinter::build_fff()
             validate_custom_gcode_cb(this, optgroup_title, opt_key, value);
         };
         optgroup->edit_custom_gcode = edit_custom_gcode_fn;
+        {
+            Line studio_line{ L("Start Sequence Studio"), L("Open the interactive Bambu Lab A1 Start Sequence Studio, 3D bedslinger simulator, and hardware safety linter.") };
+            studio_line.widget = [this](wxWindow* parent) {
+                auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+                Button* studio_btn = new Button(parent, _L("Sequence Studio & 3D Sim") + dots, "param_start_studio");
+                studio_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+                studio_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+                    this->open_start_sequence_studio();
+                });
+                sizer->Add(studio_btn, 0, wxALIGN_CENTER_VERTICAL);
+                return sizer;
+            };
+            optgroup->append_line(studio_line);
+        }
         option = optgroup->get_option("machine_start_gcode");
         option.opt.full_width = true;
         option.opt.is_code = true;
@@ -5830,6 +6421,11 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line(option, "printer_machine_gcode#template-custom-g-code");
 
     page = add_options_page(L("Notes"), "custom-gcode_note"); // ORCA: icon only visible on placeholders
+        optgroup = page->new_optgroup(L("Electricity & Consumption Cost"), L"param_information");
+        optgroup->append_single_option_line("printer_power_consumption");
+        optgroup->append_single_option_line("printer_electricity_cost");
+        optgroup->append_single_option_line("printer_cost_currency");
+
         optgroup = page->new_optgroup(L("Notes"), "note", 0);
         option = optgroup->get_option("printer_notes");
         option.opt.full_width = true;

@@ -25,6 +25,7 @@
 #include <unordered_map>
 
 #include "SupportCommon.hpp"
+#include "EngineeredRaft.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/Slicing.hpp"
@@ -504,6 +505,18 @@ SupportGeneratorLayersPtr generate_raft_base(
             // Merge the untrimmed columns base with the expanded raft interface, to be used for the support base and interface.
             base = union_(base, interface_polygons);
         }
+        // Engineered anti-warp raft shaping (rounded corners or circular footprint).
+        const bool   raft_circular     = object.config().raft_circular.value;
+        const double raft_corner_r     = object.config().raft_corner_radius.value;
+        const bool   shape_raft        = raft_circular || raft_corner_r > EPSILON;
+        if (shape_raft) {
+            base               = FFFSupport::shape_raft_footprint(base, raft_circular, raft_corner_r);
+            interface_polygons = FFFSupport::shape_raft_footprint(interface_polygons, raft_circular, raft_corner_r);
+            if (!first_layer.empty())
+                first_layer    = FFFSupport::shape_raft_footprint(first_layer, raft_circular, raft_corner_r);
+            if (contacts != nullptr && !contacts->polygons.empty())
+                contacts->polygons = FFFSupport::shape_raft_footprint(contacts->polygons, raft_circular, raft_corner_r);
+        }
         // Do not add the raft contact layer, only add the raft layers below the contact layer.
         // Insert the 1st layer.
         {
@@ -513,7 +526,18 @@ SupportGeneratorLayersPtr generate_raft_base(
             new_layer.height  = slicing_params.first_print_layer_height;
             new_layer.bottom_z = 0.;
             first_layer = union_(std::move(first_layer), base);
-            new_layer.polygons = inflate_factor_1st_layer > 0 ? expand(first_layer, inflate_factor_1st_layer) : first_layer;
+            Polygons layer1_polys = inflate_factor_1st_layer > 0 ? expand(first_layer, inflate_factor_1st_layer) : first_layer;
+            if (shape_raft)
+                layer1_polys = FFFSupport::shape_raft_footprint(layer1_polys, raft_circular, raft_corner_r);
+            // First-layer stress-relief cutouts (Layer 1 ONLY; layers 2+ remain solid and bridge cleanly over).
+            if (object.config().raft_first_layer_relief.value != rflrNone) {
+                layer1_polys = FFFSupport::apply_raft_first_layer_relief(
+                    layer1_polys,
+                    object.config().raft_first_layer_relief.value,
+                    object.config().raft_first_layer_relief_margin.value,
+                    object.config().raft_first_layer_relief_slot_width.value);
+            }
+            new_layer.polygons = std::move(layer1_polys);
         }
         // Insert the base layers.
         for (size_t i = 1; i < slicing_params.base_raft_layers; ++ i) {
@@ -537,7 +561,32 @@ SupportGeneratorLayersPtr generate_raft_base(
             //FIXME misusing contact_polygons for support columns.
             new_layer.contact_polygons = std::make_unique<Polygons>(columns);
         }
+        // Topmost contact layer style (breakaway zipper struts or velcro contact rows),
+        // applied AFTER full raft base/interface layers have been built underneath.
+        if (contacts != nullptr && !contacts->polygons.empty() && object.config().raft_contact_style.value != rcsStandard) {
+            const Polygons model_footprint = object.layers().empty() ? Polygons() : to_polygons(object.layers().front()->lslices);
+            contacts->polygons = FFFSupport::apply_raft_contact_style(
+                contacts->polygons,
+                model_footprint,
+                object.config().raft_contact_style.value,
+                object.config().raft_strut_width.value,
+                object.config().raft_strut_spacing.value);
+        }
     } else {
+        // Single-layer raft: apply engineered footprint shaping & layer-1 stress relief directly to the single raft contact layer.
+        if (slicing_params.raft_layers() == 1 && contacts != nullptr && !contacts->polygons.empty()) {
+            const bool   raft_circular = object.config().raft_circular.value;
+            const double raft_corner_r = object.config().raft_corner_radius.value;
+            if (raft_circular || raft_corner_r > EPSILON)
+                contacts->polygons = FFFSupport::shape_raft_footprint(contacts->polygons, raft_circular, raft_corner_r);
+            if (object.config().raft_first_layer_relief.value != rflrNone) {
+                contacts->polygons = FFFSupport::apply_raft_first_layer_relief(
+                    contacts->polygons,
+                    object.config().raft_first_layer_relief.value,
+                    object.config().raft_first_layer_relief_margin.value,
+                    object.config().raft_first_layer_relief_slot_width.value);
+            }
+        }
         if (columns_base != nullptr) {
             // Expand the bases of the support columns in the 1st layer.
             Polygons &raft     = columns_base->polygons;

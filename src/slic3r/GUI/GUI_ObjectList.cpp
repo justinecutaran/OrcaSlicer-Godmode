@@ -21,6 +21,10 @@
 #include "GLCanvas3D.hpp"
 #include "Selection.hpp"
 #include "PartPlate.hpp"
+#include "SequentialPrintClearance.hpp"
+#include "Field.hpp"
+#include "libslic3r/ClipperUtils.hpp"
+#include "libslic3r/Print.hpp"
 #include "format.hpp"
 #include "NotificationManager.hpp"
 #include "MsgDialog.hpp"
@@ -2055,6 +2059,16 @@ void ObjectList::OnDropPossible(wxDataViewEvent &event)
     if (!can_drop(item, src_obj_id, src_plate, dest_obj_id, dest_plate)) {
         event.Veto();
         m_prevent_list_events = false;
+        if (m_last_drag_hover_dest_id != -1) {
+            m_last_drag_hover_dest_id = -1;
+            validate_sequential_print_order();
+        }
+        return;
+    }
+
+    if ((m_dragged_data.type() & itObject) && dest_obj_id != m_last_drag_hover_dest_id) {
+        m_last_drag_hover_dest_id = dest_obj_id;
+        validate_sequential_print_order(src_obj_id, dest_obj_id);
     }
 }
 
@@ -2067,6 +2081,8 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
     {
         event.Veto();
         m_dragged_data.clear();
+        m_last_drag_hover_dest_id = -1;
+        validate_sequential_print_order();
         return;
     }
 
@@ -2101,6 +2117,8 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
 
         partplate_list.reload_all_objects(false, src_plate);
         changed_object(src_obj_id);
+        m_last_drag_hover_dest_id = -1;
+        validate_sequential_print_order();
     }
     else if (m_dragged_data.type() & itVolume) {
         int from_volume_id = m_dragged_data.sub_obj_idx();
@@ -2152,6 +2170,315 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
 
     m_dragged_data.clear();
 
+    wxGetApp().plater()->set_current_canvas_as_dirty();
+}
+
+void ObjectList::validate_sequential_print_order(int tentative_src_obj_id, int tentative_dest_obj_id)
+{
+    if (!m_objects || wxGetApp().is_closing() || !wxGetApp().plater())
+        return;
+
+    Plater *plater = wxGetApp().plater();
+    PartPlate *plate = plater->get_partplate_list().get_curr_plate();
+    const Print *fff_print = &plater->fff_print();
+    const DynamicPrintConfig *cfg = plater->config();
+    if (!plate || !cfg) {
+        if (m_seq_order_status_cb)
+            m_seq_order_status_cb(false, true, false, wxEmptyString);
+        return;
+    }
+
+    const PrintSequence plate_seq = plate->get_real_print_seq();
+    auto effective_seq = [plate_seq](const ModelObject *mo) -> PrintSequence {
+        if (mo->config.has("print_sequence")) {
+            const PrintSequence s = mo->config.get().opt_enum<PrintSequence>("print_sequence");
+            if (s != PrintSequence::ByDefault)
+                return s;
+        }
+        return plate_seq;
+    };
+
+    bool has_mixed_seq = (fff_print != nullptr && fff_print->has_mixed_print_sequence());
+    if (!has_mixed_seq) {
+        for (size_t obj_idx = 0; obj_idx < m_objects->size(); ++obj_idx) {
+            const ModelObject *mo = (*m_objects)[obj_idx];
+            if (effective_seq(mo) == plate_seq)
+                continue;
+            for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx) {
+                if (mo->instances[inst_idx]->is_printable() && plate->contain_instance(int(obj_idx), int(inst_idx))) {
+                    has_mixed_seq = true;
+                    break;
+                }
+            }
+            if (has_mixed_seq)
+                break;
+        }
+    }
+
+    const bool seq_active = (plate_seq == PrintSequence::ByObject) || has_mixed_seq;
+    if (!seq_active) {
+        if (m_seq_order_status_cb)
+            m_seq_order_status_cb(false, true, false, wxEmptyString);
+        return;
+    }
+
+    const bool is_preview = (tentative_src_obj_id >= 0 && tentative_dest_obj_id >= 0 &&
+                             tentative_src_obj_id != tentative_dest_obj_id &&
+                             size_t(tentative_src_obj_id) < m_objects->size() &&
+                             size_t(tentative_dest_obj_id) < m_objects->size());
+
+    std::vector<int> ordered_obj_ids(m_objects->size());
+    for (size_t i = 0; i < m_objects->size(); ++i)
+        ordered_obj_ids[i] = int(i);
+
+    if (is_preview) {
+        const int delta = tentative_dest_obj_id < tentative_src_obj_id ? -1 : 1;
+        for (int id = tentative_src_obj_id; id != tentative_dest_obj_id; id += delta)
+            std::swap(ordered_obj_ids[id], ordered_obj_ids[id + delta]);
+    }
+
+    const double clearance_radius = cfg->opt_float("extruder_clearance_radius");
+    const double nozzle_height    = cfg->opt_float("nozzle_height");
+    const double height_to_lid    = cfg->opt_float("extruder_clearance_height_to_lid");
+    const double height_to_rod    = cfg->opt_float("extruder_clearance_height_to_rod");
+    const double printable_height = cfg->opt_float("printable_height");
+
+    double short_skirt_offset = 0.0;
+    double full_skirt_offset  = 0.0;
+    bool   tall_skirt         = false;
+    if (fff_print != nullptr && fff_print->config().skirt_loops > 0 && fff_print->config().skirt_type == stPerObject && !fff_print->objects().empty()) {
+        const auto &pc = fff_print->config();
+        const float max_nozzle_diameter = *std::max_element(pc.nozzle_diameter.values.begin(), pc.nozzle_diameter.values.end());
+        const float max_layer_height    = *std::max_element(pc.max_layer_height.values.begin(), pc.max_layer_height.values.end());
+        const float line_width          = pc.initial_layer_line_width.get_abs_value(max_nozzle_diameter);
+        const float object_skirt_width  = fff_print->skirt_flow().width() + (pc.skirt_loops - 1) * fff_print->skirt_flow().spacing();
+        short_skirt_offset = pc.skirt_distance + object_skirt_width;
+        tall_skirt         = (pc.skirt_height * max_layer_height >= nozzle_height);
+        if (pc.draft_shield == dsEnabled || pc.skirt_height * max_layer_height > nozzle_height)
+            full_skirt_offset = pc.skirt_distance + line_width;
+        else if (pc.skirt_distance + object_skirt_width > clearance_radius / 2.0)
+            full_skirt_offset = (pc.skirt_distance + object_skirt_width - clearance_radius / 2.0);
+    }
+
+    const float  short_half  = float(scale_(std::max(0.5 * MAX_OUTER_NOZZLE_DIAMETER, short_skirt_offset) - 0.1));
+    const float  full_half   = float(scale_(0.5 * clearance_radius + full_skirt_offset - 0.1));
+    const double miter_limit = scale_(0.1);
+
+    auto offset_union = [miter_limit](const Polygons &src, float delta) -> Polygons {
+        if (src.empty())
+            return {};
+        Polygons grown = union_(offset(src, delta, jtRound, miter_limit));
+        return grown.empty() ? src : grown;
+    };
+
+    // Assign sequential group IDs matching Print::build_print_sequence_groups().
+    int next_group_id = 0;
+    int shared_by_layer_group_id = -1;
+    std::map<const ModelObject*, int> object_by_layer_group_id;
+
+    std::vector<SequentialOrderCheckItem> items;
+    int seq_order = 0;
+    for (int obj_idx : ordered_obj_ids) {
+        ModelObject *mo = (*m_objects)[obj_idx];
+        const PrintSequence obj_seq = effective_seq(mo);
+        for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx) {
+            ModelInstance *mi = mo->instances[inst_idx];
+            if (!mi->is_printable() || !plate->contain_instance(obj_idx, int(inst_idx)))
+                continue;
+            if (!is_preview)
+                mi->arrange_order = ++seq_order;
+
+            int group_id = -1;
+            if (plate_seq == PrintSequence::ByObject) {
+                if (obj_seq == PrintSequence::ByLayer) {
+                    auto it = object_by_layer_group_id.find(mo);
+                    if (it == object_by_layer_group_id.end()) {
+                        group_id = next_group_id++;
+                        object_by_layer_group_id.emplace(mo, group_id);
+                    } else {
+                        group_id = it->second;
+                    }
+                } else {
+                    group_id = next_group_id++;
+                }
+            } else {
+                if (obj_seq == PrintSequence::ByObject) {
+                    group_id = next_group_id++;
+                } else {
+                    if (shared_by_layer_group_id < 0)
+                        shared_by_layer_group_id = next_group_id++;
+                    group_id = shared_by_layer_group_id;
+                }
+            }
+
+            // Build per-volume footprints and heights so multi-part assemblies do not bridge
+            // empty concave space with a single global convex hull.
+            const Transform3d mi_mat = mi->get_matrix();
+            const Transform3d mi_no_offset = mi->get_matrix_no_offset();
+            Polygons raw_all;
+            Polygons raw_short;
+            Polygons raw_tall;
+            BoundingBox raw_bbox;
+            for (const ModelVolume *v : mo->volumes) {
+                if (!v->is_model_part())
+                    continue;
+                const Polygon &vol_hull = v->get_convex_hull_2d(mi_mat);
+                if (vol_hull.points.empty())
+                    continue;
+                const Transform3d mv = mi_no_offset * v->get_matrix();
+                const TriangleMesh &hull3d = v->get_convex_hull();
+                double vol_max_z = -DBL_MAX;
+                for (const stl_triangle_vertex_indices &facet : hull3d.its.indices)
+                    for (int k = 0; k < 3; ++k)
+                        vol_max_z = std::max(vol_max_z, (mv * hull3d.its.vertices[facet[k]].cast<double>()).z());
+                vol_max_z = (vol_max_z == -DBL_MAX) ? 0.0 : (vol_max_z + mi->get_offset(Z));
+
+                raw_all.push_back(vol_hull);
+                raw_bbox.merge(vol_hull.bounding_box());
+                if (!tall_skirt && vol_max_z < nozzle_height)
+                    raw_short.push_back(vol_hull);
+                else
+                    raw_tall.push_back(vol_hull);
+            }
+
+            const double inst_max_z = mo->get_instance_max_z(inst_idx);
+            if (raw_all.empty()) {
+                Polygon fallback = mo->convex_hull_2d(mi_mat);
+                raw_bbox = fallback.bounding_box();
+                raw_all.push_back(fallback);
+                if (!tall_skirt && inst_max_z < nozzle_height)
+                    raw_short.push_back(fallback);
+                else
+                    raw_tall.push_back(fallback);
+            }
+
+            Polygons short_hulls = offset_union(raw_all, short_half);
+            Polygons full_hulls  = offset_union(raw_all, full_half);
+            Polygons obs_short   = raw_tall.empty() ? short_hulls : offset_union(raw_short, short_half);
+            Polygons obs_full    = raw_short.empty() ? full_hulls : offset_union(raw_tall, full_half);
+
+            SequentialOrderCheckItem item;
+            item.object_idx           = obj_idx;
+            item.name                 = mo->name;
+            item.instance_height      = inst_max_z;
+            item.hull_polygon         = !full_hulls.empty() ? full_hulls.front() : raw_all.front();
+            item.bounding_box         = get_extents(full_hulls);
+            item.group_id             = group_id;
+            item.short_hulls          = std::move(short_hulls);
+            item.full_hulls           = std::move(full_hulls);
+            item.obstacle_short_hulls = std::move(obs_short);
+            item.obstacle_full_hulls  = std::move(obs_full);
+            item.raw_bounding_box     = raw_bbox;
+            item.rod_y_inflate        = coord_t(std::max(0.f, full_half));
+            items.push_back(std::move(item));
+        }
+    }
+
+    const SequentialOrderValidationResult res = Slic3r::GUI::validate_sequential_print_order(
+        items, printable_height, height_to_lid, height_to_rod);
+
+    if (GLCanvas3D *canvas = plater->get_view3D_canvas3D(); canvas != nullptr && !items.empty()) {
+        canvas->set_sequential_print_clearance_visible(true);
+        canvas->set_sequential_print_clearance_render_fill(false);
+        canvas->set_sequential_print_clearance_polygons(res.clearance_polygons, res.height_polygons);
+        if (!is_preview)
+            canvas->invalidate_sequential_print_clearance_cache();
+        canvas->set_as_dirty();
+    }
+
+    if (m_seq_order_status_cb) {
+        wxString msg;
+        if (res.valid) {
+            msg = is_preview
+                ? _L("Preview: print order valid — no toolhead collisions")
+                : _L("Print order valid — drag objects to reorder");
+        } else if (res.is_xy_conflict) {
+            msg = format(_L("XY clearance conflict: %1% is too close to %2%"),
+                         from_u8(res.first_issue_object), from_u8(res.blocking_object));
+        } else if (res.is_rod_conflict) {
+            msg = format(_L("Gantry height conflict: %1% (%2% mm > %3% mm rod) before %4%"),
+                         from_u8(res.first_issue_object),
+                         double_to_string(res.offending_height, 1),
+                         double_to_string(res.allowed_height, 1),
+                         from_u8(res.blocking_object));
+        } else {
+            msg = format(_L("Lid height conflict: %1% (%2% mm > %3% mm lid) before %4%"),
+                         from_u8(res.first_issue_object),
+                         double_to_string(res.offending_height, 1),
+                         double_to_string(res.allowed_height, 1),
+                         from_u8(res.blocking_object));
+        }
+        m_seq_order_status_cb(true, res.valid, is_preview, msg);
+    }
+}
+
+void ObjectList::sort_objects_by_height_for_sequential_print()
+{
+    if (!m_objects || m_objects->size() < 2 || wxGetApp().is_closing() || !wxGetApp().plater())
+        return;
+
+    PartPlateList &partplate_list = wxGetApp().plater()->get_partplate_list();
+    const int curr_plate_idx = partplate_list.get_curr_plate_index();
+    PartPlate *plate = partplate_list.get_curr_plate();
+    if (!plate)
+        return;
+
+    std::vector<int> plate_obj_slots;
+    std::vector<std::pair<double, ModelObject*>> objs_with_height;
+    for (size_t i = 0; i < m_objects->size(); ++i) {
+        if (partplate_list.find_instance(int(i), 0) != curr_plate_idx)
+            continue;
+        ModelObject *mo = (*m_objects)[i];
+        double max_z = 0.0;
+        for (size_t inst_idx = 0; inst_idx < mo->instances.size(); ++inst_idx)
+            if (mo->instances[inst_idx]->is_printable())
+                max_z = std::max(max_z, mo->get_instance_max_z(inst_idx));
+        plate_obj_slots.push_back(int(i));
+        objs_with_height.emplace_back(max_z, mo);
+    }
+    if (plate_obj_slots.size() < 2)
+        return;
+
+    std::stable_sort(objs_with_height.begin(), objs_with_height.end(),
+        [](const auto &a, const auto &b) { return a.first < b.first; });
+
+    bool already_sorted = true;
+    for (size_t k = 0; k < plate_obj_slots.size(); ++k) {
+        if ((*m_objects)[plate_obj_slots[k]] != objs_with_height[k].second) {
+            already_sorted = false;
+            break;
+        }
+    }
+    if (already_sorted) {
+        validate_sequential_print_order();
+        return;
+    }
+
+    take_snapshot(_u8L("Sort objects by height"));
+
+    // Move each target object into its sorted slot using the same swap + ReorganizeObjects
+    // sequence as OnDrop so ObjectDataViewModel stays 100% synchronized.
+    for (size_t k = 0; k < plate_obj_slots.size(); ++k) {
+        const int target_slot = plate_obj_slots[k];
+        ModelObject *wanted = objs_with_height[k].second;
+        int cur_slot = -1;
+        for (size_t idx = k; idx < plate_obj_slots.size(); ++idx) {
+            if ((*m_objects)[plate_obj_slots[idx]] == wanted) {
+                cur_slot = plate_obj_slots[idx];
+                break;
+            }
+        }
+        if (cur_slot == -1 || cur_slot == target_slot)
+            continue;
+        const int delta = target_slot < cur_slot ? -1 : 1;
+        for (int id = cur_slot; id != target_slot; id += delta)
+            std::swap((*m_objects)[id], (*m_objects)[id + delta]);
+        m_objects_model->ReorganizeObjects(cur_slot, target_slot);
+    }
+
+    partplate_list.reload_all_objects(false, curr_plate_idx);
+    changed_object(plate_obj_slots.front());
+    validate_sequential_print_order();
     wxGetApp().plater()->set_current_canvas_as_dirty();
 }
 
@@ -3814,6 +4141,8 @@ void ObjectList::part_selection_changed()
 {
     if (wxGetApp().is_closing())
         return;
+
+    validate_sequential_print_order();
 
     if (m_extruder_editor) m_extruder_editor->Hide();
     int obj_idx = -1;

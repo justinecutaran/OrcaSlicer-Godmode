@@ -255,6 +255,7 @@ public:
 	bool				is_activated() { return sizer != nullptr; }
 
 	void remove_option_if(std::function<bool(std::string const &)> const & comp);
+	void set_option_mode_if(std::function<bool(std::string const &)> const & comp, ConfigOptionMode mode);
 protected:
 	std::map<t_config_option_key, Option>	m_options;
     wxWindow*				m_parent {nullptr};

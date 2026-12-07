@@ -529,6 +529,16 @@ private:
     void OnDrop(wxDataViewEvent &event);
     bool can_drop(const wxDataViewItem& item, int& src_obj_id, int& src_plate, int& dest_obj_id, int& dest_plate) const ;
 
+public:
+    using SequentialOrderStatusCallback = std::function<void(bool active, bool valid, bool is_preview, const wxString &message)>;
+    void set_sequential_order_status_callback(SequentialOrderStatusCallback cb) { m_seq_order_status_cb = std::move(cb); }
+    void validate_sequential_print_order(int tentative_src_obj_id = -1, int tentative_dest_obj_id = -1);
+    void sort_objects_by_height_for_sequential_print();
+
+private:
+    SequentialOrderStatusCallback m_seq_order_status_cb;
+    int m_last_drag_hover_dest_id = -1;
+
     void ItemValueChanged(wxDataViewEvent &event);
     // Workaround for entering the column editing mode on Windows. Simulate keyboard enter when another column of the active line is selected.
     void OnStartEditing(wxDataViewEvent &event);

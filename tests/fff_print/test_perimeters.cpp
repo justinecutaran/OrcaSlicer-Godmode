@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include "libslic3r/PrintConfig.hpp"
 #include <cstddef>
 #include "libslic3r/libslic3r.h"
@@ -1726,4 +1727,61 @@ TEST_CASE("Changing the brim updates the wall order of the first layer", "[Perim
     // The change does turn the first layer around.
     REQUIRE(before != fresh);
     CHECK(after == fresh);
+}
+
+TEST_CASE("Merge outer walls keeps one unbroken outer perimeter across a higher-wall modifier", "[Perimeters]")
+{
+    const bool merge_enabled = GENERATE(false, true);
+    const char *wall_generator = GENERATE("classic", "arachne");
+    CAPTURE(merge_enabled, wall_generator);
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "wall_generator", wall_generator },
+        { "wall_loops", 2 },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "top_shell_layers", 0 },
+        { "bottom_shell_layers", 0 },
+        { "sparse_infill_density", 0 },
+    });
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->name = "cube_with_mod";
+    mo->add_volume(cube(20.));
+    ModelVolume *mod = mo->add_volume(make_cube(10., 20., 20.), ModelVolumeType::PARAMETER_MODIFIER);
+    mod->config.set_key_value("wall_loops", new ConfigOptionInt(5));
+    mod->config.set_key_value("merge_outer_walls", new ConfigOptionBool(merge_enabled));
+    mo->add_instance()->set_offset(Vec3d(50., 50., 0.));
+
+    Print print;
+    print.apply(model, config);
+    print.process();
+
+    const PrintObject *po = print.objects().front();
+    const Layer *mid = po->get_layer(int(po->layer_count() / 2));
+
+    int external_loop_count = 0;
+    int internal_loop_count = 0;
+    std::function<void(const ExtrusionEntity*)> count_roles = [&](const ExtrusionEntity *ee) {
+        if (!ee) return;
+        if (auto *coll = dynamic_cast<const ExtrusionEntityCollection*>(ee)) {
+            for (const ExtrusionEntity *child : coll->entities)
+                count_roles(child);
+        } else if (ee->role() == erExternalPerimeter) {
+            ++external_loop_count;
+        } else if (ee->role() == erPerimeter) {
+            ++internal_loop_count;
+        }
+    };
+    for (const LayerRegion *lr : mid->regions())
+        count_roles(&lr->perimeters);
+
+    if (merge_enabled) {
+        CHECK(external_loop_count == 1);
+        CHECK(internal_loop_count >= 4);
+    } else {
+        CHECK(external_loop_count >= 2);
+    }
 }

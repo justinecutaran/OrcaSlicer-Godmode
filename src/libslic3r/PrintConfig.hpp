@@ -134,6 +134,8 @@ enum InfillPattern : int {
     ipCrossHatch, ipTpmsD, ipTpmsFK, ipGyroid,
     ipConcentric, ipSpiralInset, ipHilbertCurve, ipArchimedeanChords, ipOctagramSpiral,
     ipSupportBase, ipConcentricInternal,
+    ipConcentricOutward, ipConcentricInterleaved, ipCornerWavefront, ipBilateralRectilinear, ipConformalMonotonic,
+    ipTrussWall, ipWaveOverhang,
     ipCount,
 };
 
@@ -165,6 +167,7 @@ inline bool is_separable_infill_pattern(InfillPattern pattern)
     case ipHilbertCurve:
     case ipArchimedeanChords:
     case ipOctagramSpiral:
+    case ipTrussWall:
         return true;
     default:
         return false;
@@ -255,6 +258,28 @@ enum class WallDirection
 {
     CounterClockwise,
     Clockwise,
+    Count,
+};
+
+enum class SupportPresetScope
+{
+    SpeedsAndDynamics,
+    FullSupport,
+    Count,
+};
+
+enum class TravelOptMode
+{
+    Distance,
+    TimeAndRetraction,
+    Count,
+};
+
+enum class TravelLayerContinuity
+{
+    Fixed,
+    NearestStart,
+    Alternating,
     Count,
 };
 
@@ -603,6 +628,32 @@ enum CounterboreHoleBridgingOption {
     chbNone, chbBridges, chbFilled
 };
 
+enum ElephantFootProfile {
+    efpLinear,
+    efpQuadratic,
+    efpConvex,
+    efpUniform,
+};
+
+enum OverhangWallOrder {
+    owoDefault,
+    owoInnerOuter,
+    owoOuterInner,
+};
+
+enum RaftFirstLayerRelief {
+    rflrNone,
+    rflrCenterHollow,
+    rflrCrossX,
+    rflrCenterAndCross,
+};
+
+enum RaftContactStyle {
+    rcsStandard,
+    rcsBreakawayStruts,
+    rcsVelcroRows,
+};
+
  enum WipeTowerWallType {
      wtwRectangle = 0,
      wtwCone,
@@ -825,6 +876,10 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(DraftShield)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ForwardCompatibilitySubstitutionRule)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(GCodeThumbnailsFormat)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(CounterboreHoleBridgingOption)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ElephantFootProfile)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(OverhangWallOrder)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RaftFirstLayerRelief)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RaftContactStyle)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(PrintHostType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AuthorizationType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(WipeTowerWallType)
@@ -835,6 +890,9 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(ArcFittingMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SurfaceFillOrder)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(AdaptiveInfillGradient)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportPresetScope)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TravelOptMode)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TravelLayerContinuity)
 
 #undef CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS
 
@@ -1287,6 +1345,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                brim_use_efc_outline))
     ((ConfigOptionEnum<BrimType>,      brim_type))
     ((ConfigOptionFloat,               brim_width))
+    ((ConfigOptionInt,                 brim_height))
     ((ConfigOptionFloat,               leading_brim_length))
     ((ConfigOptionFloat,               extra_brim_width))
     ((ConfigOptionFloat,               brim_ears_detection_length))
@@ -1296,6 +1355,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                bridge_no_support))
     ((ConfigOptionFloat,               elefant_foot_compensation))
     ((ConfigOptionInt,                 elefant_foot_compensation_layers))
+    ((ConfigOptionFloat,               elefant_foot_compensation_height))
+    ((ConfigOptionBool,                elefant_foot_separate_contour_hole))
+    ((ConfigOptionFloat,               elefant_foot_hole_compensation))
+    ((ConfigOptionEnum<ElephantFootProfile>, elefant_foot_compensation_profile))
     ((ConfigOptionPercent,             elefant_foot_layers_density))
     ((ConfigOptionFloat,               max_bridge_length))
     ((ConfigOptionFloatOrPercent,      line_width))
@@ -1309,6 +1372,14 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent,             raft_first_layer_density))
     ((ConfigOptionFloat,               raft_first_layer_expansion))
     ((ConfigOptionInt,                 raft_layers))
+    ((ConfigOptionFloat,               raft_corner_radius))
+    ((ConfigOptionBool,                raft_circular))
+    ((ConfigOptionEnum<RaftFirstLayerRelief>, raft_first_layer_relief))
+    ((ConfigOptionFloat,               raft_first_layer_relief_margin))
+    ((ConfigOptionFloat,               raft_first_layer_relief_slot_width))
+    ((ConfigOptionEnum<RaftContactStyle>, raft_contact_style))
+    ((ConfigOptionFloat,               raft_strut_width))
+    ((ConfigOptionFloat,               raft_strut_spacing))
     ((ConfigOptionEnum<SeamPosition>,  seam_position))
     ((ConfigOptionBool,                staggered_inner_seams))
     ((ConfigOptionFloat,               slice_closing_radius))
@@ -1321,6 +1392,10 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                support_on_build_plate_only))
     ((ConfigOptionBool,                support_critical_regions_only))
     ((ConfigOptionBool,                support_remove_small_overhang))
+    ((ConfigOptionBool,                support_vertical_stability))
+    ((ConfigOptionFloat,               support_stability_min_aspect_ratio))
+    ((ConfigOptionPercent,             support_stability_height_ratio))
+    ((ConfigOptionFloat,               support_stability_buttress_width))
     ((ConfigOptionFloat,               support_top_z_distance))
     ((ConfigOptionFloat,               support_bottom_z_distance))
     ((ConfigOptionInt,                 enforce_support_layers))
@@ -1419,6 +1494,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable,           travel_acceleration))
     ((ConfigOptionFloatsOrPercentsNullable, sparse_infill_acceleration))
     ((ConfigOptionFloatsOrPercentsNullable, internal_solid_infill_acceleration))
+    ((ConfigOptionFloatsNullable,           support_acceleration))
+    ((ConfigOptionFloatsNullable,           support_interface_acceleration))
 
     ((ConfigOptionFloatsNullable,     default_jerk))
     ((ConfigOptionFloatsNullable,     outer_wall_jerk))
@@ -1427,6 +1504,11 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsNullable,     top_surface_jerk))
     ((ConfigOptionFloatsNullable,     initial_layer_jerk))
     ((ConfigOptionFloatsNullable,     travel_jerk))
+    ((ConfigOptionFloatsNullable,     support_jerk))
+    ((ConfigOptionFloat,              support_max_volumetric_speed))
+    ((ConfigOptionBool,               dont_slow_down_support))
+    ((ConfigOptionString,             support_process_preset))
+    ((ConfigOptionEnum<SupportPresetScope>, support_process_preset_scope))
     ((ConfigOptionBool,               precise_z_height))
     ((ConfigOptionFloatsNullable,     default_junction_deviation))
 
@@ -1529,12 +1611,26 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent,              adaptive_infill_interior_density))
     ((ConfigOptionEnum<AdaptiveInfillGradient>, adaptive_infill_gradient))
     ((ConfigOptionBool,                 gyroid_optimized))
+    // Configurable Internal Truss-Wall Infill
+    ((ConfigOptionInt,                  truss_infill_wall_loops))
+    ((ConfigOptionFloat,                truss_infill_angle))
+    ((ConfigOptionFloat,                truss_infill_cell_size))
+    ((ConfigOptionBool,                 truss_infill_chord_ties))
+    ((ConfigOptionBool,                 truss_infill_boundary_wall))
+    ((ConfigOptionBool,                 truss_infill_z_shift))
     // Ironing options
     ((ConfigOptionEnum<IroningType>, ironing_type))
     ((ConfigOptionEnum<InfillPattern>, ironing_pattern))
     ((ConfigOptionPercent, ironing_flow))
     ((ConfigOptionFloat, ironing_spacing))
     ((ConfigOptionFloat, ironing_inset))
+    ((ConfigOptionFloat, ironing_hole_inset))
+    ((ConfigOptionFloat, ironing_elefant_foot_compensation))
+    ((ConfigOptionInt,   ironing_elefant_foot_layers))
+    ((ConfigOptionFloat, ironing_elefant_foot_height))
+    ((ConfigOptionBool,  ironing_elefant_foot_separate_contour_hole))
+    ((ConfigOptionFloat, ironing_elefant_foot_hole_compensation))
+    ((ConfigOptionEnum<ElephantFootProfile>, ironing_elefant_foot_profile))
     ((ConfigOptionFloat, ironing_direction))
     ((ConfigOptionFloat, ironing_speed))
     ((ConfigOptionFloat, ironing_angle))
@@ -1547,12 +1643,15 @@ PRINT_CONFIG_CLASS_DEFINE(
     // Detect bridging perimeters
     ((ConfigOptionBool, detect_overhang_wall))
     ((ConfigOptionBool, unsupported_wall_last))
+    ((ConfigOptionPercent, unsupported_wall_threshold))
+    ((ConfigOptionFloatOrPercent, min_bridge_sliver_width))
     ((ConfigOptionInt, outer_wall_filament_id))
     ((ConfigOptionInt, inner_wall_filament_id))
     ((ConfigOptionFloatOrPercent, inner_wall_line_width))
     ((ConfigOptionFloatsNullable, inner_wall_speed))
     // Total number of perimeters.
     ((ConfigOptionInt, wall_loops))
+    ((ConfigOptionBool, merge_outer_walls))
     ((ConfigOptionBool, alternate_extra_wall))
     ((ConfigOptionFloat, minimum_sparse_infill_area))
     ((ConfigOptionInt, internal_solid_filament_id))
@@ -1614,6 +1713,15 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionBool,                 overhang_reverse))
     ((ConfigOptionBool,                 overhang_reverse_internal_only))
     ((ConfigOptionFloatOrPercent,       overhang_reverse_threshold))
+    ((ConfigOptionEnum<OverhangWallOrder>, overhang_wall_order))
+    ((ConfigOptionFloatOrPercent,       overhang_wall_min_width))
+    ((ConfigOptionFloat,                overhang_wall_min_angle))
+    ((ConfigOptionFloat,                overhang_wall_flow_ratio))
+    ((ConfigOptionBool,                 enable_wave_overhangs))
+    ((ConfigOptionPercent,              wave_overhang_spacing_ratio))
+    ((ConfigOptionFloat,                wave_overhang_max_distance))
+    ((ConfigOptionFloat,                wave_overhang_flow_ratio))
+    ((ConfigOptionFloat,                wave_overhang_speed))
     ((ConfigOptionEnum<CounterboreHoleBridgingOption>, counterbore_hole_bridging))
     ((ConfigOptionEnum<WallSequence>,  wall_sequence))
     ((ConfigOptionBool,                is_infill_first))
@@ -1752,6 +1860,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInts,                filament_extruder_compatibility))
     ((ConfigOptionFloats,              filament_change_length))
     ((ConfigOptionFloats,              filament_cost))
+    ((ConfigOptionStrings,             filament_cost_currency))
     ((ConfigOptionStrings,             default_filament_colour))
     ((ConfigOptionInts,                temperature_vitrification))  //BBS
     ((ConfigOptionFloats,              filament_max_volumetric_speed))
@@ -1990,6 +2099,10 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInts,               additional_fan_full_speed_layer))
     ((ConfigOptionFloats,             first_x_layer_fan_speed))
     ((ConfigOptionBool,               reduce_crossing_wall))
+    ((ConfigOptionEnum<TravelOptMode>,         travel_opt_mode))
+    ((ConfigOptionFloat,                       travel_opt_retract_penalty))
+    ((ConfigOptionEnum<TravelLayerContinuity>, travel_opt_layer_continuity))
+    ((ConfigOptionBool,                        travel_opt_shortcut_detours))
     ((ConfigOptionFloatOrPercent,     max_travel_detour_distance))
     ((ConfigOptionPoints,             printable_area))
     ((ConfigOptionPointsGroups,       extruder_printable_area))
@@ -2084,6 +2197,9 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionBool,               spiral_mode))
     ((ConfigOptionBool,               spiral_mode_smooth))
     ((ConfigOptionFloatOrPercent,     spiral_mode_max_xy_smoothing))
+    ((ConfigOptionInt,                spiral_mode_walls))
+    ((ConfigOptionBool,               spiral_mode_solid))
+    ((ConfigOptionFloat,              spiral_mode_blend_length))
     ((ConfigOptionFloat,              spiral_finishing_flow_ratio))
     ((ConfigOptionFloat,              spiral_starting_flow_ratio))
     ((ConfigOptionInt,                standby_temperature_delta))
@@ -2153,9 +2269,14 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     // BBS: move from PrintObjectConfig
     ((ConfigOptionBool, independent_support_layer_height))
     ((ConfigOptionBool,               combine_brims))
+    ((ConfigOptionBool,               combine_overlapping_supports))
     // SoftFever
     ((ConfigOptionPercents,            filament_shrink))
+    ((ConfigOptionPercents,            filament_shrinkage_compensation_x))
+    ((ConfigOptionPercents,            filament_shrinkage_compensation_y))
     ((ConfigOptionPercents,            filament_shrinkage_compensation_z))
+    ((ConfigOptionPercent,             printer_shrinkage_compensation_x))
+    ((ConfigOptionPercent,             printer_shrinkage_compensation_y))
     ((ConfigOptionBool,                gcode_label_objects))
     ((ConfigOptionBool,                exclude_object))
     ((ConfigOptionFloat,               exclude_object_tolerance))
@@ -2169,6 +2290,9 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionStrings,             filament_notes))
     ((ConfigOptionString,              notes))
     ((ConfigOptionString,              printer_notes))
+    ((ConfigOptionFloat,               printer_power_consumption))
+    ((ConfigOptionFloat,               printer_electricity_cost))
+    ((ConfigOptionString,              printer_cost_currency))
 
     ((ConfigOptionBools,               activate_chamber_temp_control))
     ((ConfigOptionInts ,               chamber_temperature))

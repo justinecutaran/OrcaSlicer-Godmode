@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "../ClipperUtils.hpp"
+#include "../ElephantFootCompensation.hpp"
 #include "../Geometry.hpp"
 #include "../Layer.hpp"
 #include "../Print.hpp"
@@ -33,6 +34,7 @@
 #include "libslic3r/Fill/FillBase.hpp"
 #include "FillAdaptive.hpp"
 #include "FillRectilinear.hpp"
+#include "FillWaveOverhang.hpp"
 #include "FillLightning.hpp"
 #include "FillConcentricInternal.hpp"
 #include "FillTpmsD.hpp"
@@ -313,6 +315,14 @@ struct SurfaceFillParams
     // For Gyroid: when true, use the parameterized "optimized" wave.
     bool gyroid_optimized = false;
 
+    // For Truss Wall infill.
+    int   truss_infill_wall_loops    = 2;
+    float truss_infill_angle         = 45.f;
+    float truss_infill_cell_size     = 0.f;
+    bool  truss_infill_chord_ties    = true;
+    bool  truss_infill_boundary_wall = true;
+    bool  truss_infill_z_shift       = true;
+
     // For TPMS: grade the density from the surface to the interior of the object.
     AdaptiveInfillMode     adaptive_infill_mode          = AdaptiveInfillMode::Disabled;
     float                adaptive_infill_interior_density  = 0.f;
@@ -360,6 +370,12 @@ struct SurfaceFillParams
 		RETURN_COMPARE_NON_EQUAL(skin_infill_depth);
         RETURN_COMPARE_NON_EQUAL(infill_overhang_angle);
 		RETURN_COMPARE_NON_EQUAL(gyroid_optimized);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_wall_loops);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_angle);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_cell_size);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_chord_ties);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_boundary_wall);
+        RETURN_COMPARE_NON_EQUAL(truss_infill_z_shift);
 		RETURN_COMPARE_NON_EQUAL(adaptive_infill_mode);
 		RETURN_COMPARE_NON_EQUAL(adaptive_infill_interior_density);
 		RETURN_COMPARE_NON_EQUAL(adaptive_infill_gradient);
@@ -396,6 +412,12 @@ struct SurfaceFillParams
                 this->center_of_surface_pattern == rhs.center_of_surface_pattern &&
                 this->separated_infills       == rhs.separated_infills &&
                 this->gyroid_optimized        == rhs.gyroid_optimized        &&
+                this->truss_infill_wall_loops    == rhs.truss_infill_wall_loops    &&
+                this->truss_infill_angle         == rhs.truss_infill_angle         &&
+                this->truss_infill_cell_size     == rhs.truss_infill_cell_size     &&
+                this->truss_infill_chord_ties    == rhs.truss_infill_chord_ties    &&
+                this->truss_infill_boundary_wall == rhs.truss_infill_boundary_wall &&
+                this->truss_infill_z_shift       == rhs.truss_infill_z_shift       &&
                 this->adaptive_infill_mode           == rhs.adaptive_infill_mode           &&
                 this->adaptive_infill_interior_density   == rhs.adaptive_infill_interior_density   &&
                 this->adaptive_infill_gradient  == rhs.adaptive_infill_gradient  &&
@@ -975,7 +997,9 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                         params.pattern = region_config.internal_solid_infill_pattern.value;
                         params.density = 100.f;
                     } else {
-                        if (region_config.top_surface_pattern == ipMonotonic || region_config.top_surface_pattern == ipMonotonicLine)
+                        if (is_bridge && !surface.is_internal_bridge() && region_config.enable_wave_overhangs.value) {
+                            params.pattern = ipWaveOverhang;
+                        } else if (region_config.top_surface_pattern == ipMonotonic || region_config.top_surface_pattern == ipMonotonicLine)
                             params.pattern = ipMonotonic;
                         else
                             params.pattern = ipRectilinear;
@@ -1032,6 +1056,22 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                 // (which would unnecessarily split fill batching). Adaptive density replaces it.
                 // Stored on SurfaceFillParams; copied to FillParams during conversion.
                 params.gyroid_optimized = (params.pattern == ipGyroid) && region_config.gyroid_optimized && !adaptive_infill_mode;
+
+                if (params.pattern == ipTrussWall) {
+                    params.truss_infill_wall_loops    = region_config.truss_infill_wall_loops.value;
+                    params.truss_infill_angle         = static_cast<float>(region_config.truss_infill_angle.value);
+                    params.truss_infill_cell_size     = static_cast<float>(region_config.truss_infill_cell_size.value);
+                    params.truss_infill_chord_ties    = region_config.truss_infill_chord_ties.value;
+                    params.truss_infill_boundary_wall = region_config.truss_infill_boundary_wall.value;
+                    params.truss_infill_z_shift       = region_config.truss_infill_z_shift.value;
+                } else {
+                    params.truss_infill_wall_loops    = 2;
+                    params.truss_infill_angle         = 45.f;
+                    params.truss_infill_cell_size     = 0.f;
+                    params.truss_infill_chord_ties    = true;
+                    params.truss_infill_boundary_wall = true;
+                    params.truss_infill_z_shift       = true;
+                }
 
                 if (params.extrusion_role == erInternalInfill) {
                     params.angle = calculate_infill_rotation_angle(layer.object(), layer.id(), region_config.infill_direction.value,
@@ -1399,6 +1439,15 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             fill_concentric->print_object_config = &this->object()->config();
         } else if (surface_fill.params.pattern == ipLightning)
             dynamic_cast<FillLightning::Filler*>(f.get())->generator = lightning_generator;
+        else if (surface_fill.params.pattern == ipWaveOverhang) {
+            FillWaveOverhang *fill_wave = dynamic_cast<FillWaveOverhang *>(f.get());
+            assert(fill_wave != nullptr);
+            const auto &rcfg = m_regions[surface_fill.region_id]->region().config();
+            fill_wave->lower_slices    = (this->lower_layer != nullptr) ? &this->lower_layer->lslices : nullptr;
+            fill_wave->spacing_ratio   = 0.01 * rcfg.wave_overhang_spacing_ratio.value;
+            fill_wave->max_distance_mm = rcfg.wave_overhang_max_distance.value;
+            fill_wave->flow_ratio      = rcfg.wave_overhang_flow_ratio.value;
+        }
         // calculate flow spacing for infill pattern generation
         bool using_internal_flow = ! surface_fill.surface.is_solid() && ! surface_fill.params.bridge;
         double link_max_length = 0.;
@@ -1434,6 +1483,12 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
         params.lateral_lattice_angle_2   = surface_fill.params.lateral_lattice_angle_2;
         params.infill_overhang_angle   = surface_fill.params.infill_overhang_angle;
         params.gyroid_optimized          = surface_fill.params.gyroid_optimized;
+        params.truss_infill_wall_loops    = surface_fill.params.truss_infill_wall_loops;
+        params.truss_infill_angle         = surface_fill.params.truss_infill_angle;
+        params.truss_infill_cell_size     = surface_fill.params.truss_infill_cell_size;
+        params.truss_infill_chord_ties    = surface_fill.params.truss_infill_chord_ties;
+        params.truss_infill_boundary_wall = surface_fill.params.truss_infill_boundary_wall;
+        params.truss_infill_z_shift       = surface_fill.params.truss_infill_z_shift;
         params.adaptive_infill_mode             = surface_fill.params.adaptive_infill_mode;
         params.adaptive_infill_interior_density     = float(0.01 * surface_fill.params.adaptive_infill_interior_density);
         params.adaptive_infill_gradient    = surface_fill.params.adaptive_infill_gradient;
@@ -1602,7 +1657,14 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdapti
         case ipOctagramSpiral:
         case ipZigZag:
         case ipCrossZag:
-		case ipLockedZag: break;
+		case ipLockedZag:
+        case ipConcentricOutward:
+        case ipConcentricInterleaved:
+        case ipCornerWavefront:
+        case ipBilateralRectilinear:
+        case ipConformalMonotonic:
+        case ipTrussWall:
+        case ipWaveOverhang: break;
         }
 
         // Create the filler object.
@@ -1657,6 +1719,12 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(const FillAdapti
         params.infill_overhang_angle   = surface_fill.params.infill_overhang_angle;
         params.multiline         = surface_fill.params.multiline;
         params.gyroid_optimized          = surface_fill.params.gyroid_optimized;
+        params.truss_infill_wall_loops    = surface_fill.params.truss_infill_wall_loops;
+        params.truss_infill_angle         = surface_fill.params.truss_infill_angle;
+        params.truss_infill_cell_size     = surface_fill.params.truss_infill_cell_size;
+        params.truss_infill_chord_ties    = surface_fill.params.truss_infill_chord_ties;
+        params.truss_infill_boundary_wall = surface_fill.params.truss_infill_boundary_wall;
+        params.truss_infill_z_shift       = surface_fill.params.truss_infill_z_shift;
         params.adaptive_infill_mode             = surface_fill.params.adaptive_infill_mode;
         params.adaptive_infill_interior_density     = float(0.01 * surface_fill.params.adaptive_infill_interior_density);
         params.adaptive_infill_gradient    = surface_fill.params.adaptive_infill_gradient;
@@ -1723,6 +1791,7 @@ void Layer::make_ironing()
 		double 		angle;
         bool        fixed_angle;
         double 		inset;
+        double 		hole_inset = 0.;
 
 		bool operator<(const IroningParams &rhs) const {
             RETURN_COMPARE_NON_EQUAL(extruder);
@@ -1733,6 +1802,7 @@ void Layer::make_ironing()
             RETURN_COMPARE_NON_EQUAL(angle);
             RETURN_COMPARE_NON_EQUAL(fixed_angle);
             RETURN_COMPARE_NON_EQUAL(inset);
+            RETURN_COMPARE_NON_EQUAL(hole_inset);
 			return false;
 		}
 
@@ -1745,7 +1815,8 @@ void Layer::make_ironing()
                     this->angle == rhs.angle && 
                     this->fixed_angle == rhs.fixed_angle && 
                     this->pattern == rhs.pattern && 
-                    this->inset == rhs.inset;
+                    this->inset == rhs.inset &&
+                    this->hole_inset == rhs.hole_inset;
 		}
 
 		LayerRegion *layerm		= nullptr;
@@ -1787,6 +1858,7 @@ void Layer::make_ironing()
                 ironing_params.inset = (!config.filament_ironing_inset.is_nil(extruder_idx)
 					? config.filament_ironing_inset.get_at(extruder_idx)
 					: config.ironing_inset);
+                ironing_params.hole_inset = config.ironing_hole_inset.value;
 				ironing_params.height = default_layer_height * 0.01 * (!config.filament_ironing_flow.is_nil(extruder_idx)
 					? config.filament_ironing_flow.get_at(extruder_idx)
 					: config.ironing_flow);
@@ -1892,9 +1964,25 @@ void Layer::make_ironing()
 				polys = union_safety_offset(polys);
 			}
 			// Trim the top surfaces with half the nozzle diameter.
-            // BBS: ironing inset
+            // BBS: ironing inset (respects compensated top-layer walls & optional extra hole inset).
             double ironing_areas_offset = ironing_params.inset == 0 ? float(scale_(0.5 * nozzle_dmr)) : scale_(ironing_params.inset);
-			ironing_areas = intersection_ex(polys, offset(this->lslices, - ironing_areas_offset));
+            double extra_hole_inset     = scale_(std::max(0.0, ironing_params.hole_inset));
+            bool   has_ironing_efc      = false;
+            for (size_t k = i; k < j; ++k) {
+                const PrintRegionConfig &rcfg = by_extruder[k].layerm->region().config();
+                if (rcfg.ironing_elefant_foot_compensation.value > EPSILON ||
+                    (rcfg.ironing_elefant_foot_separate_contour_hole.value &&
+                     std::abs(rcfg.ironing_elefant_foot_hole_compensation.value) > EPSILON)) {
+                    has_ironing_efc = true;
+                    break;
+                }
+            }
+            if (has_ironing_efc || extra_hole_inset > static_cast<double>(SCALED_EPSILON)) {
+                const ExPolygons boundary = has_ironing_efc ? this->merged(float(SCALED_EPSILON)) : this->lslices;
+                ironing_areas = Slic3r::inset_ironing_area_contour_holes(polys, boundary, ironing_areas_offset, extra_hole_inset);
+            } else {
+                ironing_areas = intersection_ex(polys, offset(this->lslices, - ironing_areas_offset));
+            }
 		}
 
         // Create the filler object.

@@ -2744,7 +2744,7 @@ void GUI_App::init_app_config()
     SetAppName(SLIC3R_APP_KEY);
 //	SetAppName(SLIC3R_APP_KEY "-alpha");
 //  SetAppName(SLIC3R_APP_KEY "-beta");
-//	SetAppDisplayName(SLIC3R_APP_NAME);
+    SetAppDisplayName(SLIC3R_APP_NAME);
 
 	// Set the Slic3r data directory at the Slic3r XS module.
 	// Unix: ~/ .Slic3r
@@ -3350,7 +3350,7 @@ bool GUI_App::on_init_inner()
             RichMessageDialog
                 dlg(nullptr,
                     wxString::Format(_L("%s\nDo you want to continue?"), msg),
-                    "OrcaSlicer", wxICON_QUESTION | wxYES_NO);
+                    SLIC3R_APP_FULL_NAME, wxICON_QUESTION | wxYES_NO);
             dlg.ShowCheckBox(_L("Remember my choice"));
             if (dlg.ShowModal() != wxID_YES) return false;
 
@@ -7014,7 +7014,7 @@ std::string GUI_App::format_display_version()
 {
     if (!version_display.empty()) return version_display;
 
-    version_display = SoftFever_VERSION;
+    version_display = std::string("Godmode ") + SoftFever_VERSION;
     return version_display;
 }
 
@@ -8790,7 +8790,8 @@ namespace
 {
 ConfigOptionMode saved_mode_from_string(const std::string& mode)
 {
-    return mode == "expert" ? comExpert :
+    return mode == "godmode" ? comGodmode :
+           mode == "expert" ? comExpert :
            mode == "advanced" ? comAdvanced :
            mode == "develop" ? comAdvanced :
            comSimple;
@@ -8798,7 +8799,8 @@ ConfigOptionMode saved_mode_from_string(const std::string& mode)
 
 std::string saved_mode_to_string(ConfigOptionMode mode)
 {
-    return mode == comExpert ? "expert" :
+    return mode == comGodmode ? "godmode" :
+           mode == comExpert ? "expert" :
            mode == comAdvanced ? "advanced" :
            "simple";
 }
@@ -8854,7 +8856,8 @@ std::string GUI_App::get_mode_str()
 
 void GUI_App::save_mode(const /*ConfigOptionMode*/int mode)
 {
-    const auto saved_mode = mode == comExpert ? comExpert :
+    const auto saved_mode = mode == comGodmode ? comGodmode :
+                            mode == comExpert ? comExpert :
                             mode == comAdvanced ? comAdvanced :
                             mode == comSimple ? comSimple :
                             get_saved_mode();

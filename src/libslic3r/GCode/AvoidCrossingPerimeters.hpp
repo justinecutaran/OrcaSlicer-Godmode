@@ -30,6 +30,12 @@ public:
 
     void        init_layer(const Layer &layer);
 
+    // Visibility string-pulling simplification: shortens a detour polyline by connecting
+    // non-adjacent vertices with direct segments whenever the segment stays strictly inside
+    // `safe_region`. Guarantees output length <= input length, vertex count <= input count,
+    // identical start/end points, and zero excursions outside `safe_region`.
+    static void simplify_detour_string_pull(Polyline &path, const ExPolygons &safe_region);
+
     Polyline    travel_to(const GCode& gcodegen, const Point& point)
     {
         bool could_be_wipe_disabled;

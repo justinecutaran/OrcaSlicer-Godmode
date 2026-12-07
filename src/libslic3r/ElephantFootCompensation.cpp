@@ -650,4 +650,199 @@ ExPolygons elephant_foot_compensation(const ExPolygons &input, double min_contou
 	return out;
 }
 
+double elephant_foot_taper_factor(
+    size_t              layer_id,
+    double              layer_bottom_z,
+    double              max_height_mm,
+    int                 max_layers,
+    ElephantFootProfile profile)
+{
+    double t = 0.0;
+    if (max_height_mm > EPSILON) {
+        if (layer_bottom_z >= max_height_mm - EPSILON)
+            return 0.0;
+        t = std::clamp(layer_bottom_z / max_height_mm, 0.0, 1.0);
+    } else {
+        if (max_layers <= 0 || static_cast<int>(layer_id) >= max_layers)
+            return 0.0;
+        t = static_cast<double>(layer_id) / static_cast<double>(max_layers);
+    }
+
+    switch (profile) {
+    case efpLinear:
+        return 1.0 - t;
+    case efpQuadratic:
+        return (1.0 - t) * (1.0 - t);
+    case efpConvex:
+        return 1.0 - t * t;
+    case efpUniform:
+        return 1.0;
+    default:
+        return 1.0 - t;
+    }
+}
+
+ExPolygons elephant_foot_compensation_contour_holes(
+    const ExPolygons &input,
+    double            min_contour_width,
+    double            contour_comp_mm,
+    double            hole_comp_mm)
+{
+    const bool adjust_contour = contour_comp_mm > EPSILON;
+    const bool adjust_holes   = std::abs(hole_comp_mm) > EPSILON;
+    if (!adjust_contour && !adjust_holes)
+        return input;
+
+    ExPolygons result;
+    result.reserve(input.size());
+    const float hole_delta_scaled = scaled<float>(hole_comp_mm);
+
+    for (const ExPolygon &expoly : input) {
+        Polygons contours;
+        if (adjust_contour) {
+            // Apply thin-wall-safe elephant-foot shrink to the outer contour only (no holes passed).
+            ExPolygon contour_only(expoly.contour);
+            ExPolygon shrunk = elephant_foot_compensation(contour_only, min_contour_width, contour_comp_mm);
+            if (!shrunk.contour.empty())
+                contours.emplace_back(std::move(shrunk.contour));
+        } else {
+            contours.push_back(expoly.contour);
+        }
+
+        if (contours.empty())
+            continue;
+
+        Polygons holes;
+        holes.reserve(expoly.holes.size());
+        for (const Polygon &hole : expoly.holes) {
+            Polygon h_ccw = hole;
+            h_ccw.make_counter_clockwise();
+            if (adjust_holes) {
+                // Positive hole_comp_mm enlarges the CCW hole polygon outward (removing inward elephant-foot bulge).
+                Polygons offset_holes = offset(h_ccw, hole_delta_scaled);
+                for (Polygon &oh : offset_holes) {
+                    oh.make_counter_clockwise();
+                    holes.emplace_back(std::move(oh));
+                }
+            } else {
+                holes.emplace_back(std::move(h_ccw));
+            }
+        }
+
+        ExPolygons combined = holes.empty() ? union_ex(contours) : diff_ex(union_(contours), union_(holes));
+        result.insert(result.end(), std::make_move_iterator(combined.begin()), std::make_move_iterator(combined.end()));
+    }
+    return union_ex(result);
+}
+
+ExPolygons elephant_foot_compensation_contour_holes(
+    const ExPolygons &input,
+    const Flow       &external_perimeter_flow,
+    double            contour_comp_mm,
+    double            hole_comp_mm)
+{
+    const double min_contour_width = double(external_perimeter_flow.width() + external_perimeter_flow.spacing());
+    return elephant_foot_compensation_contour_holes(input, min_contour_width, contour_comp_mm, hole_comp_mm);
+}
+
+double ironing_elephant_foot_taper_factor(
+    size_t              depth_layers,
+    double              depth_z_mm,
+    double              max_height_mm,
+    int                 max_layers,
+    ElephantFootProfile profile)
+{
+    return elephant_foot_taper_factor(depth_layers, std::max(0.0, depth_z_mm), max_height_mm, max_layers, profile);
+}
+
+ExPolygons apply_ironing_elephant_foot_compensation(
+    const ExPolygons &layer_slices,
+    const ExPolygons &ironed_top_region,
+    const ExPolygons &continuing_upper,
+    double            min_contour_width,
+    double            contour_comp_mm,
+    double            hole_comp_mm,
+    bool              separate_contour_hole)
+{
+    const bool active = (contour_comp_mm > EPSILON) || (separate_contour_hole && std::abs(hole_comp_mm) > EPSILON);
+    if (!active || layer_slices.empty() || ironed_top_region.empty())
+        return layer_slices;
+
+    ExPolygons compensated_full = separate_contour_hole
+        ? elephant_foot_compensation_contour_holes(layer_slices, min_contour_width, contour_comp_mm, hole_comp_mm)
+        : union_ex(elephant_foot_compensation(layer_slices, min_contour_width, contour_comp_mm));
+
+    const float margin_s = scaled<float>(std::max(std::abs(contour_comp_mm), std::abs(hole_comp_mm)) + 0.25);
+    ExPolygons active_zone = offset_ex(ironed_top_region, margin_s);
+    if (!continuing_upper.empty())
+        active_zone = diff_ex(active_zone, continuing_upper);
+    if (active_zone.empty())
+        return layer_slices;
+
+    // Fast path: when no walls continue upward and the entire layer lies inside active_zone.
+    if (continuing_upper.empty() && diff_ex(layer_slices, active_zone).empty())
+        return compensated_full;
+
+    ExPolygons compensated_part = intersection_ex(compensated_full, active_zone);
+    ExPolygons unchanged_part   = diff_ex(layer_slices, active_zone);
+    ExPolygons combined;
+    combined.reserve(compensated_part.size() + unchanged_part.size());
+    for (ExPolygon &ex : compensated_part)
+        combined.emplace_back(std::move(ex));
+    for (ExPolygon &ex : unchanged_part)
+        combined.emplace_back(std::move(ex));
+    return union_ex(combined);
+}
+
+ExPolygons inset_ironing_area_contour_holes(
+    const Polygons   &ironing_polys,
+    const ExPolygons &layer_boundary,
+    double            outer_inset_scaled,
+    double            extra_hole_inset_scaled)
+{
+    if (ironing_polys.empty() || layer_boundary.empty())
+        return {};
+
+    if (extra_hole_inset_scaled <= static_cast<double>(SCALED_EPSILON))
+        return intersection_ex(ironing_polys, offset(layer_boundary, -static_cast<float>(outer_inset_scaled)));
+
+    const float outer_s = static_cast<float>(std::max(0.0, outer_inset_scaled));
+    const float hole_s  = static_cast<float>(std::max(0.0, outer_inset_scaled + extra_hole_inset_scaled));
+
+    ExPolygons mask;
+    mask.reserve(layer_boundary.size());
+    for (const ExPolygon &ex : layer_boundary) {
+        Polygons contours = outer_s > static_cast<float>(SCALED_EPSILON)
+            ? offset(ex.contour, -outer_s)
+            : Polygons{ ex.contour };
+        if (contours.empty())
+            continue;
+
+        Polygons expanded_holes;
+        expanded_holes.reserve(ex.holes.size());
+        for (const Polygon &hole : ex.holes) {
+            Polygon h_ccw = hole;
+            h_ccw.make_counter_clockwise();
+            if (hole_s > static_cast<float>(SCALED_EPSILON)) {
+                Polygons oh = offset(h_ccw, hole_s);
+                for (Polygon &p : oh) {
+                    p.make_counter_clockwise();
+                    expanded_holes.emplace_back(std::move(p));
+                }
+            } else {
+                expanded_holes.emplace_back(std::move(h_ccw));
+            }
+        }
+        ExPolygons piece = expanded_holes.empty()
+            ? union_ex(contours)
+            : diff_ex(union_(contours), union_(expanded_holes));
+        for (ExPolygon &p : piece)
+            mask.emplace_back(std::move(p));
+    }
+
+    if (mask.empty())
+        return {};
+    return intersection_ex(ironing_polys, to_polygons(union_ex(mask)));
+}
+
 } // namespace Slic3r

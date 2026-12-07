@@ -1809,6 +1809,7 @@ Color ViewerImpl::get_vertex_color(const PathVertex& v) const
         return { color[0], color[1], color[2] };
     }
     case EViewType::Summary: // ORCA
+    case EViewType::CustomerOrder:
     case EViewType::ColorPrint:
     {
         if (m_layers.layer_contains_colorprint_options(static_cast<size_t>(v.layer_id)))
@@ -1833,6 +1834,7 @@ uint8_t ViewerImpl::get_vertex_alpha(const PathVertex& v) const
     case EViewType::Tool:
         return m_tool_colors[v.extruder_id][3];
     case EViewType::Summary:
+    case EViewType::CustomerOrder:
     case EViewType::ColorPrint:
         return m_layers.layer_contains_colorprint_options(static_cast<size_t>(v.layer_id)) ? 255 :
             m_color_print_colors[static_cast<size_t>(v.color_id) % m_color_print_colors.size()][3];

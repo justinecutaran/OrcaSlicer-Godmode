@@ -222,6 +222,7 @@ enum ConfigOptionMode {
     comSimple = 0,
     comAdvanced,
     comExpert,
+    comGodmode,
     comDevelop,
 };
 

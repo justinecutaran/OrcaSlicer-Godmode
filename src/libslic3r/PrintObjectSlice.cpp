@@ -872,7 +872,7 @@ void groupingVolumesForBrim(PrintObject* object, LayerPtrs& layers, int firstLay
     if (layers.empty())
         return;
 
-    const auto           scaled_resolution = scaled<double>(object->print()->config().resolution.value);
+    const auto           scaled_resolution = scaled<double>(object->print_config().resolution.value);
     auto partsObjSliceByVolume = findPartVolumes(object->firstLayerObjSliceMod(), object->model_object()->volumes);
     groupingVolumes(partsObjSliceByVolume, object->firstLayerObjGroupsMod(), scaled_resolution, firstLayerReplacedBy);
     applyNegtiveVolumes(object->model_object()->volumes, object->firstLayerObjSliceMod(), object->firstLayerObjGroupsMod(), scaled_resolution);
@@ -968,7 +968,7 @@ void PrintObject::slice()
     // post-slicing adjustment: the sliced geometry is the same, only the output Z
     // coordinates change.
     {
-        const auto &pcfg = this->print()->config();
+        const auto &pcfg = this->print_config();
         BOOST_LOG_TRIVIAL(trace) << "Belt global check: belt_printer=" << pcfg.belt_printer.value
             << " belt_slice_rotation=" << int(pcfg.belt_slice_rotation.value)
             << " object=" << this->model_object()->name;
@@ -1447,29 +1447,55 @@ void PrintObject::slice_volumes()
         const size_t num_extruders = print->config().filament_diameter.size();
         const auto   xy_hole_scaled = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_hole_compensation.value);
         const auto   xy_contour_scaled            = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_contour_compensation.value);
-        const float  elephant_foot_compensation_scaled = (m_config.raft_layers == 0) ?
-        	// Only enable Elephant foot compensation if printing directly on the print bed.
-            float(scale_(m_config.elefant_foot_compensation.value)) :
-        	0.f;
+        const double elephant_foot_contour_mm = (m_config.raft_layers == 0) ?
+            // Only enable Elephant foot compensation if printing directly on the print bed.
+            m_config.elefant_foot_compensation.value :
+            0.0;
+        const bool   elephant_foot_separate   = m_config.elefant_foot_separate_contour_hole.value;
+        const double elephant_foot_hole_mm    = (m_config.raft_layers == 0 && elephant_foot_separate) ?
+            m_config.elefant_foot_hole_compensation.value :
+            0.0;
+        const double elephant_foot_height_mm  = m_config.elefant_foot_compensation_height.value;
+        const int    elephant_foot_layers     = m_config.elefant_foot_compensation_layers.value;
+        const ElephantFootProfile elephant_foot_profile = m_config.elefant_foot_compensation_profile.value;
+        const bool   elephant_foot_active     = (elephant_foot_contour_mm > EPSILON) ||
+                                                (elephant_foot_separate && std::abs(elephant_foot_hole_mm) > EPSILON);
+
+        // Precompute per-layer compensation values so we know the exact active range.
+        std::vector<double> layer_elfoot_contour_mm(m_layers.size(), 0.0);
+        std::vector<double> layer_elfoot_hole_mm(m_layers.size(), 0.0);
+        size_t num_elfoot_layers = 0;
+        if (elephant_foot_active) {
+            for (size_t lid = 0; lid < m_layers.size(); ++lid) {
+                const double factor = Slic3r::elephant_foot_taper_factor(
+                    lid, m_layers[lid]->bottom_z(), elephant_foot_height_mm, elephant_foot_layers, elephant_foot_profile);
+                if (factor > EPSILON) {
+                    layer_elfoot_contour_mm[lid] = elephant_foot_contour_mm * factor;
+                    layer_elfoot_hole_mm[lid]    = elephant_foot_hole_mm * factor;
+                    num_elfoot_layers = lid + 1;
+                }
+            }
+        }
         // Uncompensated slices for the layers in case the Elephant foot compensation is applied.
-        std::vector<ExPolygons> lslices_elfoot_uncompensated;
-        lslices_elfoot_uncompensated.resize(elephant_foot_compensation_scaled > 0 ? std::min(m_config.elefant_foot_compensation_layers.value, (int)m_layers.size()) : 0);
+        std::vector<ExPolygons> lslices_elfoot_uncompensated(num_elfoot_layers);
         //BBS: this part has been changed a lot to support seperated contour and hole size compensation
 	    tbb::parallel_for(
 	        tbb::blocked_range<size_t>(0, m_layers.size()),
-			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_compensation_scaled, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
+			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_separate,
+             &layer_elfoot_contour_mm, &layer_elfoot_hole_mm, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
 	            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
 	                m_print->throw_if_canceled();
 	                Layer *layer = m_layers[layer_id];
 	                // Apply size compensation and perform clipping of multi-part objects.
-	                float elfoot = elephant_foot_compensation_scaled > 0 && layer_id < m_config.elefant_foot_compensation_layers.value ? 
-                        elephant_foot_compensation_scaled - (elephant_foot_compensation_scaled / m_config.elefant_foot_compensation_layers.value) * layer_id : 
-                        0.f;
+	                const double elfoot_contour_mm = layer_elfoot_contour_mm[layer_id];
+	                const double elfoot_hole_mm    = layer_elfoot_hole_mm[layer_id];
+	                const bool   apply_elfoot      = (elfoot_contour_mm > EPSILON) ||
+	                                                 (elephant_foot_separate && std::abs(elfoot_hole_mm) > EPSILON);
 	                if (layer->m_regions.size() == 1) {
 	                    // Optimized version for a single region layer.
 	                    // Single region, growing or shrinking.
 	                    LayerRegion *layerm = layer->m_regions.front();
-                        if (elfoot > 0) {
+                        if (apply_elfoot) {
 		                    // Apply the elephant foot compensation and store the original layer slices without the Elephant foot compensation applied.
                             ExPolygons expolygons_to_compensate = to_expolygons(std::move(layerm->slices.surfaces));
                             if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
@@ -1483,11 +1509,12 @@ void PrintObject::slice_volumes()
                                                                    expolygons_to_compensate);
                             }
                             lslices_elfoot_uncompensated[layer_id] = expolygons_to_compensate;
-							layerm->slices.set(
-								union_ex(
-									Slic3r::elephant_foot_compensation(expolygons_to_compensate,
-	                            		layerm->flow(frExternalPerimeter), unscale<double>(elfoot))),
-								stInternal);
+                            ExPolygons compensated = elephant_foot_separate
+                                ? Slic3r::elephant_foot_compensation_contour_holes(
+                                      expolygons_to_compensate, layerm->flow(frExternalPerimeter), elfoot_contour_mm, elfoot_hole_mm)
+                                : union_ex(Slic3r::elephant_foot_compensation(
+                                      expolygons_to_compensate, layerm->flow(frExternalPerimeter), elfoot_contour_mm));
+							layerm->slices.set(std::move(compensated), stInternal);
 	                    } else {
 	                        // Apply the XY contour and hole size compensation.
                             if (xy_contour_scaled != 0.0f || xy_hole_scaled != 0.0f) {
@@ -1534,15 +1561,18 @@ void PrintObject::slice_volumes()
                                 layer->m_regions[region_id]->slices.set(std::move(slices), stInternal);
                             }
                         }
-                        if (min_growth < 0.f || elfoot > 0.f) {
+                        if (min_growth < 0.f || apply_elfoot) {
                             // Apply the negative XY compensation. (the ones that is <0)
                             ExPolygons trimming;
                             const float eps = float(scale_(m_config.slice_closing_radius.value) * 1.5);
-                            if (elfoot > 0.f) {
+                            if (apply_elfoot) {
                                 ExPolygons expolygons_to_compensate = offset_ex(layer->merged(eps), -eps);
                                 lslices_elfoot_uncompensated[layer_id] = expolygons_to_compensate;
-                                trimming = Slic3r::elephant_foot_compensation(expolygons_to_compensate,
-                                    layer->m_regions.front()->flow(frExternalPerimeter), unscale<double>(elfoot));
+                                trimming = elephant_foot_separate
+                                    ? Slic3r::elephant_foot_compensation_contour_holes(
+                                          expolygons_to_compensate, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm, elfoot_hole_mm)
+                                    : Slic3r::elephant_foot_compensation(
+                                          expolygons_to_compensate, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm);
                             } else {
                                 trimming = layer->merged(float(SCALED_EPSILON));
                             }
@@ -1563,13 +1593,15 @@ void PrintObject::slice_volumes()
 	                layer->make_slices();
 	            }
 	        });
-	    if (elephant_foot_compensation_scaled > 0.f && ! m_layers.empty()) {
-	    	// The Elephant foot has been compensated, therefore the elefant_foot_compensation_layers layer's lslices are shrank with the Elephant foot compensation value.
-	    	// Store the uncompensated value there.
+	    if (num_elfoot_layers > 0 && ! m_layers.empty()) {
+	    	// The Elephant foot has been compensated, therefore the compensated layers' lslices are shrank with the Elephant foot compensation value.
+	    	// Store the uncompensated value there so upper layers do not mistake the compensated zone for an overhang.
 	    	assert(m_layers.front()->id() == 0);
             //BBS: sort the lslices_elfoot_uncompensated according to shortest path before saving
             //Otherwise the travel of the layer layer would be mess.
-            for (int i = 0; i < lslices_elfoot_uncompensated.size(); i++) {
+            for (size_t i = 0; i < lslices_elfoot_uncompensated.size(); i++) {
+                if (lslices_elfoot_uncompensated[i].empty())
+                    continue;
                 ExPolygons &expolygons_uncompensated = lslices_elfoot_uncompensated[i];
                 Points ordering_points;
                 ordering_points.reserve(expolygons_uncompensated.size());
@@ -1578,11 +1610,128 @@ void PrintObject::slice_volumes()
                 std::vector<Points::size_type> order = chain_points(ordering_points);
                 ExPolygons lslices_sorted;
                 lslices_sorted.reserve(expolygons_uncompensated.size());
-                for (size_t i : order)
-                    lslices_sorted.emplace_back(std::move(expolygons_uncompensated[i]));
+                for (size_t idx : order)
+                    lslices_sorted.emplace_back(std::move(expolygons_uncompensated[idx]));
                 m_layers[i]->lslices = std::move(lslices_sorted);
             }
 		}
+
+        // Ironing Elephant's Foot Compensation: shrinks outer walls / enlarges internal holes on ironed top layer(s)
+        // (and optional tapered layers directly below them) without touching continuing walls or lower layers.
+        bool any_ironing_elfoot = false;
+        for (size_t rid = 0; rid < this->num_printing_regions(); ++rid) {
+            const PrintRegionConfig &rcfg = this->printing_region(rid).config();
+            if (rcfg.ironing_type.value != IroningType::NoIroning &&
+                (rcfg.ironing_elefant_foot_compensation.value > EPSILON ||
+                 (rcfg.ironing_elefant_foot_separate_contour_hole.value &&
+                  std::abs(rcfg.ironing_elefant_foot_hole_compensation.value) > EPSILON))) {
+                any_ironing_elfoot = true;
+                break;
+            }
+        }
+        if (any_ironing_elfoot && !m_layers.empty()) {
+            const size_t n_layers = m_layers.size();
+            std::vector<ExPolygons> orig_lslices(n_layers);
+            for (size_t i = 0; i < n_layers; ++i)
+                orig_lslices[i] = m_layers[i]->lslices;
+
+            std::vector<ExPolygons> exposed_top(n_layers);
+            tbb::parallel_for(
+                tbb::blocked_range<size_t>(0, n_layers),
+                [&orig_lslices, &exposed_top, n_layers](const tbb::blocked_range<size_t> &range) {
+                    for (size_t i = range.begin(); i < range.end(); ++i) {
+                        if (i + 1 == n_layers)
+                            exposed_top[i] = orig_lslices[i];
+                        else if (!orig_lslices[i].empty())
+                            exposed_top[i] = diff_ex(orig_lslices[i], orig_lslices[i + 1]);
+                    }
+                });
+
+            tbb::parallel_for(
+                tbb::blocked_range<size_t>(0, n_layers),
+                [this, &orig_lslices, &exposed_top, n_layers](const tbb::blocked_range<size_t> &range) {
+                    for (size_t layer_id = range.begin(); layer_id < range.end(); ++layer_id) {
+                        m_print->throw_if_canceled();
+                        Layer *layer = m_layers[layer_id];
+                        for (LayerRegion *layerm : layer->m_regions) {
+                            if (layerm->slices.empty())
+                                continue;
+                            const PrintRegionConfig &rcfg = layerm->region().config();
+                            const IroningType itype = rcfg.ironing_type.value;
+                            if (itype == IroningType::NoIroning)
+                                continue;
+
+                            const double contour_mm = rcfg.ironing_elefant_foot_compensation.value;
+                            const bool   separate   = rcfg.ironing_elefant_foot_separate_contour_hole.value;
+                            const double hole_mm    = separate ? rcfg.ironing_elefant_foot_hole_compensation.value : 0.0;
+                            if (contour_mm <= EPSILON && (!separate || std::abs(hole_mm) <= EPSILON))
+                                continue;
+
+                            const Flow   ext_flow         = layerm->flow(frExternalPerimeter);
+                            const double min_contour_w    = double(ext_flow.width() + ext_flow.spacing());
+                            const double max_height_mm    = rcfg.ironing_elefant_foot_height.value;
+                            const int    max_layers       = rcfg.ironing_elefant_foot_layers.value;
+                            const ElephantFootProfile prof = rcfg.ironing_elefant_foot_profile.value;
+
+                            ExPolygons cur_slices = to_expolygons(layerm->slices.surfaces);
+                            bool modified = false;
+
+                            if (itype == IroningType::AllSolid) {
+                                cur_slices = Slic3r::apply_ironing_elephant_foot_compensation(
+                                    cur_slices, cur_slices, ExPolygons{}, min_contour_w, contour_mm, hole_mm, separate);
+                                modified = true;
+                            } else if (itype == IroningType::TopmostOnly) {
+                                const size_t top_id      = n_layers - 1;
+                                const size_t depth_l     = top_id - layer_id;
+                                const double depth_z     = m_layers[top_id]->print_z - layer->print_z;
+                                const double factor      = Slic3r::ironing_elephant_foot_taper_factor(depth_l, depth_z, max_height_mm, max_layers, prof);
+                                if (factor > EPSILON && !orig_lslices[top_id].empty()) {
+                                    cur_slices = Slic3r::apply_ironing_elephant_foot_compensation(
+                                        cur_slices, orig_lslices[top_id], ExPolygons{}, min_contour_w,
+                                        contour_mm * factor, hole_mm * factor, separate);
+                                    modified = true;
+                                }
+                            } else if (itype == IroningType::TopSurfaces) {
+                                ExPolygons already_done;
+                                for (size_t top_id = layer_id; top_id < n_layers; ++top_id) {
+                                    const size_t depth_l = top_id - layer_id;
+                                    const double depth_z = m_layers[top_id]->print_z - layer->print_z;
+                                    const double factor  = Slic3r::ironing_elephant_foot_taper_factor(depth_l, depth_z, max_height_mm, max_layers, prof);
+                                    if (factor <= EPSILON)
+                                        break;
+                                    if (exposed_top[top_id].empty())
+                                        continue;
+
+                                    ExPolygons target_top = already_done.empty()
+                                        ? exposed_top[top_id]
+                                        : diff_ex(exposed_top[top_id], already_done);
+                                    if (target_top.empty())
+                                        continue;
+
+                                    const ExPolygons &continuing = (top_id + 1 < n_layers) ? orig_lslices[top_id + 1] : ExPolygons{};
+                                    cur_slices = Slic3r::apply_ironing_elephant_foot_compensation(
+                                        cur_slices, target_top, continuing, min_contour_w,
+                                        contour_mm * factor, hole_mm * factor, separate);
+                                    modified = true;
+
+                                    const float pad_s = scaled<float>(std::max(std::abs(contour_mm), std::abs(hole_mm)) + 0.25);
+                                    ExPolygons done_zone = offset_ex(target_top, pad_s);
+                                    if (!continuing.empty())
+                                        done_zone = diff_ex(done_zone, continuing);
+                                    for (ExPolygon &dz : done_zone)
+                                        already_done.emplace_back(std::move(dz));
+                                    already_done = union_ex(already_done);
+                                }
+                            }
+
+                            if (modified)
+                                layerm->slices.set(std::move(cur_slices), stInternal);
+                        }
+                        // Note: keep layer->lslices uncompensated (orig_lslices[layer_id]) so detect_surfaces_type()
+                        // on lower layers never mistakes the ironing compensation taper for extra top-surface slivers.
+                    }
+                });
+        }
 	}
 
     m_print->throw_if_canceled();

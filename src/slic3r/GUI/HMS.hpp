@@ -61,6 +61,8 @@ public:
 public:
     static std::string hms_language_code();
     static std::string build_query_params(std::string& lang);
+    static std::string normalize_error_code(const std::string& raw_code);
+    static wxString    describe_bambu_code_fallback(const std::string& raw_code);
 
 private:
     // load hms

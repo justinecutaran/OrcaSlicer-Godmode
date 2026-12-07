@@ -322,6 +322,7 @@ const char* mode_key(ConfigOptionMode mode)
     switch (mode) {
     case comAdvanced: return "advanced";
     case comExpert: return "expert";
+    case comGodmode: return "godmode";
     case comDevelop: return "develop";
     default: return "simple";
     }

@@ -63,7 +63,7 @@ static bool combine_object_brims(const Print &print)
     const bool has_per_object_skirt_or_shield = print.config().skirt_type == stPerObject &&
                                                  (print.has_skirt() || print.has_infinite_skirt());
     return print.config().combine_brims.value && !has_per_object_skirt_or_shield &&
-           print.config().print_sequence != PrintSequence::ByObject;
+           print.config().print_sequence != PrintSequence::ByObject && !print.has_mixed_print_sequence();
 }
 
 static void append_and_translate(ExPolygons &dst, const ExPolygons &src, const PrintInstance &instance) {
@@ -634,7 +634,7 @@ static ExPolygons outer_inner_brim_area(const Print& print,
             }
             support_material_extruder = object->config().support_filament;
             if (support_material_extruder == 0 && object->has_support_material()) {
-                if (print.config().print_sequence == PrintSequence::ByObject)
+                if (print.config().print_sequence == PrintSequence::ByObject || print.has_mixed_print_sequence())
                     support_material_extruder = objectWithExtruder.second;
                 else
                     support_material_extruder = printExtruders.front() + 1;

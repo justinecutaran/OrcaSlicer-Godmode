@@ -679,7 +679,7 @@ static Point bounding_box_middle(const BoundingBox &bbox)
 TreeSupport::TreeSupport(PrintObject& object, const SlicingParameters &slicing_params)
     : m_object(&object), m_slicing_params(slicing_params), m_support_params(object), m_object_config(&object.config())
 {
-    m_print_config = &m_object->print()->config();
+    m_print_config = &m_object->print_config();
     m_raft_layers = slicing_params.base_raft_layers + slicing_params.interface_raft_layers;
     support_type = m_object_config->support_type;
 
@@ -770,7 +770,7 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
     thresh_angle = std::min(thresh_angle, 89.); // should be smaller than 90
     const double threshold_rad = Geometry::deg2rad(thresh_angle);
     // Build plate tilt: compute per-layer XY shift for tilted gravity direction
-    const PrintConfig& print_cfg = m_object->print()->config();
+    const PrintConfig& print_cfg = m_object->print_config();
     const Vec2d  tilt_slope = build_plate_tilt_slope(print_cfg);
     const bool   has_tilt   = tilt_slope.cwiseAbs().maxCoeff() > EPSILON;
 
@@ -2065,7 +2065,7 @@ Polygons TreeSupport::get_trim_support_regions(
     static const double no_overlap_xy_gap = 0.2f;
     double gap_xy_scaled = scale_(gap_xy);
     SupportLayer& support_layer = *support_layer_ptr;
-    const PrintConfig& print_config = object.print()->config();
+    const PrintConfig& print_config = object.print_config();
 
     size_t idx_object_layer_overlapping = size_t(-1);
 

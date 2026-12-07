@@ -32,7 +32,7 @@ unsigned int PrintRegion::extruder(FlowRole role) const
 
 Flow PrintRegion::flow(const PrintObject &object, FlowRole role, double layer_height, bool first_layer) const
 {
-    const PrintConfig          &print_config = object.print()->config();
+    const PrintConfig          &print_config = object.print_config();
     ConfigOptionFloatOrPercent config_width;
     // Get extrusion width from configuration.
     // (might be an absolute value, or a percent value, or zero for auto)

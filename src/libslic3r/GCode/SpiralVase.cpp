@@ -118,7 +118,8 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
     std::vector<SpiralVase::SpiralPoint>* current_layer = new std::vector<SpiralVase::SpiralPoint>();
     std::vector<SpiralVase::SpiralPoint>* previous_layer = m_previous_layer;
 
-    bool smooth_spiral = m_smooth_spiral;
+    const bool multi_wall_spiral = m_config.spiral_mode_walls.value > 1 || m_config.spiral_mode_solid.value;
+    bool smooth_spiral = m_smooth_spiral && !multi_wall_spiral;
     std::string new_gcode;
     std::string transition_gcode;
     float max_xy_dist_for_smoothing = m_max_xy_smoothing;
@@ -137,7 +138,7 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
     const int e_digits = GCodeFormatter::e_digits(m_config.high_precision_gcode.value);
     float len = 0.f;
     SpiralVase::SpiralPoint last_point = previous_layer != NULL && previous_layer->size() >0? previous_layer->at(previous_layer->size()-1): SpiralVase::SpiralPoint(0,0);
-    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, &transition_gcode, transition_out, smooth_spiral, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length, xyz_digits, e_digits]
+    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, &transition_gcode, transition_out, smooth_spiral, multi_wall_spiral, transition_layer = m_transition_layer, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length, xyz_digits, e_digits]
         (GCodeReader &reader, GCodeReader::GCodeLine line) {
         if (line.cmd_is("G1")) {
             // Orca: Filter out retractions at layer change
@@ -153,7 +154,7 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
                 if (line.has_x() || line.has_y()) { // Sometimes lines have X/Y but the move is to the last position
                     if (dist_XY > 0 && line.extruding(reader)) { // Exclude wipe and retract
                         len += dist_XY;
-                        float factor = len / total_layer_length;
+                        float factor = (total_layer_length > float(EPSILON)) ? std::min(1.f, len / total_layer_length) : 1.f;
                         if (transition_in){
                             // Transition layer, interpolate the amount of extrusion starting from spiral_vase_starting_flow_rate to 100%.
                             float starting_e_factor = starting_flowrate + (factor * (1.f - starting_flowrate));
@@ -199,6 +200,11 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
                                 }
                             }
                         }
+                        new_gcode += line.raw() + '\n';
+                    } else if (multi_wall_spiral && transition_layer && len == 0.f && dist_XY > 0 && !line.extruding(reader)) {
+                        // On the first spiral layer entering from flat bottom layers, keep the initial
+                        // non-extruding positioning move to W_0's start point at Z_bottom so the nozzle
+                        // never drags diagonally across the flat bottom while extruding.
                         new_gcode += line.raw() + '\n';
                     }
                     return;

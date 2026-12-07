@@ -1310,6 +1310,12 @@ Polyline AvoidCrossingPerimeters::travel_to(const GCode &gcodegen, const Point &
         travel_intersection_count = 0;
     }
 
+    if (!use_external && gcodegen.config().reduce_crossing_wall.value &&
+        gcodegen.config().travel_opt_shortcut_detours.value &&
+        result_pl.points.size() > 2 && !m_lslices_offset.empty()) {
+        simplify_detour_string_pull(result_pl, m_lslices_offset);
+    }
+
     const ConfigOptionFloatOrPercent &opt_max_detour             = gcodegen.config().max_travel_detour_distance;
     bool                              max_detour_length_exceeded = false;
     if (opt_max_detour.value > 0) {
@@ -1333,6 +1339,50 @@ Polyline AvoidCrossingPerimeters::travel_to(const GCode &gcodegen, const Point &
         *could_be_wipe_disabled = !need_wipe(gcodegen, m_lslices_offset, m_lslices_offset_bboxes, m_grid_lslice, travel, result_pl, travel_intersection_count);
 
     return result_pl;
+}
+
+void AvoidCrossingPerimeters::simplify_detour_string_pull(Polyline &path, const ExPolygons &safe_region)
+{
+    if (path.points.size() <= 2 || safe_region.empty())
+        return;
+
+    std::vector<BoundingBox> bboxes;
+    bboxes.reserve(safe_region.size());
+    BoundingBox union_bb;
+    for (const ExPolygon &ex : safe_region) {
+        BoundingBox bb = get_extents(ex.contour);
+        union_bb.merge(bb);
+        bboxes.push_back(bb);
+    }
+
+    auto segment_strictly_inside = [&](const Point &a, const Point &b) -> bool {
+        if (!union_bb.contains(a) || !union_bb.contains(b))
+            return false;
+        // Fast reject: check if any single ExPolygon bbox contains both endpoints (necessary for single-island shortcuts)
+        // or fall back to exact diff_pl against safe_region.
+        Polyline seg({ a, b });
+        return diff_pl(Polylines{ seg }, safe_region).empty();
+    };
+
+    Points simplified;
+    simplified.reserve(path.points.size());
+    simplified.push_back(path.points.front());
+
+    size_t i = 0;
+    const size_t n = path.points.size();
+    while (i + 1 < n) {
+        size_t best_j = i + 1;
+        for (size_t j = n - 1; j >= i + 2; --j) {
+            if (segment_strictly_inside(path.points[i], path.points[j])) {
+                best_j = j;
+                break;
+            }
+        }
+        simplified.push_back(path.points[best_j]);
+        i = best_j;
+    }
+
+    path.points = std::move(simplified);
 }
 
 // ************************************* AvoidCrossingPerimeters::init_layer() *****************************************

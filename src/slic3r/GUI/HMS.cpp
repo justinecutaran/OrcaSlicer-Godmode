@@ -21,6 +21,7 @@
 #include <wx/string.h>
 #include <vector>
 #include <cstdio>
+#include <cctype>
 #include <wx/image.h>
 #include <mutex>
 #include <ctime>
@@ -32,8 +33,8 @@ static const char* HMS_PATH = "hms";
 static const char* HMS_LOCAL_IMG_PATH = "hms/local_image";
 
 // the local HMS info
-// Orca: dev-id-type set trimmed to the devices Orca ships local HMS images for
-static std::unordered_set<std::string> package_dev_id_types {"094", "239", "093", "22E", "20P", "26A", "31B"};
+// Orca: dev-id-type set covering shipped local HMS catalogs (including Bambu Lab A1 "039" & A1 Mini "030")
+static std::unordered_set<std::string> package_dev_id_types {"039", "030", "094", "239", "093", "22E", "20P", "26A", "31B"};
 
 // Orca: HMS should be disabled when stealth mode is on or networking is not installed
 static bool should_disable_hms()
@@ -215,21 +216,14 @@ void HMSQuery::copy_from_data_dir_to_local()
 
 int HMSQuery::load_from_local(const std::string& hms_type, const std::string& dev_id_type, json* load_json, std::string& load_version)
 {
-    if (data_dir().empty()) {
-        load_version = "0";
-        BOOST_LOG_TRIVIAL(error) << "HMS: load_from_local, data_dir() is empty";
-        return -1;
-    }
-    std::string filename = get_hms_file(hms_type, HMSQuery::hms_language_code(), dev_id_type);
-    auto hms_folder = (boost::filesystem::path(data_dir()) / "hms");
-    if (!fs::exists(hms_folder))
-        fs::create_directory(hms_folder);
-
-    std::string dir_str = (hms_folder / filename).make_preferred().string();
-    std::ifstream json_file(encode_path(dir_str.c_str()));
-    try {
-        if (json_file.is_open())
-        {
+    auto try_load_file = [&](const fs::path& file_path) -> bool {
+        if (!fs::exists(file_path))
+            return false;
+        std::string dir_str = fs::path(file_path).make_preferred().string();
+        std::ifstream json_file(encode_path(dir_str.c_str()));
+        if (!json_file.is_open())
+            return false;
+        try {
             const json &j = json::parse(json_file);
             if (hms_type.compare(QUERY_HMS_INFO) == 0) {
                 if (j.contains("data")) { (*load_json) = j["data"]; }
@@ -239,22 +233,41 @@ int HMSQuery::load_from_local(const std::string& hms_type, const std::string& de
 
             if (j.contains("version")) {
                 load_version = DevJsonValParser::get_longlong_val(j["version"]);
-            }
-            else if (j.contains("ver")) {
+            } else if (j.contains("ver")) {
                 load_version = DevJsonValParser::get_longlong_val(j["ver"]);
-            }
-            else
-            {
+            } else {
                 BOOST_LOG_TRIVIAL(warning) << "HMS: load_from_local, no version info";
             }
-
-            return 0;
+            return !load_json->empty();
+        } catch (...) {
+            BOOST_LOG_TRIVIAL(error) << "HMS: load_from_local failed for " << dir_str;
+            return false;
         }
-    } catch(...) {
-        load_version = "0";
-        BOOST_LOG_TRIVIAL(error) << "HMS: load_from_local failed";
-        return -1;
+    };
+
+    const std::string lang = HMSQuery::hms_language_code();
+    const std::string filename = get_hms_file(hms_type, lang, dev_id_type);
+    const std::string en_filename = get_hms_file(hms_type, "en", dev_id_type);
+
+    if (!data_dir().empty()) {
+        auto hms_folder = (fs::path(data_dir()) / "hms");
+        if (!fs::exists(hms_folder))
+            fs::create_directory(hms_folder);
+        if (try_load_file(hms_folder / filename))
+            return 0;
+        if (lang != "en" && try_load_file(hms_folder / en_filename))
+            return 0;
     }
+
+    // Fallback directly to bundled resources/hms so offline/LAN-only users get labels immediately
+    if (!resources_dir().empty()) {
+        auto rsrc_hms_folder = (fs::path(resources_dir()) / HMS_PATH);
+        if (try_load_file(rsrc_hms_folder / filename))
+            return 0;
+        if (lang != "en" && try_load_file(rsrc_hms_folder / en_filename))
+            return 0;
+    }
+
     load_version = "0";
     return 0;
 }
@@ -355,72 +368,152 @@ std::string HMSQuery::get_dev_id_type(const MachineObject* obj) const
     return std::string();
 }
 
+std::string HMSQuery::normalize_error_code(const std::string& raw_code)
+{
+    std::string out;
+    out.reserve(raw_code.size());
+    for (unsigned char ch : raw_code) {
+        if (std::isalnum(ch))
+            out.push_back(static_cast<char>(std::toupper(ch)));
+    }
+    return out;
+}
+
+wxString HMSQuery::describe_bambu_code_fallback(const std::string& raw_code)
+{
+    const std::string code = normalize_error_code(raw_code);
+    if (code.size() < 8)
+        return wxEmptyString;
+
+    const std::string mod = code.substr(0, 4);
+    const std::string sub = code.substr(4, 4);
+
+    // Format display code nicely (XXXX-XXXX or XXXX-XXXX-XXXX-XXXX)
+    std::string pretty = code.substr(0, 4);
+    for (size_t i = 4; i < code.size(); i += 4)
+        pretty += "-" + code.substr(i, std::min<size_t>(4, code.size() - i));
+
+    // Module label (Bambu Lab HMS / A1 architecture)
+    wxString module_label;
+    if (mod == "0100")      module_label = _L("Heatbed / AC Power");
+    else if (mod == "0200") module_label = _L("Power / Thermal Control");
+    else if (mod == "0300") module_label = _L("Motion Controller / Heatbed / Hotend");
+    else if (mod == "0500") module_label = _L("System / Network / Storage");
+    else if (mod == "0700") module_label = _L("AMS / AMS Lite");
+    else if (mod == "0701") module_label = _L("AMS / AMS Lite (Slot 1)");
+    else if (mod == "0702") module_label = _L("AMS / AMS Lite (Slot 2)");
+    else if (mod == "0703") module_label = _L("AMS / AMS Lite (Slot 3)");
+    else if (mod == "0704") module_label = _L("AMS / AMS Lite (Slot 4)");
+    else if (mod == "07FF") module_label = _L("External Spool / Filament Path");
+    else if (mod == "0C00") module_label = _L("Extruder / Toolhead / Flow Calibration");
+    else if (mod == "0D00") module_label = _L("Toolhead Sensor / Cutter / Fan");
+    else if (mod == "1200" || mod == "12FF") module_label = _L("Print Task / Pause");
+    else                    module_label = _L("Printer Subsystem");
+
+    // Subsystem / error detail hint
+    wxString detail;
+    if (mod == "0300") {
+        if (sub == "0100")      detail = _L("heatbed temperature or sensor fault");
+        else if (sub == "0200") detail = _L("nozzle / hotend temperature or heating fault");
+        else if (sub == "0300") detail = _L("cooling fan speed abnormal");
+        else if (sub == "0400") detail = _L("stepper motor or driver fault");
+        else if (sub == "0A00" || sub == "0B00" || sub == "1000") detail = _L("axis belt tension or resonance calibration alert");
+        else if (sub == "0D00") detail = _L("axis homing or auto bed leveling alert");
+        else if (sub == "1200") detail = _L("nozzle clumping or build plate check alert");
+        else if (sub == "1800") detail = _L("eddy current / active flow dynamics calibration alert");
+        else if (sub == "1A00") detail = _L("filament cutter alert");
+        else if (sub == "1B00") detail = _L("purge wiper alert");
+    } else if (mod.rfind("07", 0) == 0) {
+        if (sub == "2000" || sub == "8001" || sub == "8002") detail = _L("filament feed, runout, or tangle alert");
+        else if (sub == "2100") detail = _L("AMS communication alert");
+        else if (sub == "4000") detail = _L("RFID tag read alert");
+    } else if (mod == "0500") {
+        if (sub == "0100")      detail = _L("MicroSD card or storage alert");
+        else if (sub == "0200") detail = _L("Wi-Fi / network connection alert");
+        else if (sub == "0300") detail = _L("board-to-board communication alert");
+        else if (sub == "0500") detail = _L("print job or G-code file error");
+    } else if (mod == "0C00") {
+        if (sub == "0300")      detail = _L("extruder overload, clog, or filament tangle");
+        else                    detail = _L("toolhead or extrusion alert");
+    }
+
+    // Determine severity for 8-hex print_error codes (nibble 4 = 4 Error, 8 Warning, C Info)
+    wxString severity = _L("alert");
+    if (code.size() == 8) {
+        if (code[4] == '4')      severity = _L("error");
+        else if (code[4] == '8') severity = _L("warning");
+        else if (code[4] == 'C') severity = _L("notice");
+    }
+
+    if (!detail.IsEmpty())
+        return wxString::Format("%s: %s [%s]", module_label, detail, wxString::FromUTF8(pretty));
+    return wxString::Format("%s %s [%s]", module_label, severity, wxString::FromUTF8(pretty));
+}
+
 wxString HMSQuery::_query_hms_msg(const std::string& dev_id_type, const std::string& long_error_code, const std::string& lang_code)
 {
     if (long_error_code.empty())
-    {
         return wxEmptyString;
-    }
 
-    init_hms_info(dev_id_type);
-    auto iter = m_hms_info_jsons.find(dev_id_type);
-    if (iter == m_hms_info_jsons.end())
-    {
-        BOOST_LOG_TRIVIAL(error) << "there are no hms info for the device";
-        return wxEmptyString;
-    }
+    const std::string target_code = normalize_error_code(long_error_code);
 
-    const json& m_hms_info_json = iter->second;
-    if (!m_hms_info_json.is_object())
-    {
-        BOOST_LOG_TRIVIAL(error) << "the hms info is not a valid json object";
-        return wxEmptyString;
-    }
+    auto search_catalog = [&](const std::string& catalog_dev_type) -> wxString {
+        init_hms_info(catalog_dev_type);
+        auto iter = m_hms_info_jsons.find(catalog_dev_type);
+        if (iter == m_hms_info_jsons.end() || !iter->second.is_object())
+            return wxEmptyString;
 
-    const json& device_hms_json = m_hms_info_json.value("device_hms", json());
-    if (device_hms_json.is_null() || !device_hms_json.is_object())
-    {
-        BOOST_LOG_TRIVIAL(error) << "there are no valid json object named device_hms";
-        return wxEmptyString;
-    }
+        const json& device_hms_json = iter->second.value("device_hms", json());
+        if (!device_hms_json.is_object())
+            return wxEmptyString;
 
-    const json& device_hms_msg_json = device_hms_json.value(lang_code, json());
-    if (device_hms_msg_json.is_null())
-    {
-        BOOST_LOG_TRIVIAL(error) << "hms: query_hms_msg, do not contains lang_code = " << lang_code;
-        if (lang_code.empty()) /*traverse all if lang_code is empty*/
-        {
-            for (const auto& lang_item : device_hms_json)
-            {
-                for (const auto& msg_item : lang_item)
-                {
-                    if (msg_item.is_object())
-                    {
-                        const std::string& error_code = msg_item.value("ecode", json()).get<std::string>();
-                        if (boost::to_upper_copy(error_code) == long_error_code && msg_item.contains("intro"))
-                        {
-                            BOOST_LOG_TRIVIAL(info) << "retry without lang_code successed.";
-                            return wxString::FromUTF8(msg_item["intro"].get<std::string>());
-                        }
+        auto search_lang_array = [&](const json& arr) -> wxString {
+            if (!arr.is_array())
+                return wxEmptyString;
+            for (const auto& item : arr) {
+                if (item.is_object() && item.contains("ecode") && item.contains("intro")) {
+                    if (normalize_error_code(item["ecode"].get<std::string>()) == target_code) {
+                        const std::string intro = item["intro"].get<std::string>();
+                        if (!intro.empty())
+                            return wxString::FromUTF8(intro);
                     }
                 }
             }
-        }
+            return wxEmptyString;
+        };
 
+        if (!lang_code.empty() && device_hms_json.contains(lang_code)) {
+            wxString msg = search_lang_array(device_hms_json[lang_code]);
+            if (!msg.IsEmpty())
+                return msg;
+        }
+        if (lang_code != "en" && device_hms_json.contains("en")) {
+            wxString msg = search_lang_array(device_hms_json["en"]);
+            if (!msg.IsEmpty())
+                return msg;
+        }
+        for (const auto& lang_item : device_hms_json) {
+            wxString msg = search_lang_array(lang_item);
+            if (!msg.IsEmpty())
+                return msg;
+        }
         return wxEmptyString;
+    };
+
+    wxString msg = search_catalog(dev_id_type);
+    if (!msg.IsEmpty())
+        return msg;
+
+    // Fallback to comprehensive A1/general Bambu catalog ("039") if device-specific catalog missed the code
+    if (dev_id_type != "039") {
+        msg = search_catalog("039");
+        if (!msg.IsEmpty())
+            return msg;
     }
 
-    for (const auto& item : device_hms_msg_json)
-    {
-        if (item.is_object())
-        {
-            const std::string& error_code = item.value("ecode", json()).get<std::string>();
-            if (boost::to_upper_copy(error_code) == long_error_code && item.contains("intro"))
-            {
-                return wxString::FromUTF8(item["intro"].get<std::string>());
-            }
-        }
-    }
+    wxString decoded = describe_bambu_code_fallback(long_error_code);
+    if (!decoded.IsEmpty())
+        return decoded;
 
     BOOST_LOG_TRIVIAL(error) << "hms: query_hms_msg, do not contains valid message, lang_code = " << lang_code << " long_error_code = " << long_error_code;
     return wxEmptyString;
@@ -463,45 +556,70 @@ wxString HMSQuery::_query_error_msg(const std::string &dev_id_type,
                                     const std::string& error_code,
                                     const std::string& lang_code)
 {
-    init_hms_info(dev_id_type);
-    auto iter = m_hms_info_jsons.find(dev_id_type);
-    if (iter == m_hms_info_jsons.end())
-    {
+    if (error_code.empty())
         return wxEmptyString;
-    }
 
-    const json& m_hms_info_json = iter->second;
-    if (m_hms_info_json.contains("device_error")) {
-        if (m_hms_info_json["device_error"].contains(lang_code)) {
-            for (auto item = m_hms_info_json["device_error"][lang_code].begin(); item != m_hms_info_json["device_error"][lang_code].end(); item++) {
-                if (item->contains("ecode") && boost::to_upper_copy((*item)["ecode"].get<std::string>()) == error_code) {
-                    if (item->contains("intro")) {
-                        return wxString::FromUTF8((*item)["intro"].get<std::string>());
+    const std::string target_code = normalize_error_code(error_code);
+
+    auto search_catalog = [&](const std::string& catalog_dev_type) -> wxString {
+        init_hms_info(catalog_dev_type);
+        auto iter = m_hms_info_jsons.find(catalog_dev_type);
+        if (iter == m_hms_info_jsons.end() || !iter->second.is_object())
+            return wxEmptyString;
+
+        const json& m_hms_info_json = iter->second;
+        if (!m_hms_info_json.contains("device_error") || !m_hms_info_json["device_error"].is_object())
+            return wxEmptyString;
+
+        const json& device_error_json = m_hms_info_json["device_error"];
+        auto search_lang_array = [&](const json& arr) -> wxString {
+            if (!arr.is_array())
+                return wxEmptyString;
+            for (const auto& item : arr) {
+                if (item.is_object() && item.contains("ecode") && item.contains("intro")) {
+                    if (normalize_error_code(item["ecode"].get<std::string>()) == target_code) {
+                        const std::string intro = item["intro"].get<std::string>();
+                        if (!intro.empty())
+                            return wxString::FromUTF8(intro);
                     }
                 }
             }
-            BOOST_LOG_TRIVIAL(info) << "hms: query_error_msg, not found error_code = " << error_code;
-        } else {
-            BOOST_LOG_TRIVIAL(error) << "hms: query_error_msg, do not contains lang_code = " << lang_code;
-            // return first language
-            if (!m_hms_info_json["device_error"].empty()) {
-                for (auto lang : m_hms_info_json["device_error"]) {
-                    for (auto item = lang.begin(); item != lang.end(); item++) {
-                        if (item->contains("ecode") && boost::to_upper_copy((*item)["ecode"].get<std::string>()) == error_code) {
-                            if (item->contains("intro")) {
-                                return wxString::FromUTF8((*item)["intro"].get<std::string>());
-                            }
-                        }
-                    }
-                }
-            }
+            return wxEmptyString;
+        };
+
+        if (!lang_code.empty() && device_error_json.contains(lang_code)) {
+            wxString msg = search_lang_array(device_error_json[lang_code]);
+            if (!msg.IsEmpty())
+                return msg;
         }
-    }
-    else {
-        BOOST_LOG_TRIVIAL(info) << "device_error is not exists";
+        if (lang_code != "en" && device_error_json.contains("en")) {
+            wxString msg = search_lang_array(device_error_json["en"]);
+            if (!msg.IsEmpty())
+                return msg;
+        }
+        for (const auto& lang : device_error_json) {
+            wxString msg = search_lang_array(lang);
+            if (!msg.IsEmpty())
+                return msg;
+        }
         return wxEmptyString;
+    };
+
+    wxString msg = search_catalog(dev_id_type);
+    if (!msg.IsEmpty())
+        return msg;
+
+    if (dev_id_type != "039") {
+        msg = search_catalog("039");
+        if (!msg.IsEmpty())
+            return msg;
     }
 
+    wxString decoded = describe_bambu_code_fallback(error_code);
+    if (!decoded.IsEmpty())
+        return decoded;
+
+    BOOST_LOG_TRIVIAL(info) << "hms: query_error_msg, not found error_code = " << error_code;
     return wxEmptyString;
 }
 

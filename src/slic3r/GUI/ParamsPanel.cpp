@@ -47,7 +47,8 @@ namespace
 {
 int mode_to_selection(ConfigOptionMode mode)
 {
-    return mode == comExpert ? 2 :
+    return mode == comGodmode ? 3 :
+           mode == comExpert ? 2 :
            mode == comAdvanced ? 1 :
            0;
 }
@@ -296,12 +297,12 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                 return; // prevent change on dev mode
 
             const int selection = m_mode_view->GetSelection();
-            m_mode_view->SelectAndNotify((selection + 1) % 3);
+            m_mode_view->SelectAndNotify((selection + 1) % 4);
         });
         m_mode_icon->SetToolTip(_L("Cycle settings visibility"));
         m_mode_view = new ModeSwitchButton(m_top_panel);
         bool isDevMode = wxGetApp().get_mode() == comDevelop;
-        m_mode_view->SetSelection(mode_to_selection(isDevMode ? comExpert : wxGetApp().get_saved_mode()));
+        m_mode_view->SetSelection(mode_to_selection(isDevMode ? comGodmode : wxGetApp().get_saved_mode()));
         m_mode_view->SetDevMode(isDevMode);
 
         // BBS: new layout
@@ -691,7 +692,7 @@ void ParamsPanel::update_mode()
             return;
 
         if (app_mode == comDevelop) {
-            mode_view->SetSelection(mode_to_selection(comExpert));
+            mode_view->SetSelection(mode_to_selection(comGodmode));
             mode_view->SetDevMode(true);
             return;
         }

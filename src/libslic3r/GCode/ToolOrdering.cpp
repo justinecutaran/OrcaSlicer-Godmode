@@ -486,25 +486,40 @@ void ToolOrdering::sort_and_build_data(const Print& print, unsigned int first_ex
     this->collect_extruder_statistics(prime_multi_material);
 }
 
+void ToolOrdering::sort_and_build_data(const Print& print, const std::vector<const PrintObject*>& objects, unsigned int first_extruder, bool prime_multi_material)
+{
+    if (objects.empty())
+        return;
+
+    const PrintConfig &cfg = (objects.size() == 1) ? objects.front()->print_config() : print.config();
+    bool reorder_first_layer = (first_extruder != (unsigned int)(-1));
+    this->resolve_mixed_filaments(cfg);
+    reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
+    this->enforce_mixed_component_order();
+    m_sorted = true;
+
+    this->collect_extruder_statistics(prime_multi_material);
+}
+
 void ToolOrdering::sort_and_build_data(const PrintObject& object , unsigned int first_extruder, bool prime_multi_material)
 {
     // if first extruder is -1, we can decide the first layer tool order before doing reorder function
     // so we shouldn't reorder first layer in reorder function
     bool reorder_first_layer = (first_extruder != (unsigned int)(-1));
-    this->resolve_mixed_filaments(object.print()->config());
+    this->resolve_mixed_filaments(object.print_config());
     reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
     this->enforce_mixed_component_order();
     m_sorted = true;
 
-    double max_layer_height = calc_max_layer_height(object.print()->config(), object.config().layer_height);
+    double max_layer_height = calc_max_layer_height(object.print_config(), object.config().layer_height);
 
-    this->fill_wipe_tower_partitions(object.print()->config(), object.layers().front()->print_z - object.layers().front()->height, max_layer_height);
+    this->fill_wipe_tower_partitions(object.print_config(), object.layers().front()->print_z - object.layers().front()->height, max_layer_height);
     if (this->insert_wipe_tower_extruder()) {
         reorder_extruders_for_minimum_flush_volume(reorder_first_layer);
         // Orca reorders a second time here (BBS has no such path); re-enforce so the
         // mixed sub-layer component order survives the extra pass.
         this->enforce_mixed_component_order();
-        this->fill_wipe_tower_partitions(object.print()->config(), object.layers().front()->print_z - object.layers().front()->height, max_layer_height);
+        this->fill_wipe_tower_partitions(object.print_config(), object.layers().front()->print_z - object.layers().front()->height, max_layer_height);
     }
 
     this->collect_extruder_statistics(prime_multi_material);
@@ -516,7 +531,7 @@ void ToolOrdering::sort_and_build_data(const PrintObject& object , unsigned int 
 ToolOrdering::ToolOrdering(const PrintObject &object, unsigned int first_extruder, bool prime_multi_material)
 {
     m_print_full_config = &object.print()->full_print_config();
-    m_print_config_ptr = &object.print()->config();
+    m_print_config_ptr = &object.print_config();
     m_print_object_ptr = &object;
     m_print = const_cast<Print*>(object.print());
     if (object.layers().empty())
@@ -557,9 +572,60 @@ ToolOrdering::ToolOrdering(const PrintObject &object, unsigned int first_extrude
 
     this->collect_extruder_statistics(prime_multi_material);
 
-    double max_layer_height = calc_max_layer_height(object.print()->config(), object.config().layer_height);
+    double max_layer_height = calc_max_layer_height(object.print_config(), object.config().layer_height);
 
-    this->mark_skirt_layers(object.print()->config(), max_layer_height);
+    this->mark_skirt_layers(object.print_config(), max_layer_height);
+}
+
+ToolOrdering::ToolOrdering(const Print &print, const std::vector<const PrintObject*> &objects, unsigned int first_extruder, bool prime_multi_material)
+{
+    m_print_full_config = &print.full_print_config();
+    m_print = const_cast<Print *>(&print);
+    const PrintConfig &cfg = (objects.size() == 1) ? objects.front()->print_config() : print.config();
+    m_print_config_ptr = &cfg;
+    if (objects.size() == 1)
+        m_print_object_ptr = objects.front();
+
+    if (objects.empty())
+        return;
+
+    coordf_t max_layer_height = 0.;
+    {
+        std::vector<coordf_t> zs;
+        for (const PrintObject *object : objects) {
+            zs.reserve(zs.size() + object->layers().size() + object->support_layers().size());
+            for (auto layer : object->layers())
+                zs.emplace_back(layer->print_z);
+            for (auto layer : object->support_layers())
+                zs.emplace_back(layer->print_z);
+            for (const BeltBrimBand &band : object->belt_brim_prologue())
+                zs.emplace_back(band.print_z);
+            max_layer_height = std::max(max_layer_height, object->config().layer_height.value);
+        }
+        this->initialize_layers(zs);
+    }
+    max_layer_height = calc_max_layer_height(cfg, max_layer_height);
+
+    std::vector<std::pair<double, unsigned int>> per_layer_extruder_switches;
+    for (const PrintObject *object : objects)
+        this->collect_extruders(*object, per_layer_extruder_switches);
+
+    std::vector<unsigned int> first_layer_tool_order;
+    if (first_extruder == (unsigned int)-1) {
+        if (objects.size() == 1)
+            first_layer_tool_order = generate_first_layer_tool_order(*objects.front());
+        else
+            first_layer_tool_order = generate_first_layer_tool_order(print);
+    }
+
+    if (!first_layer_tool_order.empty())
+        this->handle_dontcare_extruder(first_layer_tool_order);
+    else
+        this->handle_dontcare_extruder(first_extruder);
+
+    this->collect_extruder_statistics(prime_multi_material);
+
+    this->mark_skirt_layers(cfg, max_layer_height);
 }
 
 // For the use case when all objects are printed at once.

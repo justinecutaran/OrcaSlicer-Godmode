@@ -47,6 +47,10 @@
 // BBS: new infill pattern header
 #include "FillConcentricInternal.hpp"
 #include "FillCrossHatch.hpp"
+#include "FillAntiBulge.hpp"
+#include "FillConformalMonotonic.hpp"
+#include "FillTrussWall.hpp"
+#include "FillWaveOverhang.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/ShortestPath.hpp"
 #include "libslic3r/Line.hpp"
@@ -99,6 +103,13 @@ Fill* Fill::new_from_type(const InfillPattern type)
     case ipZigZag:              return new FillZigZag();
     case ipCrossZag:            return new FillCrossZag();
     case ipLockedZag:           return new FillLockedZag();
+    case ipConcentricOutward:     return new FillConcentricOutward();
+    case ipConcentricInterleaved: return new FillConcentricInterleaved();
+    case ipCornerWavefront:       return new FillCornerWavefront();
+    case ipBilateralRectilinear:  return new FillBilateralRectilinear();
+    case ipConformalMonotonic:    return new FillConformalMonotonic();
+    case ipTrussWall:             return new FillTrussWall();
+    case ipWaveOverhang:          return new FillWaveOverhang();
     default: throw Slic3r::InvalidArgument("unknown type");
     }
 }

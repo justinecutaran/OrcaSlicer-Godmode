@@ -1909,22 +1909,7 @@ void PreferencesDialog::create_items()
 
     //// CONTROL > Camera
     g_sizer->Add(create_item_title(_L("Camera")), 1, wxEXPAND);
-
-    std::vector<wxString> CameraNavStyle = {_L("Default"), _L("Touchpad")};
-    auto item_camera_nav_style = create_item_combobox(_L("Camera style"), _L("Select camera navigation style.\nDefault: LMB+move for rotation, RMB/MMB+move for panning.\nTouchpad: Alt+move for rotation, Shift+move for panning."), "camera_navigation_style", CameraNavStyle);
-    g_sizer->Add(item_camera_nav_style);
-
-    auto camera_orbit_mult     = create_camera_orbit_mult_input(_L("Orbit speed multiplier"), _L("Multiplies the orbit speed for finer or coarser camera movement."));
-    g_sizer->Add(camera_orbit_mult);
-
-    auto item_zoom_to_mouse    = create_item_checkbox(_L("Zoom to mouse position"), _L("Zoom in towards the mouse pointer's position in the 3D view, rather than the 2D window center."), "zoom_to_mouse");
-    g_sizer->Add(item_zoom_to_mouse);
-
-    auto item_use_free_camera  = create_item_checkbox(_L("Use free camera"), _L("If enabled, use free camera. If not enabled, use constrained camera."), "use_free_camera");
-    g_sizer->Add(item_use_free_camera);
-
-    auto reverse_mouse_zoom    = create_item_checkbox(_L("Reverse mouse zoom"), _L("If enabled, reverses the direction of zoom with mouse wheel."), "reverse_mouse_wheel_zoom");
-    g_sizer->Add(reverse_mouse_zoom);
+    create_camera_controls_section(g_sizer);
 
 #ifdef SLIC3R_CAD
     // Design-tab only, so it stays out of the way while the CAD feature is switched off.
@@ -1947,14 +1932,6 @@ void PreferencesDialog::create_items()
         g_sizer->Add(item_auto_close_sketch_loops);
     }
 #endif
-
-    std::vector<wxString> ButtonDragActions = {_L("None"), _L("Pan"), _L("Rotate")};
-    auto item_left_mouse_drag  = create_item_combobox(_L("Left Mouse Drag"), _L("Set the action that dragging the left mouse button should perform."), "left_mouse_drag_action", ButtonDragActions);
-    g_sizer->Add(item_left_mouse_drag);
-    auto item_middle_mouse_drag  = create_item_combobox(_L("Middle Mouse Drag"), _L("Set the action that dragging the middle mouse button should perform."), "middle_mouse_drag_action", ButtonDragActions);
-    g_sizer->Add(item_middle_mouse_drag);
-    auto item_right_mouse_drag  = create_item_combobox(_L("Right Mouse Drag"), _L("Set the action that dragging the right mouse button should perform."), "right_mouse_drag_action", ButtonDragActions);
-    g_sizer->Add(item_right_mouse_drag);
 
     //// CONTROL > Keyboard
     g_sizer->Add(create_item_title(_L("Keyboard")), 1, wxEXPAND);
@@ -2275,6 +2252,77 @@ void PreferencesDialog::create_items()
     sizer_page->Add(g_sizer, 0, wxEXPAND);
 
     //////////////////////////
+    //// COST ESTIMATION TAB
+    /////////////////////////////////////
+    m_tab_index[PreferencesTab::Cost] = m_pref_tabs->AppendItem(_L("Cost Estimation"));
+    f_sizers.push_back(new wxFlexGridSizer(1, 1, v_gap, 0));
+    g_sizer = f_sizers.back();
+    g_sizer->AddGrowableCol(0, 1);
+
+    //// COST > Pricing & Markup
+    g_sizer->Add(create_item_title(_L("Pricing & Markup")), 1, wxEXPAND);
+
+    {
+        const std::vector<std::string> curr_values = { "Auto", "USD", "EUR", "PHP", "GBP", "JPY", "CAD", "AUD", "CNY", "CHF", "KRW", "INR", "SGD", "MYR", "THB", "BRL", "MXN" };
+        std::vector<wxString> curr_labels;
+        curr_labels.reserve(curr_values.size());
+        curr_labels.push_back(_L("Auto (from preset)"));
+        for (size_t i = 1; i < curr_values.size(); ++i)
+            curr_labels.push_back(wxString::FromUTF8(curr_values[i]));
+        g_sizer->Add(create_item_combobox(
+            _L("Display currency"),
+            _L("Currency used for cost estimation. 'Auto' uses the Filament/Printer preset currency."),
+            "cost_default_currency", curr_labels, curr_values));
+    }
+
+    g_sizer->Add(create_item_decimal_input(
+        _L("Markup"), "%",
+        _L("Percentage markup added on top of subtotal print cost (filament + electricity + wear + fixed fee)."),
+        "cost_markup_percent", 0.0, 1000.0, 1));
+
+    g_sizer->Add(create_item_decimal_input(
+        _L("Fixed / handling fee"), "",
+        _L("Flat fee added per print / order (in the selected currency)."),
+        "cost_fixed_fee", 0.0, 100000.0, 2));
+
+    g_sizer->Add(create_item_decimal_input(
+        _L("Machine wear / hourly rate"), _L("per hour"),
+        _L("Additional hourly cost for printer depreciation, maintenance, or labor."),
+        "cost_hourly_rate", 0.0, 10000.0, 2));
+
+    g_sizer->Add(create_item_decimal_input(
+        _L("Failure / waste buffer"), "%",
+        _L("Percentage buffer added to material + power + wear cost to account for failed prints or waste."),
+        "cost_failure_buffer_percent", 0.0, 200.0, 1));
+
+    //// COST > Default Views (Summary, Line Type, etc.)
+    g_sizer->Add(create_item_title(_L("Default Views (Summary, Line Type, All Plates)")), 1, wxEXPAND);
+
+    g_sizer->Add(create_item_checkbox(_L("Show filament cost"), _L("Display filament material cost in Summary, Line Type, and All Plates views."), "cost_default_show_filament"));
+    g_sizer->Add(create_item_checkbox(_L("Show electricity cost"), _L("Display printer power consumption cost (based on Printer Notes Watts and kWh rate)."), "cost_default_show_electricity"));
+    g_sizer->Add(create_item_checkbox(_L("Show machine wear / overhead"), _L("Display hourly machine wear and failure buffer costs when configured."), "cost_default_show_wear"));
+    g_sizer->Add(create_item_checkbox(_L("Show fixed / handling fee"), _L("Display the fixed fee line when greater than zero."), "cost_default_show_fixed_fee"));
+    g_sizer->Add(create_item_checkbox(_L("Show markup"), _L("Display the markup amount line when markup percentage is greater than zero."), "cost_default_show_markup"));
+    g_sizer->Add(create_item_checkbox(_L("Show total cost"), _L("Display the final combined total cost."), "cost_default_show_total"));
+
+    //// COST > Customer's Order View
+    g_sizer->Add(create_item_title(_L("Customer's Order View")), 1, wxEXPAND);
+
+    g_sizer->Add(create_item_input(_L("Order view heading"), "", _L("Header text shown at the top of the Customer's Order preview panel and copied quotes."), "cost_order_title"));
+    g_sizer->Add(create_item_checkbox(_L("Show material & weight"), _L("Show filament length and weight in the Customer's Order view."), "cost_order_show_filament_usage"));
+    g_sizer->Add(create_item_checkbox(_L("Show estimated print time"), _L("Show estimated print duration in the Customer's Order view."), "cost_order_show_print_time"));
+    g_sizer->Add(create_item_checkbox(_L("Show filament cost"), _L("Show raw filament cost in the Customer's Order view."), "cost_order_show_filament_cost"));
+    g_sizer->Add(create_item_checkbox(_L("Show electricity cost"), _L("Show electricity consumption cost in the Customer's Order view."), "cost_order_show_electricity_cost"));
+    g_sizer->Add(create_item_checkbox(_L("Show machine wear / overhead"), _L("Show hourly machine wear and failure buffer in the Customer's Order view."), "cost_order_show_wear_cost"));
+    g_sizer->Add(create_item_checkbox(_L("Show fixed / handling fee"), _L("Show fixed/handling fee in the Customer's Order view."), "cost_order_show_fixed_fee"));
+    g_sizer->Add(create_item_checkbox(_L("Show markup"), _L("Show markup line in the Customer's Order view (uncheck to include markup silently in Total Price)."), "cost_order_show_markup"));
+    g_sizer->Add(create_item_checkbox(_L("Show total order price"), _L("Show the final quoted price in the Customer's Order view."), "cost_order_show_total_price"));
+    g_sizer->Add(create_item_checkbox(_L("Show per-item unit price"), _L("Show unit price when multiple objects/instances are on the plate."), "cost_order_show_unit_price"));
+
+    g_sizer->AddSpacer(FromDIP(10));
+    sizer_page->Add(g_sizer, 0, wxEXPAND);
+
+    //////////////////////////
     //// ASSOCIATE TAB 
     /////////////////////////////////////
 #ifdef _WIN32
@@ -2558,6 +2606,431 @@ wxBoxSizer* PreferencesDialog::create_debug_page()
     bSizer->Add(debug_button, 0, wxALIGN_CENTER_HORIZONTAL | wxTOP, FromDIP(15));
 
     return bSizer;
+}
+
+void PreferencesDialog::create_camera_controls_section(wxFlexGridSizer* g_sizer)
+{
+    m_cam_cfg = CameraControlSettings::load_from_app_config(*app_config);
+    m_cam_binding_rows.clear();
+
+    auto make_combo_row = [&](const wxString& label, const wxString& tip, const std::string& name,
+                              const std::vector<wxString>& choices, int initial_sel) -> std::pair<wxBoxSizer*, ::ComboBox*> {
+        auto [row_sizer, cb] = create_item_combobox_base(label, tip, name, choices, static_cast<unsigned int>(std::max(0, initial_sel)));
+        return { row_sizer, cb };
+    };
+
+    auto make_check_row = [&](const wxString& label, const wxString& tip, bool initial_val, std::function<void(bool)> on_change) -> ::CheckBox* {
+        wxBoxSizer* row = new wxBoxSizer(wxHORIZONTAL);
+        auto* cb = new ::CheckBox(m_parent);
+        cb->SetValue(initial_val);
+        cb->SetToolTip(tip);
+        row->Add(cb, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(DESIGN_LEFT_MARGIN));
+        row->AddSpacer(FromDIP(8));
+        auto* lbl = new WikiLabel(m_parent, label, wxEmptyString);
+        lbl->SetToolTip(tip);
+        row->Add(lbl, 1, wxALIGN_CENTER_VERTICAL);
+        cb->Bind(wxEVT_TOGGLEBUTTON, [this, cb, on_change = std::move(on_change)](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                on_change(cb->GetValue());
+                m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                apply_camera_controls_to_app();
+                sync_camera_controls_ui();
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+        return cb;
+    };
+
+    auto make_speed_row = [&](const wxString& label, const wxString& tip, double initial_val, std::function<void(double)> on_change) -> ::TextInput* {
+        wxBoxSizer* row = create_item_label(label, tip);
+        auto* input = new ::TextInput(m_parent, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition, DESIGN_INPUT_SIZE, wxTE_PROCESS_ENTER);
+        StateColor input_bg(std::pair<wxColour, int>(wxColour("#F0F0F1"), StateColor::Disabled), std::pair<wxColour, int>(*wxWHITE, StateColor::Enabled));
+        input->SetBackgroundColor(input_bg);
+        input->GetTextCtrl()->SetValue(wxString::FromCDouble(initial_val, 2));
+        wxTextValidator validator(wxFILTER_NUMERIC);
+        input->SetToolTip(tip);
+        input->GetTextCtrl()->SetValidator(validator);
+        row->Add(input, 0, wxALIGN_CENTER_VERTICAL);
+
+        auto commit = [this, input, on_change]() {
+            if (m_updating_camera_ui)
+                return;
+            double v = 1.0;
+            if (input->GetTextCtrl()->GetValue().ToCDouble(&v)) {
+                v = std::clamp(v, CameraControlSettings::kMinSpeed, CameraControlSettings::kMaxSpeed);
+                on_change(v);
+                m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                apply_camera_controls_to_app();
+                sync_camera_controls_ui();
+            }
+        };
+        input->GetTextCtrl()->Bind(wxEVT_TEXT_ENTER, [commit](wxCommandEvent& e) { commit(); e.Skip(); });
+        input->GetTextCtrl()->Bind(wxEVT_KILL_FOCUS, [commit](wxFocusEvent& e)   { commit(); e.Skip(); });
+        g_sizer->Add(row, 1, wxEXPAND);
+        return input;
+    };
+
+    // 1. Navigation Preset dropdown + inline Reset Preset button
+    const std::vector<wxString> preset_labels = {
+        _L("OrcaSlicer Default"),
+        _L("SketchUp"),
+        _L("Fusion 360"),
+        _L("Blender"),
+        _L("SolidWorks"),
+        _L("Tinkercad"),
+        _L("Custom"),
+    };
+    {
+        auto [row, cb] = make_combo_row(
+            _L("Navigation preset"),
+            _L("Choose a built-in CAD viewport navigation preset (bindings, orbit pivot, zoom target, and wheel direction) or customize individually."),
+            "camera_control_preset",
+            preset_labels,
+            static_cast<int>(m_cam_cfg.preset));
+        m_cam_preset_combo = cb;
+
+        auto* reset_btn = new Button(m_parent, _L("Reset Preset"));
+        reset_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+        reset_btn->SetToolTip(_L("Restore all camera bindings and behaviors to the selected preset's defaults."));
+        reset_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            const CameraControlPreset target = (m_cam_cfg.preset == CameraControlPreset::Custom)
+                ? CameraControlPreset::OrcaDefault
+                : m_cam_cfg.preset;
+            const bool keep_touchpad = m_cam_cfg.touchpad_mode;
+            m_cam_cfg = CameraControlSettings::from_preset(target);
+            m_cam_cfg.touchpad_mode = keep_touchpad;
+            apply_camera_controls_to_app();
+            sync_camera_controls_ui();
+        });
+        row->AddSpacer(FromDIP(8));
+        row->Add(reset_btn, 0, wxALIGN_CENTER_VERTICAL);
+        g_sizer->Add(row, 1, wxEXPAND);
+
+        m_cam_preset_combo->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                const int sel = e.GetSelection();
+                if (sel >= 0 && sel <= static_cast<int>(CameraControlPreset::Custom)) {
+                    const auto chosen = static_cast<CameraControlPreset>(sel);
+                    if (chosen != CameraControlPreset::Custom) {
+                        const bool keep_touchpad = m_cam_cfg.touchpad_mode;
+                        m_cam_cfg = CameraControlSettings::from_preset(chosen);
+                        m_cam_cfg.touchpad_mode = keep_touchpad;
+                    } else {
+                        m_cam_cfg.preset = CameraControlPreset::Custom;
+                    }
+                    apply_camera_controls_to_app();
+                    sync_camera_controls_ui();
+                }
+            }
+            e.Skip();
+        });
+    }
+
+    // 2. Camera style (Default / Touchpad)
+    {
+        const std::vector<wxString> styles = { _L("Default"), _L("Touchpad") };
+        auto [row, cb] = make_combo_row(
+            _L("Camera style"),
+            _L("Select camera navigation style.\nDefault: Mouse button + modifier bindings below.\nTouchpad: Alt+move for orbit, Shift+move for pan."),
+            "camera_navigation_style",
+            styles,
+            m_cam_cfg.touchpad_mode ? 1 : 0);
+        m_cam_style_combo = cb;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                m_cam_cfg.touchpad_mode = (e.GetSelection() == 1);
+                m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                apply_camera_controls_to_app();
+                sync_camera_controls_ui();
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+
+    // 3. Mouse & Modifier Bindings
+    const std::vector<wxString> action_labels = {
+        _L("None"),
+        _L("Pan"),
+        _L("Orbit"),
+        _L("Zoom (Dolly)"),
+        _L("Box Select"),
+    };
+    struct BindingSpec {
+        wxString          label;
+        wxString          tip;
+        std::string       name;
+        CameraMouseButton button;
+        uint8_t           mods;
+    };
+    const std::vector<BindingSpec> binding_specs = {
+        { _L("Left Mouse Drag (empty space)"),  _L("Action when dragging the left mouse button over empty space."), "left_mouse_drag_action",       CameraMouseButton::Left,           CameraModNone  },
+        { _L("Middle Mouse Drag"),              _L("Action when dragging the middle mouse button."),                "middle_mouse_drag_action",     CameraMouseButton::Middle,         CameraModNone  },
+        { _L("Right Mouse Drag"),               _L("Action when dragging the right mouse button."),                 "right_mouse_drag_action",      CameraMouseButton::Right,          CameraModNone  },
+        { _L("Shift + Middle Mouse Drag"),      _L("Action when holding Shift and dragging the middle mouse button."), "cam_bind_shift_mmb",        CameraMouseButton::Middle,         CameraModShift },
+        { _L("Ctrl/Cmd + Middle Mouse Drag"),   _L("Action when holding Ctrl (Cmd on macOS) and dragging the middle mouse button."), "cam_bind_ctrl_mmb", CameraMouseButton::Middle, CameraModCtrl  },
+        { _L("Alt + Middle Mouse Drag"),        _L("Action when holding Alt and dragging the middle mouse button."), "cam_bind_alt_mmb",            CameraMouseButton::Middle,         CameraModAlt   },
+        { _L("Left + Middle Mouse Drag (Chord)"), _L("Action when holding both left and middle mouse buttons together (e.g. SketchUp pan)."), "cam_bind_lmb_mmb", CameraMouseButton::LeftPlusMiddle, CameraModNone },
+        { _L("Shift + Right Mouse Drag"),       _L("Action when holding Shift and dragging the right mouse button."), "cam_bind_shift_rmb",         CameraMouseButton::Right,          CameraModShift },
+    };
+    for (const BindingSpec& spec : binding_specs) {
+        const auto cur_act = m_cam_cfg.get_binding(spec.button, spec.mods);
+        auto [row, cb] = make_combo_row(spec.label, spec.tip, spec.name, action_labels, static_cast<int>(cur_act));
+        m_cam_binding_rows.push_back({ spec.button, spec.mods, cb });
+        const CameraMouseButton btn = spec.button;
+        const uint8_t mods = spec.mods;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this, btn, mods](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                const int sel = e.GetSelection();
+                if (sel >= 0 && sel <= static_cast<int>(CameraNavAction::BoxSelect)) {
+                    m_cam_cfg.set_binding(btn, mods, static_cast<CameraNavAction>(sel));
+                    m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                    apply_camera_controls_to_app();
+                    sync_camera_controls_ui();
+                }
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+
+    // Middle Double-Click
+    {
+        const std::vector<wxString> mdclick_labels = {
+            _L("None"),
+            _L("Zoom to Fit Plate"),
+            _L("Zoom to Selection or Fit"),
+            _L("Reset Iso View"),
+        };
+        auto [row, cb] = make_combo_row(
+            _L("Middle Double-Click"),
+            _L("Action performed when double-clicking the middle mouse button in the 3D viewport."),
+            "camera_middle_dclick_action",
+            mdclick_labels,
+            static_cast<int>(m_cam_cfg.middle_dclick_action));
+        m_cam_middle_dclick_combo = cb;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                const int sel = e.GetSelection();
+                if (sel >= 0 && sel <= static_cast<int>(CameraMiddleDClickAction::ResetView)) {
+                    m_cam_cfg.middle_dclick_action = static_cast<CameraMiddleDClickAction>(sel);
+                    m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                    apply_camera_controls_to_app();
+                    sync_camera_controls_ui();
+                }
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+
+    // 4. Orbit & Pivot Behavior
+    {
+        const std::vector<wxString> orbit_modes = {
+            _L("Constrained (Turntable Z-up)"),
+            _L("Free (Trackball)"),
+        };
+        auto [row, cb] = make_combo_row(
+            _L("Orbit mode"),
+            _L("Constrained keeps Z pointing up (turntable). Free allows unconstrained 3-axis trackball rotation."),
+            "camera_orbit_mode",
+            orbit_modes,
+            static_cast<int>(m_cam_cfg.orbit_mode));
+        m_cam_orbit_mode_combo = cb;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                m_cam_cfg.orbit_mode = (e.GetSelection() == 1) ? CameraOrbitMode::FreeTrackball : CameraOrbitMode::ConstrainedTurntable;
+                m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                apply_camera_controls_to_app();
+                sync_camera_controls_ui();
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+    {
+        const std::vector<wxString> pivot_modes = {
+            _L("Selection / Plate (Default)"),
+            _L("Cursor Surface Hit (CAD)"),
+            _L("Viewport Center Hit"),
+            _L("Active Plate Center"),
+            _L("Camera Target"),
+        };
+        auto [row, cb] = make_combo_row(
+            _L("Orbit pivot"),
+            _L("Choose the 3D pivot point around which the camera orbits during a drag."),
+            "camera_orbit_pivot_mode",
+            pivot_modes,
+            static_cast<int>(m_cam_cfg.orbit_pivot));
+        m_cam_orbit_pivot_combo = cb;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                const int sel = e.GetSelection();
+                if (sel >= 0 && sel <= static_cast<int>(CameraOrbitPivotMode::CameraTarget)) {
+                    m_cam_cfg.orbit_pivot = static_cast<CameraOrbitPivotMode>(sel);
+                    m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                    apply_camera_controls_to_app();
+                    sync_camera_controls_ui();
+                }
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+
+    m_cam_show_pivot_cb = make_check_row(
+        _L("Show 3D orbit pivot indicator"),
+        _L("Display a translucent 3D crosshair and center dot at the active orbit pivot while rotating the camera."),
+        m_cam_cfg.show_pivot_indicator,
+        [this](bool v) { m_cam_cfg.show_pivot_indicator = v; });
+
+    m_cam_below_bed_cb = make_check_row(
+        _L("Allow orbiting below build plate"),
+        _L("Remove the turntable zenith clamp so you can orbit freely underneath the build plate to inspect overhangs."),
+        m_cam_cfg.allow_orbit_below_bed,
+        [this](bool v) { m_cam_cfg.allow_orbit_below_bed = v; });
+
+    // 5. Zoom & Sensitivities
+    {
+        const std::vector<wxString> zoom_targets = {
+            _L("Viewport Center"),
+            _L("Cursor 3D Position"),
+            _L("Selected Object"),
+        };
+        auto [row, cb] = make_combo_row(
+            _L("Zoom target"),
+            _L("Choose the focal point used when zooming with the mouse wheel or drag-dolly."),
+            "camera_zoom_target_mode",
+            zoom_targets,
+            static_cast<int>(m_cam_cfg.zoom_target));
+        m_cam_zoom_target_combo = cb;
+        cb->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
+            if (!m_updating_camera_ui) {
+                const int sel = e.GetSelection();
+                if (sel >= 0 && sel <= static_cast<int>(CameraZoomTargetMode::SelectionCenter)) {
+                    m_cam_cfg.zoom_target = static_cast<CameraZoomTargetMode>(sel);
+                    m_cam_cfg.preset = m_cam_cfg.detect_preset();
+                    apply_camera_controls_to_app();
+                    sync_camera_controls_ui();
+                }
+            }
+            e.Skip();
+        });
+        g_sizer->Add(row, 1, wxEXPAND);
+    }
+
+    m_cam_orbit_speed_input = make_speed_row(
+        _L("Orbit speed"),
+        _L("Multiplier for camera orbit sensitivity (0.1 to 5.0)."),
+        m_cam_cfg.orbit_speed,
+        [this](double v) { m_cam_cfg.orbit_speed = v; });
+
+    m_cam_pan_speed_input = make_speed_row(
+        _L("Pan speed"),
+        _L("Multiplier for camera pan sensitivity (0.1 to 5.0)."),
+        m_cam_cfg.pan_speed,
+        [this](double v) { m_cam_cfg.pan_speed = v; });
+
+    m_cam_zoom_speed_input = make_speed_row(
+        _L("Zoom speed"),
+        _L("Multiplier for wheel and drag-dolly zoom sensitivity (0.1 to 5.0)."),
+        m_cam_cfg.zoom_speed,
+        [this](double v) { m_cam_cfg.zoom_speed = v; });
+
+    m_cam_inv_orbit_x_cb = make_check_row(
+        _L("Invert orbit horizontal"),
+        _L("Invert horizontal rotation direction while orbiting."),
+        m_cam_cfg.invert_orbit_x,
+        [this](bool v) { m_cam_cfg.invert_orbit_x = v; });
+
+    m_cam_inv_orbit_y_cb = make_check_row(
+        _L("Invert orbit vertical"),
+        _L("Invert vertical tilt direction while orbiting."),
+        m_cam_cfg.invert_orbit_y,
+        [this](bool v) { m_cam_cfg.invert_orbit_y = v; });
+
+    m_cam_inv_pan_x_cb = make_check_row(
+        _L("Invert pan horizontal"),
+        _L("Invert horizontal camera panning direction."),
+        m_cam_cfg.invert_pan_x,
+        [this](bool v) { m_cam_cfg.invert_pan_x = v; });
+
+    m_cam_inv_pan_y_cb = make_check_row(
+        _L("Invert pan vertical"),
+        _L("Invert vertical camera panning direction."),
+        m_cam_cfg.invert_pan_y,
+        [this](bool v) { m_cam_cfg.invert_pan_y = v; });
+
+    m_cam_inv_zoom_wheel_cb = make_check_row(
+        _L("Reverse mouse wheel zoom"),
+        _L("Reverse the direction of zoom with the mouse wheel."),
+        m_cam_cfg.invert_zoom_wheel,
+        [this](bool v) { m_cam_cfg.invert_zoom_wheel = v; });
+
+    m_cam_inv_drag_zoom_cb = make_check_row(
+        _L("Invert drag zoom"),
+        _L("Reverse the vertical drag direction when using Zoom (Dolly)."),
+        m_cam_cfg.invert_drag_zoom,
+        [this](bool v) { m_cam_cfg.invert_drag_zoom = v; });
+}
+
+void PreferencesDialog::sync_camera_controls_ui()
+{
+    m_updating_camera_ui = true;
+    if (m_cam_preset_combo)
+        m_cam_preset_combo->SetSelection(static_cast<int>(m_cam_cfg.preset));
+    if (m_cam_style_combo)
+        m_cam_style_combo->SetSelection(m_cam_cfg.touchpad_mode ? 1 : 0);
+    for (const auto& row : m_cam_binding_rows) {
+        if (row.combo)
+            row.combo->SetSelection(static_cast<int>(m_cam_cfg.get_binding(row.button, row.mods)));
+    }
+    if (m_cam_middle_dclick_combo)
+        m_cam_middle_dclick_combo->SetSelection(static_cast<int>(m_cam_cfg.middle_dclick_action));
+    if (m_cam_orbit_mode_combo)
+        m_cam_orbit_mode_combo->SetSelection(static_cast<int>(m_cam_cfg.orbit_mode));
+    if (m_cam_orbit_pivot_combo)
+        m_cam_orbit_pivot_combo->SetSelection(static_cast<int>(m_cam_cfg.orbit_pivot));
+    if (m_cam_zoom_target_combo)
+        m_cam_zoom_target_combo->SetSelection(static_cast<int>(m_cam_cfg.zoom_target));
+    if (m_cam_show_pivot_cb)
+        m_cam_show_pivot_cb->SetValue(m_cam_cfg.show_pivot_indicator);
+    if (m_cam_below_bed_cb)
+        m_cam_below_bed_cb->SetValue(m_cam_cfg.allow_orbit_below_bed);
+    if (m_cam_inv_orbit_x_cb)
+        m_cam_inv_orbit_x_cb->SetValue(m_cam_cfg.invert_orbit_x);
+    if (m_cam_inv_orbit_y_cb)
+        m_cam_inv_orbit_y_cb->SetValue(m_cam_cfg.invert_orbit_y);
+    if (m_cam_inv_pan_x_cb)
+        m_cam_inv_pan_x_cb->SetValue(m_cam_cfg.invert_pan_x);
+    if (m_cam_inv_pan_y_cb)
+        m_cam_inv_pan_y_cb->SetValue(m_cam_cfg.invert_pan_y);
+    if (m_cam_inv_zoom_wheel_cb)
+        m_cam_inv_zoom_wheel_cb->SetValue(m_cam_cfg.invert_zoom_wheel);
+    if (m_cam_inv_drag_zoom_cb)
+        m_cam_inv_drag_zoom_cb->SetValue(m_cam_cfg.invert_drag_zoom);
+    if (m_cam_orbit_speed_input)
+        m_cam_orbit_speed_input->GetTextCtrl()->SetValue(wxString::FromCDouble(m_cam_cfg.orbit_speed, 2));
+    if (m_cam_pan_speed_input)
+        m_cam_pan_speed_input->GetTextCtrl()->SetValue(wxString::FromCDouble(m_cam_cfg.pan_speed, 2));
+    if (m_cam_zoom_speed_input)
+        m_cam_zoom_speed_input->GetTextCtrl()->SetValue(wxString::FromCDouble(m_cam_cfg.zoom_speed, 2));
+    m_updating_camera_ui = false;
+}
+
+void PreferencesDialog::apply_camera_controls_to_app()
+{
+    m_cam_cfg.save_to_app_config(*app_config);
+    app_config->save();
+    if (Plater* plater = wxGetApp().plater()) {
+        if (GLCanvas3D* c = plater->get_view3D_canvas3D())
+            c->reload_camera_control_config();
+        if (GLCanvas3D* c = plater->get_preview_canvas3D())
+            c->reload_camera_control_config();
+        if (GLCanvas3D* c = plater->get_assmeble_canvas3D())
+            c->reload_camera_control_config();
+    }
 }
 
 void PreferencesDialog::UpdateSidebarLayout()

@@ -25,6 +25,10 @@
 #include "GLToolbar.hpp"
 #include "libslic3r/BeltTransform.hpp"
 #include "MsgDialog.hpp"
+#include "Preferences.hpp"
+#include "CostEstimation.hpp"
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include <boost/container_hash/hash.hpp>
 #include "slic3r/GUI/MeshUtils.hpp"
 #include <initializer_list>
@@ -142,6 +146,8 @@ static std::string get_view_type_string(libvgcode::EViewType view_type)
 {
     if (view_type == libvgcode::EViewType::Summary)
         return _u8L("Summary");
+    else if (view_type == libvgcode::EViewType::CustomerOrder)
+        return _u8L("Customer's Order");
     else if (view_type == libvgcode::EViewType::FeatureType)
         return _u8L("Line Type");
     else if (view_type == libvgcode::EViewType::Height)
@@ -184,6 +190,7 @@ static const std::vector<std::pair<std::string, libvgcode::EViewType>>& view_typ
 {
     static const std::vector<std::pair<std::string, libvgcode::EViewType>> map = {
         { "summary",                      libvgcode::EViewType::Summary },
+        { "customer_order",               libvgcode::EViewType::CustomerOrder },
         { "feature_type",                 libvgcode::EViewType::FeatureType },
         { "color_print",                  libvgcode::EViewType::ColorPrint },
         { "speed",                        libvgcode::EViewType::Speed },
@@ -1315,6 +1322,7 @@ void GCodeViewer::update_by_mode(ConfigOptionMode mode)
 
     // BBS initialzed view_type items
     view_type_items.push_back(libvgcode::EViewType::Summary);
+    view_type_items.push_back(libvgcode::EViewType::CustomerOrder);
     view_type_items.push_back(libvgcode::EViewType::FeatureType);
     view_type_items.push_back(libvgcode::EViewType::ColorPrint);
     view_type_items.push_back(libvgcode::EViewType::Speed);
@@ -3751,13 +3759,31 @@ void GCodeViewer::render_all_plates_stats(const std::vector<const GCodeProcessor
         ImGui::SameLine();
         imgui.text(short_time(get_time_dhms(total_time_all_plates)));
 
-        ImGui::Dummy({ window_padding, window_padding });
-        ImGui::SameLine();
-        imgui.text(_u8L("Total cost") + ":");
-        ImGui::SameLine();
-        char buf[64];
-        ::sprintf(buf, "%.2f", total_cost_all_plates);
-        imgui.text(buf);
+        {
+            const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+            const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
+            const CostBreakdown cb = compute_cost_breakdown_from_config(
+                total_cost_all_plates, total_time_all_plates, &full_cfg, wxGetApp().app_config);
+            auto emit_row = [&](const std::string& label, const std::string& value) {
+                ImGui::Dummy({ window_padding, window_padding });
+                ImGui::SameLine();
+                imgui.text(label + ":");
+                ImGui::SameLine();
+                imgui.text(value);
+            };
+            if (cost_prefs.default_show_filament)
+                emit_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+            if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
+                emit_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+            if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
+                emit_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+            if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
+                emit_row(_u8L("Fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+            if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
+                emit_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+            if (cost_prefs.default_show_total)
+                emit_row(_u8L("Total cost"), format_currency_amount(cb.currency_symbol, cb.total_cost));
+        }
 
     }
     ImGui::End();
@@ -4950,18 +4976,116 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         ::sprintf(buf, imperial_units ? "%.2f in / %s" : "%.2f m / %s", ps.total_used_filament / koef, total_weight_text.c_str());
         imgui.text(buf);
 
-        ImGui::Dummy({window_padding, window_padding});
-        ImGui::SameLine();
-        imgui.text(_u8L("Cost") + ":");
-        ImGui::SameLine();
-        ::sprintf(buf, "%.2f", ps.total_cost);
-        imgui.text(buf);
+        const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+        const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
+        const CostBreakdown cb = compute_cost_breakdown_from_config(
+            ps.total_cost, time_mode.time, &full_cfg, wxGetApp().app_config);
+
+        auto emit_cost_row = [&](const std::string& label, const std::string& val) {
+            ImGui::Dummy({window_padding, window_padding});
+            ImGui::SameLine();
+            imgui.text(label + ":");
+            ImGui::SameLine();
+            imgui.text(val);
+        };
+
+        if (cost_prefs.default_show_filament)
+            emit_cost_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+        if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
+            emit_cost_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+        if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
+            emit_cost_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+        if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
+            emit_cost_row(_u8L("Fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+        if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
+            emit_cost_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+        if (cost_prefs.default_show_total)
+            emit_cost_row(_u8L("Total cost"), format_currency_amount(cb.currency_symbol, cb.total_cost));
 
         ImGui::Dummy({window_padding, window_padding});
         ImGui::SameLine();
         imgui.text(_u8L("Total time") + ":");
         ImGui::SameLine();
         imgui.text(short_time(get_time_dhms(time_mode.time)));
+        break;
+    }
+    case libvgcode::EViewType::CustomerOrder:
+    {
+        const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+        const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
+
+        int item_count = 0;
+        if (wxGetApp().is_editor() && wxGetApp().plater()) {
+            const Model& mdl = wxGetApp().plater()->model();
+            for (const ModelObject* obj : mdl.objects)
+                for (const ModelInstance* inst : obj->instances)
+                    if (inst->is_printable())
+                        ++item_count;
+        }
+        if (item_count <= 0)
+            item_count = 1;
+
+        const CostBreakdown cb = compute_cost_breakdown_from_config(
+            ps.total_cost, time_mode.time, &full_cfg, wxGetApp().app_config, item_count);
+
+        char usage_buf[96];
+        const std::string total_weight_text = format_compact_weight(ps.total_weight, imperial_units);
+        ::sprintf(usage_buf, imperial_units ? "%.2f in / %s" : "%.2f m / %s", ps.total_used_filament / koef, total_weight_text.c_str());
+        const std::string time_text = short_time(get_time_dhms(time_mode.time));
+
+        imgui.title(cost_prefs.order_title);
+
+        auto emit_order_row = [&](const std::string& label, const std::string& val, bool bold = false) {
+            ImGui::Dummy({window_padding, window_padding});
+            ImGui::SameLine();
+            if (bold)
+                imgui.bold_text(label + ":");
+            else
+                imgui.text(label + ":");
+            ImGui::SameLine();
+            if (bold)
+                imgui.bold_text(val);
+            else
+                imgui.text(val);
+        };
+
+        if (cost_prefs.order_show_filament_usage)
+            emit_order_row(_u8L("Material"), usage_buf);
+        if (cost_prefs.order_show_print_time)
+            emit_order_row(_u8L("Estimated time"), time_text);
+        if (cost_prefs.order_show_filament_cost)
+            emit_order_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+        if (cost_prefs.order_show_electricity && cb.electricity_cost > 0.0)
+            emit_order_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+        if (cost_prefs.order_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
+            emit_order_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+        if (cost_prefs.order_show_fixed_fee && cb.fixed_fee > 0.0)
+            emit_order_row(_u8L("Handling / fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+        if (cost_prefs.order_show_markup && cb.markup_cost > 0.0)
+            emit_order_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+        if (cost_prefs.order_show_total_price) {
+            ImGui::Separator();
+            emit_order_row(_u8L("Total price"), format_currency_amount(cb.currency_symbol, cb.total_cost), true);
+        }
+        if (cost_prefs.order_show_unit_price && cb.item_count > 1)
+            emit_order_row(format(_u8L("Unit price (%1% pcs)"), cb.item_count), format_currency_amount(cb.currency_symbol, cb.unit_price));
+
+        ImGui::Spacing();
+        ImGui::Dummy({window_padding, window_padding});
+        ImGui::SameLine();
+        if (imgui.button(_u8L("Copy Quote"))) {
+            const std::string quote = build_customer_order_quote_text(cb, cost_prefs, time_text, usage_buf);
+            if (wxTheClipboard->Open()) {
+                wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(quote)));
+                wxTheClipboard->Close();
+            }
+        }
+        ImGui::SameLine();
+        if (imgui.button(_u8L("Customize") + "...")) {
+            wxGetApp().CallAfter([]() {
+                wxGetApp().open_preferences(PreferencesTab::Cost);
+            });
+        }
         break;
     }
     case libvgcode::EViewType::ColorPrint: {
@@ -5486,7 +5610,8 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     }
 
 
-    // total estimated printing time section
+    // total estimated printing time section (skip for CustomerOrder which renders its own customizable quote)
+    if (m_viewer.get_view_type() != libvgcode::EViewType::CustomerOrder) {
     ImGui::Spacing();
     std::string time_title = m_viewer.get_view_type() == libvgcode::EViewType::FeatureType ? _u8L("Total estimation") : _u8L("Time Estimation");
     auto can_show_mode_button = [this](libvgcode::ETimeMode mode) {
@@ -5516,7 +5641,12 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     imgui.title(time_title);
     std::string total_filament_str = _u8L("Total Filament");
     std::string model_filament_str = _u8L("Model Filament");
-    std::string cost_str = _u8L("Cost");
+    std::string filament_cost_str  = _u8L("Filament cost");
+    std::string elec_cost_str      = _u8L("Electricity cost");
+    std::string wear_cost_str      = _u8L("Machine / overhead");
+    std::string fixed_fee_str      = _u8L("Fixed fee");
+    std::string markup_str         = _u8L("Markup");
+    std::string total_cost_str     = _u8L("Total cost");
     std::string prepare_str = _u8L("Prepare time");
     std::string print_str = _u8L("Model printing time");
     std::string total_str = _u8L("Total time");
@@ -5524,17 +5654,18 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     if (m_viewer.get_layers_count() == 0)
         max_len += ImGui::CalcTextSize(total_str.c_str()).x;
     else {
-        if (m_viewer.get_view_type() == libvgcode::EViewType::FeatureType)
-            max_len += std::max(ImGui::CalcTextSize(cost_str.c_str()).x,
-                std::max(ImGui::CalcTextSize(print_str.c_str()).x,
-                    std::max(std::max(ImGui::CalcTextSize(prepare_str.c_str()).x, ImGui::CalcTextSize(total_str.c_str()).x),
-                        std::max(ImGui::CalcTextSize(total_filament_str.c_str()).x, ImGui::CalcTextSize(model_filament_str.c_str()).x))));
-        else
+        if (m_viewer.get_view_type() == libvgcode::EViewType::FeatureType) {
+            float lbl_w = ImGui::CalcTextSize(print_str.c_str()).x;
+            for (const std::string& s : { prepare_str, total_str, total_filament_str, model_filament_str,
+                                          filament_cost_str, elec_cost_str, wear_cost_str, fixed_fee_str, markup_str, total_cost_str })
+                lbl_w = std::max(lbl_w, ImGui::CalcTextSize(s.c_str()).x);
+            max_len += lbl_w;
+        } else
             max_len += std::max(ImGui::CalcTextSize(print_str.c_str()).x,
                 (std::max(ImGui::CalcTextSize(prepare_str.c_str()).x, ImGui::CalcTextSize(total_str.c_str()).x)));
     }
     if (m_viewer.get_view_type() == libvgcode::EViewType::FeatureType) {
-        //BBS display filament cost
+        //BBS display filament usage & customizable cost breakdown
         ImGui::Dummy({ window_padding, window_padding });
         ImGui::SameLine();
         imgui.text(total_filament_str + ":");
@@ -5556,13 +5687,31 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         imgui.text(buf);
         ImGui::SameLine();
         imgui.text("  " + format_compact_weight(ps.total_weight - exlude_g, imperial_units));
-        //BBS: display cost of filaments
-        ImGui::Dummy({ window_padding, window_padding });
-        ImGui::SameLine();
-        imgui.text(cost_str + ":");
-        ImGui::SameLine(max_len);
-        ::sprintf(buf, "%.2f", ps.total_cost);
-        imgui.text(buf);
+
+        const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+        const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
+        const CostBreakdown cb = compute_cost_breakdown_from_config(
+            ps.total_cost, time_mode.time, &full_cfg, wxGetApp().app_config);
+
+        auto emit_aligned_cost = [&](const std::string& label, const std::string& value) {
+            ImGui::Dummy({ window_padding, window_padding });
+            ImGui::SameLine();
+            imgui.text(label + ":");
+            ImGui::SameLine(max_len);
+            imgui.text(value);
+        };
+        if (cost_prefs.default_show_filament)
+            emit_aligned_cost(filament_cost_str, format_currency_amount(cb.currency_symbol, cb.filament_cost));
+        if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
+            emit_aligned_cost(elec_cost_str, format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+        if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
+            emit_aligned_cost(wear_cost_str, format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+        if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
+            emit_aligned_cost(fixed_fee_str, format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+        if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
+            emit_aligned_cost(markup_str, format_currency_amount(cb.currency_symbol, cb.markup_cost));
+        if (cost_prefs.default_show_total)
+            emit_aligned_cost(total_cost_str, format_currency_amount(cb.currency_symbol, cb.total_cost));
     }
     //BBS: start gcode is mostly same with prepeare time
     if (time_mode.prepare_time != 0.0f) {
@@ -5608,6 +5757,7 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
     }
     default : { assert(false); break; }
     }
+    } // end if (view_type != CustomerOrder)
 
     if (m_viewer.get_view_type() == libvgcode::EViewType::ColorPrint) {
         ImGui::Spacing();

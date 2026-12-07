@@ -24,6 +24,7 @@
 #include "slic3r/GUI/PrinterWebView.hpp"
 #include "slic3r/GUI/MultiMachinePage.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
+#include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <vector>
@@ -508,7 +509,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     default:
     case GUI_App::EAppMode::Editor:
         m_taskbar_icon = std::make_unique<OrcaSlicerTaskBarIcon>(wxTBI_DOCK);
-        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("OrcaSlicer-mac_256px.ico"), wxBITMAP_TYPE_ICO), "OrcaSlicer");
+        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("OrcaSlicer-mac_256px.ico"), wxBITMAP_TYPE_ICO), SLIC3R_APP_FULL_NAME);
         break;
     case GUI_App::EAppMode::GCodeViewer:
         break;
@@ -3733,6 +3734,22 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
 
+    // Top Surface Optimizer (Box-Behnken + Bayesian Optimization)
+    m_topbar->GetCalibMenu()->AppendSeparator();
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
+        _L("Optimize Top Surface Line Width, Flow Ratio, and Speed via Box-Behnken RSM and Bayesian Optimization"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
+    // Start Sequence Studio & 3D Simulator
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Start Sequence Studio && 3D Simulator"),
+        _L("Open the interactive Bambu Lab A1 Start Sequence Studio, 3D bedslinger simulator, and hardware safety linter"),
+        [](wxCommandEvent&) {
+            if (auto* tab = dynamic_cast<TabPrinter*>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
+                tab->open_start_sequence_studio();
+        }, "", nullptr, []() { return true; }, this);
+    m_topbar->GetCalibMenu()->AppendSeparator();
+
     // help
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Calibration Guide"), _L("Calibration Guide"), [](wxCommandEvent &)
                      { wxLaunchDefaultBrowser("https://www.orcaslicer.com/wiki/calibration_guide", wxBROWSER_NEW_WINDOW); }, "", nullptr, [this]()
@@ -3838,6 +3855,23 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("VFA"), _L("VFA"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
+
+    // Top Surface Optimizer (Box-Behnken + Bayesian Optimization)
+    calib_menu->AppendSeparator();
+    append_menu_item(calib_menu, wxID_ANY, _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
+        _L("Optimize Top Surface Line Width, Flow Ratio, and Speed via Box-Behnken RSM and Bayesian Optimization"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
+    // Start Sequence Studio & 3D Simulator
+    append_menu_item(calib_menu, wxID_ANY, _L("Start Sequence Studio && 3D Simulator"),
+        _L("Open the interactive Bambu Lab A1 Start Sequence Studio, 3D bedslinger simulator, and hardware safety linter"),
+        [](wxCommandEvent&) {
+            if (auto* tab = dynamic_cast<TabPrinter*>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
+                tab->open_start_sequence_studio();
+        }, "", nullptr, []() { return true; }, this);
+    calib_menu->AppendSeparator();
+
     // help
     append_menu_item(calib_menu, wxID_ANY, _L("Calibration Guide"), _L("Calibration Guide"),
         [](wxCommandEvent&) { wxLaunchDefaultBrowser("https://www.orcaslicer.com/wiki/calibration_guide", wxBROWSER_NEW_WINDOW); }, "", nullptr,
@@ -4762,6 +4796,25 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         if (!m_vfa_test_dlg)
             m_vfa_test_dlg = new VFA_Test_Dlg((wxWindow*) this, wxID_ANY, m_plater);
         m_vfa_test_dlg->ShowModal();
+        break;
+    }
+    case CalibKind::TopSurfaceOptimizer: {
+        if (!m_plater)
+            break;
+        if (!m_top_surface_opt_dlg) {
+            m_top_surface_opt_dlg = new TopSurfaceOptimizerDialog((wxWindow*)this, m_plater);
+            m_top_surface_opt_dlg->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
+                if (evt.CanVeto() && m_top_surface_opt_dlg) {
+                    m_top_surface_opt_dlg->Hide();
+                    evt.Veto();
+                } else {
+                    m_top_surface_opt_dlg = nullptr;
+                    evt.Skip();
+                }
+            });
+        }
+        m_top_surface_opt_dlg->Show();
+        m_top_surface_opt_dlg->Raise();
         break;
     }
     }

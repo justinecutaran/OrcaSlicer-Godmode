@@ -55,7 +55,7 @@ struct TreeSupportMeshGroupSettings {
     TreeSupportMeshGroupSettings() = default;
     explicit TreeSupportMeshGroupSettings(const PrintObject &print_object)
     {
-        const PrintConfig       &print_config       = print_object.print()->config();
+        const PrintConfig       &print_config       = print_object.print_config();
         const PrintObjectConfig &config             = print_object.config();
         const SlicingParameters &slicing_params     = print_object.slicing_parameters();
     //    const std::vector<unsigned int>  printing_extruders = print_object.object_extruders();

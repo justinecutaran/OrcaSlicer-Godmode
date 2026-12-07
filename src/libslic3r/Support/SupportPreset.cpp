@@ -1,0 +1,164 @@
+#include "SupportPreset.hpp"
+
+#include "../Config.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace Slic3r {
+
+namespace {
+
+bool floats_option_has_positive(const ConfigOption *opt)
+{
+    if (const auto *fn = dynamic_cast<const ConfigOptionFloatsNullable *>(opt)) {
+        for (size_t i = 0; i < fn->size(); ++i)
+            if (!fn->is_nil(i) && fn->get_at(i) > 0.0)
+                return true;
+    } else if (const auto *f = dynamic_cast<const ConfigOptionFloats *>(opt)) {
+        for (double v : f->values)
+            if (v > 0.0)
+                return true;
+    } else if (const auto *s = dynamic_cast<const ConfigOptionFloat *>(opt)) {
+        return s->value > 0.0;
+    }
+    return false;
+}
+
+std::unique_ptr<ConfigOptionFloatsNullable> extract_floats_nullable(const ConfigOption *opt)
+{
+    auto out = std::make_unique<ConfigOptionFloatsNullable>();
+    if (const auto *fn = dynamic_cast<const ConfigOptionFloatsNullable *>(opt)) {
+        out->values = fn->values;
+        return out;
+    }
+    if (const auto *f = dynamic_cast<const ConfigOptionFloats *>(opt)) {
+        out->values = f->values;
+        return out;
+    }
+    if (const auto *s = dynamic_cast<const ConfigOptionFloat *>(opt)) {
+        out->values = { s->value };
+        return out;
+    }
+    return nullptr;
+}
+
+bool starts_with(const std::string &s, const char *prefix)
+{
+    const size_t n = std::strlen(prefix);
+    return s.size() >= n && s.compare(0, n, prefix) == 0;
+}
+
+bool is_support_geometry_key(const std::string &key)
+{
+    if (key == "enable_support" ||
+        key == "support_process_preset" ||
+        key == "support_process_preset_scope" ||
+        key == "support_acceleration" ||
+        key == "support_interface_acceleration" ||
+        key == "support_jerk" ||
+        key == "support_max_volumetric_speed" ||
+        key == "dont_slow_down_support")
+        return false;
+
+    return starts_with(key, "support_") ||
+           starts_with(key, "tree_support_") ||
+           starts_with(key, "raft_");
+}
+
+} // namespace
+
+std::vector<std::string> support_preset_keys_for_scope(const DynamicPrintConfig &src_preset, SupportPresetScope scope)
+{
+    std::vector<std::string> keys = {
+        "support_speed",
+        "support_interface_speed",
+        "small_support_perimeter_speed",
+        "small_support_perimeter_threshold",
+        "support_line_width",
+        "support_flow_ratio",
+        "independent_support_layer_height",
+    };
+    if (scope == SupportPresetScope::FullSupport) {
+        for (const std::string &k : src_preset.keys()) {
+            if (is_support_geometry_key(k) &&
+                std::find(keys.begin(), keys.end(), k) == keys.end())
+                keys.push_back(k);
+        }
+    }
+    return keys;
+}
+
+void apply_support_preset_to_config(DynamicPrintConfig       &dst,
+                                    const DynamicPrintConfig &src_preset,
+                                    SupportPresetScope        scope,
+                                    const std::string        &preset_name)
+{
+    // 1. Copy direct speed/width/flow keys (and support geometry keys if FullSupport)
+    for (const std::string &key : support_preset_keys_for_scope(src_preset, scope)) {
+        if (const ConfigOption *opt = src_preset.option(key))
+            dst.set_key_value(key, opt->clone());
+    }
+
+    // 2. Decoupled support acceleration:
+    //    Use src_preset.support_acceleration if > 0, else fall back to src_preset.default_acceleration
+    //    so pairing a calibrated slow model preset with a fast stock preset automatically unlocks
+    //    fast support acceleration without altering dst.default_acceleration!
+    const ConfigOption *src_sup_accel = src_preset.option("support_acceleration");
+    const ConfigOption *src_def_accel = src_preset.option("default_acceleration");
+    if (floats_option_has_positive(src_sup_accel)) {
+        if (auto opt = extract_floats_nullable(src_sup_accel))
+            dst.set_key_value("support_acceleration", opt.release());
+    } else if (floats_option_has_positive(src_def_accel)) {
+        if (auto opt = extract_floats_nullable(src_def_accel))
+            dst.set_key_value("support_acceleration", opt.release());
+    }
+
+    // 3. Support interface acceleration:
+    //    Use src_preset.support_interface_acceleration if > 0, else src_preset.default_acceleration.
+    const ConfigOption *src_iface_accel = src_preset.option("support_interface_acceleration");
+    if (floats_option_has_positive(src_iface_accel)) {
+        if (auto opt = extract_floats_nullable(src_iface_accel))
+            dst.set_key_value("support_interface_acceleration", opt.release());
+    } else if (floats_option_has_positive(src_def_accel)) {
+        if (auto opt = extract_floats_nullable(src_def_accel))
+            dst.set_key_value("support_interface_acceleration", opt.release());
+    }
+
+    // 4. Support jerk:
+    //    Use src_preset.support_jerk if > 0, else src_preset.default_jerk.
+    const ConfigOption *src_sup_jerk = src_preset.option("support_jerk");
+    const ConfigOption *src_def_jerk = src_preset.option("default_jerk");
+    if (floats_option_has_positive(src_sup_jerk)) {
+        if (auto opt = extract_floats_nullable(src_sup_jerk))
+            dst.set_key_value("support_jerk", opt.release());
+    } else if (floats_option_has_positive(src_def_jerk)) {
+        if (auto opt = extract_floats_nullable(src_def_jerk))
+            dst.set_key_value("support_jerk", opt.release());
+    }
+
+    // 5. Carry over optional MVS / cooling bypass if the chosen support preset explicitly specifies them.
+    if (const auto *src_mvs = src_preset.option<ConfigOptionFloat>("support_max_volumetric_speed")) {
+        if (src_mvs->value > 0.0)
+            dst.set_key_value("support_max_volumetric_speed", src_mvs->clone());
+    }
+    if (const auto *src_noslow = src_preset.option<ConfigOptionBool>("dont_slow_down_support")) {
+        if (src_noslow->value)
+            dst.set_key_value("dont_slow_down_support", src_noslow->clone());
+    }
+
+    dst.set_key_value("support_process_preset", new ConfigOptionString(preset_name));
+    dst.set_key_value("support_process_preset_scope", new ConfigOptionEnum<SupportPresetScope>(scope));
+}
+
+void reset_support_preset_on_config(DynamicPrintConfig &dst)
+{
+    dst.set_key_value("support_process_preset", new ConfigOptionString(""));
+    dst.set_key_value("support_acceleration", new ConfigOptionFloatsNullable{ 0.0 });
+    dst.set_key_value("support_interface_acceleration", new ConfigOptionFloatsNullable{ 0.0 });
+    dst.set_key_value("support_jerk", new ConfigOptionFloatsNullable{ 0.0 });
+    dst.set_key_value("support_max_volumetric_speed", new ConfigOptionFloat(0.0));
+    dst.set_key_value("dont_slow_down_support", new ConfigOptionBool(false));
+}
+
+} // namespace Slic3r

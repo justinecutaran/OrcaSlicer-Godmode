@@ -105,6 +105,7 @@
 #include "nlohmann/json.hpp"
 
 #include "GCode/ConflictChecker.hpp"
+#include "Support/SupportMerge.hpp"
 
 #include <codecvt>
 #include "Format/STEP.hpp"
@@ -283,6 +284,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "additional_cooling_fan_speed",
         "reduce_crossing_wall",
         "max_travel_detour_distance",
+        "travel_opt_mode",
+        "travel_opt_retract_penalty",
+        "travel_opt_layer_continuity",
+        "travel_opt_shortcut_detours",
         "printable_area",
         "thumbnail_size",
         "before_layer_change_gcode",
@@ -323,6 +328,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
          "volumetric_speed_coefficients",
         "filament_density",
         "filament_cost",
+        "filament_cost_currency",
         "filament_notes",
         "outer_wall_acceleration",
         "inner_wall_acceleration",
@@ -428,6 +434,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "filament_notes",
         "process_notes",
         "printer_notes",
+        "printer_power_consumption",
+        "printer_electricity_cost",
+        "printer_cost_currency",
         "use_3mf"
     };
 
@@ -487,7 +496,11 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "initial_layer_print_height"
             || opt_key == "nozzle_diameter"
             || opt_key == "filament_shrink"
+            || opt_key == "filament_shrinkage_compensation_x"
+            || opt_key == "filament_shrinkage_compensation_y"
             || opt_key == "filament_shrinkage_compensation_z"
+            || opt_key == "printer_shrinkage_compensation_x"
+            || opt_key == "printer_shrinkage_compensation_y"
             || opt_key == "resolution"
             || opt_key == "precise_z_height"
             // Spiral Vase forces different kind of slicing than the normal model:
@@ -606,7 +619,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
                 || opt_key == "filament_is_support"
                 || opt_key == "filament_printable"
                 || opt_key == "filament_change_length"
-                || opt_key == "independent_support_layer_height") {
+                || opt_key == "independent_support_layer_height"
+                || opt_key == "combine_overlapping_supports") {
             steps.emplace_back(psWipeTower);
             // Soluble support interface / non-soluble base interface produces non-soluble interface layers below soluble interface layers.
             // Thus switching between soluble / non-soluble interface layer material may require recalculation of supports.
@@ -621,7 +635,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             //BBS: when enable arc fitting, we must re-generate perimeter
             || opt_key == "enable_arc_fitting"
             || opt_key == "print_order"
-            || opt_key == "wall_sequence") {
+            || opt_key == "wall_sequence"
+            || opt_key == "spiral_mode_walls"
+            || opt_key == "spiral_mode_solid"
+            || opt_key == "spiral_mode_blend_length") {
             osteps.emplace_back(posPerimeters);
             osteps.emplace_back(posEstimateCurledExtrusions);
             osteps.emplace_back(posInfill);
@@ -892,319 +909,376 @@ std::vector<size_t> Print::layers_sorted_for_object(float start, float end, std:
     return idx_of_object_sorted;
 };
 
+const PrintConfig& PrintObject::print_config() const
+{
+    return m_print_config_override ? *m_print_config_override : m_print->config();
+}
+
+bool Print::has_mixed_print_sequence() const
+{
+    const PrintSequence plate_seq = m_config.print_sequence.value;
+    for (const PrintObject *object : m_objects) {
+        if (object->print_config().print_sequence.value != plate_seq)
+            return true;
+    }
+    return false;
+}
+
+std::vector<Print::PrintSequenceGroup> Print::build_print_sequence_groups(const std::vector<const PrintInstance*> &ordered_instances) const
+{
+    std::vector<PrintSequenceGroup> groups;
+    if (ordered_instances.empty())
+        return groups;
+
+    const PrintSequence plate_seq = m_config.print_sequence.value;
+    if (plate_seq == PrintSequence::ByObject) {
+        // On a ByObject plate:
+        // - Instances whose object/assembly is overridden to ByLayer are grouped together by their ModelObject
+        //   so the assembly prints as one sequential unit on the plate while printing ByLayer internally.
+        // - All other instances print individually ByObject.
+        std::map<const ModelObject*, size_t> by_layer_group_idx;
+        for (const PrintInstance *inst : ordered_instances) {
+            const PrintObject *po = inst->print_object;
+            if (po->print_config().print_sequence.value == PrintSequence::ByLayer) {
+                const ModelObject *mo = po->model_object();
+                auto it = by_layer_group_idx.find(mo);
+                if (it == by_layer_group_idx.end()) {
+                    by_layer_group_idx.emplace(mo, groups.size());
+                    groups.push_back(PrintSequenceGroup{ true, { inst } });
+                } else {
+                    groups[it->second].instances.push_back(inst);
+                }
+            } else {
+                groups.push_back(PrintSequenceGroup{ false, { inst } });
+            }
+        }
+    } else {
+        // On a ByLayer plate:
+        // - All instances that remain ByLayer are collected into one shared ByLayer group.
+        // - Instances whose object/assembly is overridden to ByObject become their own sequential units.
+        size_t shared_by_layer_idx = size_t(-1);
+        for (const PrintInstance *inst : ordered_instances) {
+            const PrintObject *po = inst->print_object;
+            if (po->print_config().print_sequence.value == PrintSequence::ByObject) {
+                groups.push_back(PrintSequenceGroup{ false, { inst } });
+            } else {
+                if (shared_by_layer_idx == size_t(-1)) {
+                    shared_by_layer_idx = groups.size();
+                    groups.push_back(PrintSequenceGroup{ true, { inst } });
+                } else {
+                    groups[shared_by_layer_idx].instances.push_back(inst);
+                }
+            }
+        }
+    }
+    return groups;
+}
+
 StringObjectException Print::sequential_print_clearance_valid(const Print &print, Polygons *polygons, std::vector<std::pair<Polygon, float>>* height_polygons)
 {
     StringObjectException single_object_exception;
     const auto& print_config = print.config();
-    const Vec3d print_origin = print.get_plate_origin();
     const std::vector<std::vector<BedExcludeRegion>> exclusion_volumes = translated_bed_exclusion_volumes_by_extruder(print);
+
+    struct PartFootprint
+    {
+        Polygon     raw_hull;
+        BoundingBox raw_bbox;
+        double      max_z_mm = 0.0;
+    };
 
     struct print_instance_info
     {
-        const PrintInstance *print_instance;
-        BoundingBox    bounding_box;
-        Polygon        hull_polygon;
-        int                  object_index;
-        double         arrange_score;
-        double               height;
-    };
-    auto find_object_index = [](const Model& model, const ModelObject* obj) {
-        for (int index = 0; index < model.objects.size(); index++)
-        {
-            if (model.objects[index] == obj)
-                return index;
-        }
-        return -1;
+        const PrintInstance *print_instance = nullptr;
+        int                  group_id       = 0;
+        std::vector<PartFootprint> parts;
+        Polygons             short_polys_all;
+        Polygons             full_polys_all;
+        Polygons             obstacle_short_polys;
+        Polygons             obstacle_full_polys;
+        BoundingBox          short_bbox_all;
+        BoundingBox          full_bbox_all;
+        BoundingBox          obstacle_short_bbox;
+        BoundingBox          obstacle_full_bbox;
+        BoundingBox          raw_bbox;
     };
 
-    auto [object_skirt_offset, _] = print.object_skirt_offset();
-    std::vector<struct print_instance_info> print_instance_with_bounding_box;
+    // Compute short-tier (bare nozzle cone, for earlier parts below nozzle_height) and full-tier
+    // (full toolhead body, for earlier parts at/above nozzle_height) half-clearance offsets.
+    float short_skirt_offset = 0.f;
+    float full_skirt_offset  = 0.f;
+    bool  tall_skirt         = false;
+    const double nozzle_height_mm = print_config.nozzle_height.value;
+    if (print_config.skirt_loops > 0 && print_config.skirt_type == stPerObject && !print.objects().empty()) {
+        const float max_nozzle_diameter = *std::max_element(print_config.nozzle_diameter.values.begin(), print_config.nozzle_diameter.values.end());
+        const float max_layer_height    = *std::max_element(print_config.max_layer_height.values.begin(), print_config.max_layer_height.values.end());
+        const float line_width          = print_config.initial_layer_line_width.get_abs_value(max_nozzle_diameter);
+        const float object_skirt_width  = print.skirt_flow().width() + (print_config.skirt_loops - 1) * print.skirt_flow().spacing();
+        short_skirt_offset = print_config.skirt_distance + object_skirt_width;
+        tall_skirt         = (print_config.skirt_height * max_layer_height >= nozzle_height_mm);
+        if (print_config.draft_shield == dsEnabled || print_config.skirt_height * max_layer_height > nozzle_height_mm)
+            full_skirt_offset = print_config.skirt_distance + line_width;
+        else if (print_config.skirt_distance + object_skirt_width > print_config.extruder_clearance_radius / 2)
+            full_skirt_offset = (print_config.skirt_distance + object_skirt_width - print_config.extruder_clearance_radius / 2);
+    }
+
+    // Shrink the clearance radius slightly so objects placed right on the boundary do not falsely collide.
+    const float short_half = float(scale_(std::max(0.5f * MAX_OUTER_NOZZLE_DIAMETER, short_skirt_offset) - 0.1f));
+    const float full_half  = float(scale_(0.5 * print_config.extruder_clearance_radius.value + full_skirt_offset - 0.1));
+
+    auto offset_union = [](const Polygons &src, float delta) -> Polygons {
+        if (src.empty())
+            return {};
+        Polygons grown = union_(offset(src, delta, jtRound, scale_(0.1)));
+        return grown.empty() ? src : grown;
+    };
+
+    // Order instances by sequential print group so each ordered pair (earlier < later) checks the
+    // physical clearance imposed by already-printed earlier parts on later groups, and instances
+    // within the same ByLayer group do not collide with one another.
+    const auto ordered = sort_object_instances_by_model_order(print);
+    const auto groups  = print.build_print_sequence_groups(ordered);
+    const size_t num_groups = groups.size();
+
+    std::vector<print_instance_info> instances_info;
+    instances_info.reserve(ordered.size());
     {
-        // sequential_print_horizontal_clearance_valid
-        Polygons convex_hulls_other;
         if (polygons != nullptr)
             polygons->clear();
-        std::vector<size_t> intersecting_idxs;
+        // Track colliding instance indices and whether a full-tier collision occurred on each.
+        std::map<size_t, bool> colliding_idxs;
 
-        // Shrink the extruder_clearance_radius a tiny bit, so that if the object arrangement algorithm placed the objects
-        // exactly by satisfying the extruder_clearance_radius, this test will not trigger collision.
-        float obj_distance = print.is_all_objects_are_short() ? scale_(std::max(0.5f * MAX_OUTER_NOZZLE_DIAMETER, object_skirt_offset) - 0.1) : scale_(0.5 * print.config().extruder_clearance_radius.value + object_skirt_offset - 0.1);
+        for (size_t g = 0; g < num_groups; ++g) {
+            for (const PrintInstance *instance_ptr : groups[g].instances) {
+                const PrintInstance &instance     = *instance_ptr;
+                const PrintObject   *print_object = instance.print_object;
+                const ModelObject   *mo           = print_object->model_object();
+                const ModelInstance *mi           = instance.model_instance;
+                assert(!mo->instances.empty());
+                assert(!print_object->instances().empty());
 
-        for (const PrintObject *print_object : print.objects()) {
-            assert(! print_object->model_object()->instances.empty());
-            assert(! print_object->instances().empty());
-            
-            // Orca: check convex hull intersection for each instance individually to handle rotation/offset differences correctly
-            // Now we check that no instance of convex_hull intersects any of the previously checked object instances.
-            for (const PrintInstance &instance : print_object->instances()) {
-                Polygon convex_hull0 = print_object->model_object()->convex_hull_2d(Geometry::assemble_transform(
-                            { 0.0, 0.0, instance.model_instance->get_offset().z() }, instance.model_instance->get_rotation(), instance.model_instance->get_scaling_factor(), instance.model_instance->get_mirror()));
+                const Transform3d inst_trafo = Geometry::assemble_transform(
+                    { 0.0, 0.0, mi->get_offset().z() },
+                    mi->get_rotation(),
+                    mi->get_scaling_factor(),
+                    mi->get_mirror());
+                const Transform3d mi_no_offset = mi->get_matrix_no_offset();
+                const Point shift = instance.shift - print_object->center_offset();
 
-                Polygon convex_hull_no_offset = convex_hull0, convex_hull;
-                auto tmp = offset(convex_hull_no_offset, obj_distance, jtRound, scale_(0.1));
-                if (!tmp.empty()) { // tmp may be empty due to clipper's bug, see STUDIO-2452
-                    convex_hull = tmp.front();
-                    // instance.shift is a position of a centered object, while model object may not be centered.
-                    // Convert the shift from the PrintObject's coordinates into ModelObject's coordinates by removing the centering offset.
-                    convex_hull.translate(instance.shift - print_object->center_offset());
+                // Build per-volume 2D footprints so multi-part assemblies (e.g., L-shaped flat groups)
+                // do not falsely span empty bed space via a single global convex hull.
+                std::vector<PartFootprint> parts;
+                double model_max_z = 0.0;
+                for (const ModelVolume *v : mo->volumes) {
+                    if (!v->is_model_part())
+                        continue;
+                    Polygon vol_hull = v->get_convex_hull_2d(inst_trafo);
+                    if (vol_hull.points.empty())
+                        continue;
+                    vol_hull.translate(shift);
+                    const Transform3d mv = mi_no_offset * v->get_matrix();
+                    const TriangleMesh &hull3d = v->get_convex_hull();
+                    double vol_max_z = -DBL_MAX;
+                    for (const stl_triangle_vertex_indices &facet : hull3d.its.indices)
+                        for (int i = 0; i < 3; ++i)
+                            vol_max_z = std::max(vol_max_z, (mv * hull3d.its.vertices[facet[i]].cast<double>()).z());
+                    vol_max_z = (vol_max_z == -DBL_MAX) ? 0.0 : (vol_max_z + mi->get_offset(Z));
+                    model_max_z = std::max(model_max_z, vol_max_z);
+                    BoundingBox vbbox = vol_hull.bounding_box();
+                    parts.push_back(PartFootprint{ std::move(vol_hull), vbbox, vol_max_z });
                 }
+
+                const double po_top_mm = unscale<double>(std::max<double>(double(print_object->height()), print_object->max_z()));
+                if (parts.empty()) {
+                    Polygon fallback = mo->convex_hull_2d(inst_trafo);
+                    fallback.translate(shift);
+                    BoundingBox fbbox = fallback.bounding_box();
+                    parts.push_back(PartFootprint{ std::move(fallback), fbbox, po_top_mm });
+                } else {
+                    const double z_lift = std::max(0.0, po_top_mm - model_max_z);
+                    if (z_lift > EPSILON) {
+                        for (PartFootprint &p : parts)
+                            p.max_z_mm += z_lift;
+                    }
+                }
+
                 const std::optional<BedExclusionCollision> exclusion_collision = colliding_bed_exclusion(
-                    print, *print_object, *instance.model_instance, exclusion_volumes);
+                    print, *print_object, *mi, exclusion_volumes);
                 if (exclusion_collision.has_value()) {
                     const std::string collision_message = !exclusion_collision->collision_volume ?
-                        (boost::format(L("%1% is too close to exclusion area. There may be collisions when printing.")) % instance.model_instance->get_object()->name).str() :
+                        (boost::format(L("%1% is too close to exclusion area. There may be collisions when printing.")) % mo->name).str() :
                         is_auto_filament_map_mode(print.get_filament_map_mode()) && print.is_BBL_printer() ?
                             // TRN %1% is the object name.
-                            (boost::format(L("%1% intersects collision volumes for every available extruder.")) % instance.model_instance->get_object()->name).str() :
+                            (boost::format(L("%1% intersects collision volumes for every available extruder.")) % mo->name).str() :
                             // TRN %1% is the object name, %2% the extruder number counted from 1.
-                            (boost::format(L("%1% intersects a collision volume for extruder %2%.")) % instance.model_instance->get_object()->name % (exclusion_collision->extruder_id + 1)).str();
+                            (boost::format(L("%1% intersects a collision volume for extruder %2%.")) % mo->name % (exclusion_collision->extruder_id + 1)).str();
                     if (single_object_exception.string.empty()) {
                         single_object_exception.string = collision_message;
-                        // single_object_exception.object = instance.model_instance->get_object();
                         //ORCA: Pass ModelInstance instead of ModelObject
-                        single_object_exception.object = instance.model_instance;
-                    }
-                    else {
+                        single_object_exception.object = mi;
+                    } else {
                         single_object_exception.string += "\n" + collision_message;
                         single_object_exception.object = nullptr;
                     }
                 }
 
-                // if output needed, collect indices (inside convex_hulls_other) of intersecting hulls
-                for (size_t i = 0; i < convex_hulls_other.size(); ++i) {
-                    if (! intersection(convex_hulls_other[i], convex_hull).empty()) {
-                        bool has_exception = false;
+                Polygons raw_all;
+                Polygons raw_short;
+                Polygons raw_tall;
+                BoundingBox raw_bbox;
+                raw_all.reserve(parts.size());
+                for (const PartFootprint &p : parts) {
+                    raw_all.push_back(p.raw_hull);
+                    raw_bbox.merge(p.raw_bbox);
+                    if (!tall_skirt && p.max_z_mm < nozzle_height_mm)
+                        raw_short.push_back(p.raw_hull);
+                    else
+                        raw_tall.push_back(p.raw_hull);
+                }
+
+                print_instance_info cur;
+                cur.print_instance  = instance_ptr;
+                cur.group_id        = int(g);
+                cur.parts           = std::move(parts);
+                cur.raw_bbox        = raw_bbox;
+                cur.short_polys_all = offset_union(raw_all, short_half);
+                cur.full_polys_all  = offset_union(raw_all, full_half);
+                cur.short_bbox_all  = get_extents(cur.short_polys_all);
+                cur.full_bbox_all   = get_extents(cur.full_polys_all);
+
+                if (g + 1 < num_groups) {
+                    if (raw_tall.empty()) {
+                        cur.obstacle_short_polys = cur.short_polys_all;
+                        cur.obstacle_short_bbox  = cur.short_bbox_all;
+                    } else if (raw_short.empty()) {
+                        cur.obstacle_full_polys = cur.full_polys_all;
+                        cur.obstacle_full_bbox  = cur.full_bbox_all;
+                    } else {
+                        cur.obstacle_short_polys = offset_union(raw_short, short_half);
+                        cur.obstacle_full_polys  = offset_union(raw_tall, full_half);
+                        cur.obstacle_short_bbox  = get_extents(cur.obstacle_short_polys);
+                        cur.obstacle_full_bbox   = get_extents(cur.obstacle_full_polys);
+                    }
+                }
+
+                // Check against every strictly earlier sequential group:
+                // - Earlier parts below nozzle_height are cleared by the toolhead body and only
+                //   require bare nozzle-cone clearance (short_half per side).
+                // - Earlier parts at/above nozzle_height require full toolhead-body clearance (full_half per side).
+                const size_t cur_idx = instances_info.size();
+                for (size_t i = 0; i < cur_idx; ++i) {
+                    const print_instance_info &prev = instances_info[i];
+                    if (prev.group_id == cur.group_id)
+                        continue;
+
+                    const bool hit_short = !prev.obstacle_short_polys.empty()
+                        && prev.obstacle_short_bbox.overlap(cur.short_bbox_all)
+                        && !intersection(prev.obstacle_short_polys, cur.short_polys_all).empty();
+                    const bool hit_full = !prev.obstacle_full_polys.empty()
+                        && prev.obstacle_full_bbox.overlap(cur.full_bbox_all)
+                        && !intersection(prev.obstacle_full_polys, cur.full_polys_all).empty();
+
+                    if (hit_short || hit_full) {
                         if (single_object_exception.string.empty()) {
-                            single_object_exception.string = (boost::format(L("%1% is too close to others, and collisions may be caused.")) %instance.model_instance->get_object()->name).str();
-                            // single_object_exception.object = instance.model_instance->get_object();
+                            single_object_exception.string = (boost::format(L("%1% is too close to others, and collisions may be caused.")) % mo->name).str();
                             //ORCA: Pass ModelInstance instead of ModelObject for better selection
-                            single_object_exception.object = instance.model_instance;
-                            has_exception                  = true;
-                        }
-                        else {
-                            single_object_exception.string += "\n"+(boost::format(L("%1% is too close to others, and collisions may be caused.")) %instance.model_instance->get_object()->name).str();
-                            // single_object_exception.object = nullptr; 
-                            // ORCA: Keep the first object so jump works
-                            // has_exception                  = true;
-                            has_exception                  = true;
+                            single_object_exception.object = mi;
+                        } else {
+                            single_object_exception.string += "\n" + (boost::format(L("%1% is too close to others, and collisions may be caused.")) % mo->name).str();
                         }
 
                         if (polygons) {
-                            intersecting_idxs.emplace_back(i);
-                            intersecting_idxs.emplace_back(convex_hulls_other.size());
+                            colliding_idxs[i]       = colliding_idxs[i] || hit_full;
+                            colliding_idxs[cur_idx] = colliding_idxs[cur_idx] || hit_full;
                         }
-
-                        if (has_exception) break;
+                        break;
                     }
                 }
-                struct print_instance_info print_info {&instance, convex_hull.bounding_box(), convex_hull};
-                print_info.height = instance.print_object->height();
-                print_info.object_index = find_object_index(print.model(), print_object->model_object());
-                print_instance_with_bounding_box.push_back(std::move(print_info));
-                convex_hulls_other.emplace_back(std::move(convex_hull));
+
+                instances_info.push_back(std::move(cur));
             }
         }
-        if (!intersecting_idxs.empty()) {
-            // use collected indices (inside convex_hulls_other) to update output
-            std::sort(intersecting_idxs.begin(), intersecting_idxs.end());
-            intersecting_idxs.erase(std::unique(intersecting_idxs.begin(), intersecting_idxs.end()), intersecting_idxs.end());
-            for (size_t i : intersecting_idxs) {
-                polygons->emplace_back(std::move(convex_hulls_other[i]));
+
+        if (polygons && !colliding_idxs.empty()) {
+            for (const auto &[idx, use_full] : colliding_idxs) {
+                const Polygons &src = use_full ? instances_info[idx].full_polys_all : instances_info[idx].short_polys_all;
+                append(*polygons, src);
             }
         }
     }
 
-    // calc sort order
-    double hc1              = scale_(print.config().extruder_clearance_height_to_lid); // height to lid
-    double hc2              = scale_(print.config().extruder_clearance_height_to_rod); // height to rod
-    double printable_height = scale_(print.config().printable_height);
-
-#if 0 //do not sort anymore, use the order in object list
-    auto bed_points = get_bed_shape(print_config);
-    float bed_width = bed_points[1].x() - bed_points[0].x();
-    // 如果扩大以后的多边形的距离小于这个值，就需要严格保证从左到右的打印顺序，否则会撞工具头右侧
-    float unsafe_dist = scale_(print_config.extruder_clearance_max_radius.value - print_config.extruder_clearance_radius.value);
-    struct VecHash
-    {
-        size_t operator()(const Vec2i32 &n1) const
-        {
-            return std::hash<coord_t>()(int(n1(0) * 100 + 100)) + std::hash<coord_t>()(int(n1(1) * 100 + 100)) * 101;
-        }
-    };
-    std::unordered_set<Vec2i32, VecHash> left_right_pair; // pairs in this vector must strictly obey the left-right order
-    for (size_t i = 0; i < print_instance_with_bounding_box.size();i++) {
-        auto &inst         = print_instance_with_bounding_box[i];
-        inst.index         = i;
-        Point pt           = inst.bounding_box.center();
-        inst.arrange_score = pt.x() / 2 + pt.y(); // we prefer print row-by-row, so cost on x-direction is smaller
-    }
-    for (size_t i = 0; i < print_instance_with_bounding_box.size(); i++) {
-        auto &inst         = print_instance_with_bounding_box[i];
-        auto &l            = print_instance_with_bounding_box[i];
-        for (size_t j = 0; j < print_instance_with_bounding_box.size(); j++) {
-            if (j != i) {
-                auto &r        = print_instance_with_bounding_box[j];
-                auto ly1       = l.bounding_box.min.y();
-                auto ly2       = l.bounding_box.max.y();
-                auto ry1       = r.bounding_box.min.y();
-                auto ry2       = r.bounding_box.max.y();
-                auto lx1       = l.bounding_box.min.x();
-                auto rx1       = r.bounding_box.min.x();
-                auto lx2       = l.bounding_box.max.x();
-                auto rx2       = r.bounding_box.max.x();
-                auto inter_min = std::max(ly1, ry1);
-                auto inter_max = std::min(ly2, ry2);
-                auto inter_y   = inter_max - inter_min;
-
-                // 如果y方向的重合超过轮廓的膨胀量，说明两个物体在一行，应该先打左边的物体，即先比较二者的x坐标。
-                // If the overlap in the y direction exceeds the expansion of the contour, it means that the two objects are in a row and the object on the left should be hit first, that is, the x coordinates of the two should be compared first.
-                if (inter_y > scale_(0.5 * print.config().extruder_clearance_radius.value)) {
-                    if (std::max(rx1 - lx2, lx1 - rx2) < unsafe_dist) {
-                        if (lx1 > rx1) {
-                            left_right_pair.insert({j, i});
-                            BOOST_LOG_TRIVIAL(debug) << "in-a-row, print_instance " << r.print_instance->model_instance->get_object()->name << "(" << r.arrange_score << ")"
-                                                     << " -> " << l.print_instance->model_instance->get_object()->name << "(" << l.arrange_score << ")";
-                        } else {
-                            left_right_pair.insert({i, j});
-                            BOOST_LOG_TRIVIAL(debug) << "in-a-row, print_instance " << l.print_instance->model_instance->get_object()->name << "(" << l.arrange_score << ")"
-                                                     << " -> " << r.print_instance->model_instance->get_object()->name << "(" << r.arrange_score << ")";
-                        }
-                    }
-                }
-                if (l.height > hc1 && r.height < hc1) {
-                    // 当前物体超过了顶盖高度，必须后打
-                    left_right_pair.insert({j, i});
-                    BOOST_LOG_TRIVIAL(debug) << "height>hc1, print_instance " << r.print_instance->model_instance->get_object()->name << "(" << r.arrange_score << ")"
-                                             << " -> " << l.print_instance->model_instance->get_object()->name << "(" << l.arrange_score << ")";
-                }
-                else if (l.height > hc2 && l.height > r.height && l.arrange_score<r.arrange_score) {
-                    // 如果当前物体的高度超过滑杆，且比r高，就给它加一点代价，尽量让高的物体后打（只有物体高度超过滑杆时才有必要按高度来）
-                    if (l.arrange_score < r.arrange_score)
-                        l.arrange_score = r.arrange_score + 10;
-                    BOOST_LOG_TRIVIAL(debug) << "height>hc2, print_instance " << inst.print_instance->model_instance->get_object()->name
-                                             << ", right=" << r.print_instance->model_instance->get_object()->name << ", l.score: " << l.arrange_score
-                                             << ", r.score: " << r.arrange_score;
-                }
-            }
-        }
-    }
-    // 多做几次代价传播，因为前一次有些值没有更新。
-    // TODO 更好的办法是建立一颗树，一步到位。不过我暂时没精力搞，先就这样吧
-    for (int k=0;k<5;k++)
-    for (auto p : left_right_pair) {
-        auto &l = print_instance_with_bounding_box[p(0)];
-        auto &r = print_instance_with_bounding_box[p(1)];
-        if(r.arrange_score<l.arrange_score)
-            r.arrange_score = l.arrange_score + 10;
-    }
-
-    BOOST_LOG_TRIVIAL(debug) << "bed width: " << unscale_(bed_width) << ", unsafe_dist:" << unscale_(unsafe_dist) << ", height_to_lid: " << unscale_(hc1) << ", height_to_rod:" << unscale_(hc2) << ", final dependency:";
-    for (auto p : left_right_pair) {
-        auto &l         = print_instance_with_bounding_box[p(0)];
-        auto &r         = print_instance_with_bounding_box[p(1)];
-        BOOST_LOG_TRIVIAL(debug) << "print_instance " << I18N::translate(l.print_instance->model_instance->get_object()->name) << "(" << l.arrange_score << ")"
-                                 << " -> " << I18N::translate(r.print_instance->model_instance->get_object()->name) << "(" << r.arrange_score << ")";
-    }
-    // sort the print instance
-    std::sort(print_instance_with_bounding_box.begin(), print_instance_with_bounding_box.end(),
-        [](print_instance_info& l, print_instance_info& r) {return l.arrange_score < r.arrange_score;});
-
-    for (auto &inst : print_instance_with_bounding_box)
-        BOOST_LOG_TRIVIAL(debug) << "after sorting print_instance " << inst.print_instance->model_instance->get_object()->name << ", score: " << inst.arrange_score
-                                 << ", height:"<< inst.height;
-#else
-    // sort the print instance
-    std::sort(print_instance_with_bounding_box.begin(), print_instance_with_bounding_box.end(),
-        [](print_instance_info& l, print_instance_info& r) {return l.object_index < r.object_index;});
-
-    for (auto &inst : print_instance_with_bounding_box)
-        BOOST_LOG_TRIVIAL(debug) << "after sorting print_instance " << inst.print_instance->model_instance->get_object()->name << ", object_index: " << inst.object_index
-                                 << ", height:"<< inst.height;
-
-#endif
     // sequential_print_vertical_clearance_valid
     {
-        // Ignore the last instance printed.
-        //print_instance_with_bounding_box.pop_back();
-        /*bool has_interlaced_objects = false;
-        for (int k = 0; k < print_instance_count; k++)
-        {
-            auto inst = print_instance_with_bounding_box[k].print_instance;
-            auto bbox = print_instance_with_bounding_box[k].bounding_box;
-            auto iy1 = bbox.min.y();
-            auto iy2 = bbox.max.y();
+        const double hc1              = scale_(print.config().extruder_clearance_height_to_lid); // height to lid
+        const double hc2              = scale_(print.config().extruder_clearance_height_to_rod); // height to rod
+        const double printable_height = scale_(print.config().printable_height);
+        const int    last_group_id    = num_groups > 0 ? int(num_groups - 1) : 0;
+        const coord_t rod_y_inflate   = coord_t(std::max(0.f, full_half));
 
-            for (int i = 0; i < k; i++)
-            {
-                auto& p = print_instance_with_bounding_box[i].print_instance;
-                auto bbox2 = print_instance_with_bounding_box[i].bounding_box;
-                auto py1 = bbox2.min.y();
-                auto py2 = bbox2.max.y();
-                auto inter_min = std::max(iy1, py1); // min y of intersection
-                auto inter_max = std::min(iy2, py2); // max y of intersection. length=max_y-min_y>0 means intersection exists
-                if (inter_max - inter_min > 0) {
-                    has_interlaced_objects = true;
-                    break;
+        std::map<const PrintInstance*, std::vector<std::pair<Polygon, float>>> too_tall_instances;
+        for (size_t k = 0; k < instances_info.size(); ++k) {
+            const print_instance_info &cur = instances_info[k];
+            const PrintInstance *inst = cur.print_instance;
+            const int my_group_id = cur.group_id;
+            (const_cast<ModelInstance*>(inst->model_instance))->arrange_order = my_group_id + 1;
+
+            if (my_group_id == last_group_id) {
+                if (printable_height < inst->print_object->max_z()) {
+                    const Polygons &vis = cur.full_polys_all.empty() ? cur.short_polys_all : cur.full_polys_all;
+                    auto &vec = too_tall_instances[inst];
+                    for (const Polygon &poly : vis)
+                        vec.emplace_back(poly, float(unscaled<double>(printable_height)));
+                }
+                continue;
+            }
+
+            // Check vertical clearance per model part so a tall part only triggers rod clearance
+            // when a strictly later group actually overlaps that part's Y band.
+            for (const PartFootprint &part : cur.parts) {
+                const coord_t iy1 = part.raw_bbox.min.y();
+                const coord_t iy2 = part.raw_bbox.max.y();
+                double allowed_h = hc1;
+
+                for (size_t i = k + 1; i < instances_info.size(); ++i) {
+                    if (instances_info[i].group_id == my_group_id)
+                        continue;
+                    bool y_overlap = false;
+                    for (const PartFootprint &later_part : instances_info[i].parts) {
+                        const coord_t py1 = later_part.raw_bbox.min.y() - rod_y_inflate;
+                        const coord_t py2 = later_part.raw_bbox.max.y() + rod_y_inflate;
+                        if (std::min(iy2, py2) - std::max(iy1, py1) > 0) {
+                            y_overlap = true;
+                            break;
+                        }
+                    }
+                    if (y_overlap) {
+                        allowed_h = hc2;
+                        break;
+                    }
+                }
+
+                if (allowed_h < scale_(part.max_z_mm)) {
+                    const Polygons part_vis = offset_union(Polygons{ part.raw_hull }, (!tall_skirt && part.max_z_mm < nozzle_height_mm) ? short_half : full_half);
+                    auto &vec = too_tall_instances[inst];
+                    for (const Polygon &poly : part_vis)
+                        vec.emplace_back(poly, float(unscaled<double>(allowed_h)));
                 }
             }
-            if (has_interlaced_objects)
-                break;
-        }*/
-
-        // if objects are not overlapped on y-axis, they will not collide even if they are taller than extruder_clearance_height_to_rod
-        int print_instance_count = print_instance_with_bounding_box.size();
-        std::map<const PrintInstance*, std::pair<Polygon, float>> too_tall_instances;
-        for (int k = 0; k < print_instance_count; k++)
-        {
-            auto inst = print_instance_with_bounding_box[k].print_instance;
-            // 只需要考虑喷嘴到滑杆的偏移量，这个比整个工具头的碰撞半径要小得多
-            // Only the offset from the nozzle to the slide bar needs to be considered, which is much smaller than the collision radius of the entire tool head.
-            auto bbox = print_instance_with_bounding_box[k].bounding_box.inflated(-scale_(0.5 * print.config().extruder_clearance_radius.value + object_skirt_offset));
-            auto iy1 = bbox.min.y();
-            auto iy2 = bbox.max.y();
-            (const_cast<ModelInstance*>(inst->model_instance))->arrange_order = k+1;
-            double height = (k == (print_instance_count - 1))?printable_height:hc1;
-            /*if (has_interlaced_objects) {
-                if ((k < (print_instance_count - 1)) && (inst->print_object->height() > hc2)) {
-                    too_tall_instances[inst] = std::make_pair(print_instance_with_bounding_box[k].hull_polygon, unscaled<double>(hc2));
-                }
-            }
-            else {
-                if ((k < (print_instance_count - 1)) && (inst->print_object->height() > hc1)) {
-                    too_tall_instances[inst] = std::make_pair(print_instance_with_bounding_box[k].hull_polygon, unscaled<double>(hc1));
-                }
-            }*/
-
-            for (int i = k+1; i < print_instance_count; i++)
-            {
-                auto& p = print_instance_with_bounding_box[i].print_instance;
-                auto bbox2 = print_instance_with_bounding_box[i].bounding_box;
-                auto py1 = bbox2.min.y();
-                auto py2 = bbox2.max.y();
-                auto inter_min = std::max(iy1, py1); // min y of intersection
-                auto inter_max = std::min(iy2, py2); // max y of intersection. length=max_y-min_y>0 means intersection exists
-                if (inter_max - inter_min > 0) {
-                    height = hc2;
-                    break;
-                }
-            }
-            if (height < inst->print_object->max_z())
-                too_tall_instances[inst] = std::make_pair(print_instance_with_bounding_box[k].hull_polygon, unscaled<double>(height));
         }
 
-        if (too_tall_instances.size() > 0) {
-            //return {, inst->model_instance->get_object()};
-            for (auto& iter: too_tall_instances) {
+        if (!too_tall_instances.empty()) {
+            for (auto &iter : too_tall_instances) {
                 if (single_object_exception.string.empty()) {
-                    single_object_exception.string = (boost::format(L("%1% is too tall, and collisions will be caused.")) %iter.first->model_instance->get_object()->name).str();
+                    single_object_exception.string = (boost::format(L("%1% is too tall, and collisions will be caused.")) % iter.first->model_instance->get_object()->name).str();
                     single_object_exception.object = iter.first->model_instance->get_object();
-                }
-                else {
-                    single_object_exception.string += "\n" + (boost::format(L("%1% is too tall, and collisions will be caused.")) %iter.first->model_instance->get_object()->name).str();
+                } else {
+                    single_object_exception.string += "\n" + (boost::format(L("%1% is too tall, and collisions will be caused.")) % iter.first->model_instance->get_object()->name).str();
                     single_object_exception.object = nullptr;
                 }
-                if (height_polygons)
-                    height_polygons->emplace_back(std::move(iter.second));
+                if (height_polygons) {
+                    for (auto &hp : iter.second)
+                        height_polygons->emplace_back(std::move(hp));
+                }
             }
         }
     }
@@ -2331,7 +2405,8 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         }
     }
 
-    if (m_config.print_sequence == PrintSequence::ByObject && (m_objects.size() > 1 || m_objects[0]->instances().size() > 1)) {
+    const bool is_sequential_or_mixed = (m_config.print_sequence == PrintSequence::ByObject) || this->has_mixed_print_sequence();
+    if (is_sequential_or_mixed && (m_objects.size() > 1 || m_objects[0]->instances().size() > 1)) {
         if (m_config.timelapse_type == TimelapseType::tlSmooth)
             return {L("Smooth mode of timelapse is not supported when \"by object\" sequence is enabled.")};
 
@@ -2417,17 +2492,25 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
             warn(L("A prime tower is required for clumping detection; otherwise, there may be flaws on the model."), "enable_prime_tower");
     }
 
-    if (m_config.spiral_mode) {
+    const bool any_spiral_mode = m_config.spiral_mode.value ||
+        std::any_of(m_objects.begin(), m_objects.end(), [](const PrintObject *object) { return object->print_config().spiral_mode.value; });
+    if (any_spiral_mode) {
         size_t total_copies_count = 0;
         for (const PrintObject* object : m_objects)
             total_copies_count += object->instances().size();
         // #4043
-        if (total_copies_count > 1 && m_config.print_sequence != PrintSequence::ByObject)
-            return {L("Please select \"By object\" print sequence to print multiple objects in spiral vase mode."), nullptr, "spiral_mode"};
+        if (total_copies_count > 1 && m_config.print_sequence != PrintSequence::ByObject) {
+            for (const PrintObject *object : m_objects) {
+                if (object->print_config().spiral_mode.value && object->print_config().print_sequence != PrintSequence::ByObject)
+                    return {L("Please select \"By object\" print sequence to print multiple objects in spiral vase mode."), nullptr, "spiral_mode"};
+            }
+        }
         // A mixed (virtual) filament always resolves to multiple physical components, which
         // spiral vase cannot print.
         const auto &is_mixed = m_config.filament_is_mixed.values;
         for (const PrintObject *object : m_objects) {
+            if (!object->print_config().spiral_mode.value)
+                continue;
             const auto used_filament_ids = object->object_extruders();
             if (used_filament_ids.size() > 1 ||
                 std::any_of(used_filament_ids.begin(), used_filament_ids.end(), [&is_mixed](unsigned int filament_id) {
@@ -2698,7 +2781,7 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
                 }
             }
 
-            double initial_layer_print_height = m_config.initial_layer_print_height.value;
+            double initial_layer_print_height = object->print_config().initial_layer_print_height.value;
             double first_layer_min_nozzle_diameter;
             if (object->has_raft()) {
                 // if we have raft layers, only support material extruder is used on first layer
@@ -3392,6 +3475,9 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
             return false;
         if (model_obj1->config.get() != model_obj2->config.get())
             return false;
+        if ((object1->has_print_config_override() || object2->has_print_config_override()) &&
+            object1->print_config() != object2->print_config())
+            return false;
         // Height range modifiers give the layers in their range other regions, so an object whose ranges differ
         // cannot take over the other object's layers.
         const t_layer_config_ranges &ranges1 = model_obj1->layer_config_ranges;
@@ -3578,6 +3664,12 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
                 }
             }
         );
+        // Combine overlapping supports between distinct objects in ByLayer mode so
+        // merged support zones are printed once cleanly without double-extrusion or conflicts.
+        if (m_config.combine_overlapping_supports.value)
+            merge_overlapping_supports_between_objects(
+                m_objects, true, m_config.print_sequence == PrintSequence::ByObject);
+
         // The belt brim keeps clear of every object's layers and support layers,
         // so it runs once no support step is rebuilding them any more.
         for (PrintObject *obj : m_objects)
@@ -3661,13 +3753,14 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         // Orca: _make_wipe_tower() sets it up only for a tower it generates, so none is left from an earlier
         // slicing of the plate, nor uninitialized when the plate turns out to change no filament.
         m_fake_wipe_tower = FakeWipeTower();
-        if (this->has_belt_purge_tower() && this->config().print_sequence != PrintSequence::ByObject) {
+        const bool is_sequential_or_mixed = (this->config().print_sequence == PrintSequence::ByObject) || this->has_mixed_print_sequence();
+        if (this->has_belt_purge_tower() && !is_sequential_or_mixed) {
             this->_plan_belt_purge();
         }
-        else if (this->has_wipe_tower()) {
+        else if (this->has_wipe_tower() && !this->has_mixed_print_sequence()) {
             this->_make_wipe_tower();
         }
-        else if (this->config().print_sequence != PrintSequence::ByObject) {
+        else if (!is_sequential_or_mixed) {
             // Initialize the tool ordering, so it could be used by the G-code preview slider for planning tool changes and filament switches.
             m_tool_ordering = ToolOrdering(*this, -1, false);
             m_tool_ordering.sort_and_build_data(*this, -1, false);
@@ -3717,7 +3810,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         // Cleared on every process so a print-sequence or selector-mode change can never leave
         // stale object pointers behind; repopulated below only by the sequential selector path.
         m_sequential_dynamic_orderings.clear();
-        if (this->config().print_sequence == PrintSequence::ByObject) {
+        if (this->config().print_sequence == PrintSequence::ByObject || this->has_mixed_print_sequence()) {
             // Order object instances for sequential print.
             print_object_instances_ordering = sort_object_instances_by_model_order(*this);
             // A mixed slot is virtual; only its components reach a nozzle. These per-object orderings
@@ -3874,7 +3967,7 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
         // in printExtruders after ToolOrdering::resolve_mixed_filaments).
         {
             const LayerTools *first_lt = nullptr;
-            if (m_config.print_sequence != PrintSequence::ByObject && !tool_ordering.layer_tools().empty())
+            if (m_config.print_sequence != PrintSequence::ByObject && !this->has_mixed_print_sequence() && !tool_ordering.layer_tools().empty())
                 first_lt = &tool_ordering.layer_tools().front();
             for (auto &[obj_id, ext_1based] : objectExtruderMap) {
                 if (ext_1based == 0)

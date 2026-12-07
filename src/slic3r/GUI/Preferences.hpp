@@ -22,6 +22,7 @@
 #include "Widgets/TextInput.hpp"
 #include "Widgets/SpinInput.hpp"
 #include "Widgets/TabCtrl.hpp"
+#include "CameraControlConfig.hpp"
 #include "slic3r/Utils/bambu_networking.hpp"
 
 namespace Slic3r { namespace GUI {
@@ -37,7 +38,7 @@ namespace Slic3r { namespace GUI {
 #define DESIGN_LEFT_MARGIN 25
 
 // The tabs other dialogs open Preferences on.
-enum class PreferencesTab { General, Control, Graphics, Online };
+enum class PreferencesTab { General, Control, Graphics, Online, Cost };
 
 class PreferencesDialog : public DPIDialog
 {
@@ -122,6 +123,9 @@ public:
 #endif // WIN32
 
     void create_items();
+    void create_camera_controls_section(wxFlexGridSizer* g_sizer);
+    void sync_camera_controls_ui();
+    void apply_camera_controls_to_app();
     void create_sync_page();
     wxBoxSizer* create_debug_page();
 
@@ -135,6 +139,32 @@ public:
 
 private:
     std::tuple<wxBoxSizer*, ComboBox*> create_item_combobox_base(wxString title, wxString tooltip, std::string param, std::vector<wxString> vlist, unsigned int current_index, const wxString wiki_url = "");
+
+    CameraControlSettings m_cam_cfg;
+    bool                  m_updating_camera_ui { false };
+    ::ComboBox*           m_cam_preset_combo        { nullptr };
+    ::ComboBox*           m_cam_style_combo         { nullptr };
+    ::ComboBox*           m_cam_orbit_mode_combo    { nullptr };
+    ::ComboBox*           m_cam_orbit_pivot_combo   { nullptr };
+    ::ComboBox*           m_cam_zoom_target_combo   { nullptr };
+    ::ComboBox*           m_cam_middle_dclick_combo { nullptr };
+    ::CheckBox*           m_cam_show_pivot_cb       { nullptr };
+    ::CheckBox*           m_cam_below_bed_cb        { nullptr };
+    ::CheckBox*           m_cam_inv_orbit_x_cb      { nullptr };
+    ::CheckBox*           m_cam_inv_orbit_y_cb      { nullptr };
+    ::CheckBox*           m_cam_inv_pan_x_cb        { nullptr };
+    ::CheckBox*           m_cam_inv_pan_y_cb        { nullptr };
+    ::CheckBox*           m_cam_inv_zoom_wheel_cb   { nullptr };
+    ::CheckBox*           m_cam_inv_drag_zoom_cb    { nullptr };
+    ::TextInput*          m_cam_orbit_speed_input   { nullptr };
+    ::TextInput*          m_cam_pan_speed_input     { nullptr };
+    ::TextInput*          m_cam_zoom_speed_input    { nullptr };
+    struct CamBindingRow {
+        CameraMouseButton button;
+        uint8_t           mods;
+        ::ComboBox*       combo;
+    };
+    std::vector<CamBindingRow> m_cam_binding_rows;
 };
 
 }} // namespace Slic3r::GUI

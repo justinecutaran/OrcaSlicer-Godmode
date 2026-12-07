@@ -2349,6 +2349,91 @@ TEST_CASE("Filament shrinkage compensation scales the sliced object", "[Print][R
     CHECK_THAT(object.layers().back()->print_z, Catch::Matchers::WithinAbs(20. * 100. / z, layer_height));
 }
 
+TEST_CASE("Separate X and Y shrinkage compensation scales X and Y axes independently", "[Print]")
+{
+    const double fil_x = 99.807;
+    const double fil_y = 99.940;
+    const double prn_x = 98.0;
+    const double prn_y = 100.0;
+    const double layer_height = 0.2;
+
+    Print print;
+    init_and_process_print({ cube(20.) }, print, {
+        { "filament_shrink", 100. },
+        { "filament_shrinkage_compensation_x", fil_x },
+        { "filament_shrinkage_compensation_y", fil_y },
+        { "filament_shrinkage_compensation_z", 100. },
+        { "printer_shrinkage_compensation_x", prn_x },
+        { "printer_shrinkage_compensation_y", prn_y },
+        { "layer_height", layer_height },
+        { "initial_layer_print_height", layer_height },
+        { "precise_z_height", false },
+        { "raft_layers", 0 },
+        { "xy_contour_compensation", 0. },
+    });
+
+    const PrintObject &object = *print.objects().front();
+    const Layer &middle = *object.get_layer(int(object.layer_count() / 2));
+    const BoundingBox extents = get_extents(middle.lslices);
+    const double expected_x = 20. * (100. / fil_x) * (100. / prn_x);
+    const double expected_y = 20. * (100. / fil_y) * (100. / prn_y);
+    CHECK_THAT(unscale<double>(extents.size().x()), Catch::Matchers::WithinAbs(expected_x, 0.01));
+    CHECK_THAT(unscale<double>(extents.size().y()), Catch::Matchers::WithinAbs(expected_y, 0.01));
+}
+
+TEST_CASE("Mixed ByObject plate slices L-shaped flat ByLayer assembly before nested tall ByLayer assembly", "[Print]")
+{
+    Model model;
+    ModelObject *flats = model.add_object();
+    flats->name = "Assembly 1 flats";
+    TriangleMesh front_arm = make_cube(160., 30., 2.0);
+    front_arm.translate(Vec3f(20.f, 20.f, 0.f));
+    flats->add_volume(std::move(front_arm));
+    TriangleMesh right_arm = make_cube(30., 120., 2.0);
+    right_arm.translate(Vec3f(150.f, 50.f, 0.f));
+    flats->add_volume(std::move(right_arm));
+    flats->add_instance()->set_offset(Vec3d::Zero());
+    flats->instances.front()->arrange_order = 1;
+    flats->config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+
+    ModelObject *talls = model.add_object();
+    talls->name = "Assembly 2 talls";
+    TriangleMesh shell = make_cube(40., 40., 20.0);
+    shell.translate(Vec3f(60.f, 75.f, 0.f));
+    talls->add_volume(std::move(shell));
+    talls->add_instance()->set_offset(Vec3d::Zero());
+    talls->instances.front()->arrange_order = 2;
+    talls->config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByLayer));
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "print_sequence",                   "by object" },
+        { "printable_area",                   "0x0,256x0,256x256,0x256" },
+        { "printable_height",                 256. },
+        { "extruder_clearance_radius",        73. },
+        { "extruder_clearance_height_to_rod", 25. },
+        { "extruder_clearance_height_to_lid", 256. },
+        { "nozzle_height",                    4.76 },
+        { "skirt_loops",                      0 },
+        { "layer_height",                     0.2 },
+        { "initial_layer_print_height",       0.2 },
+        { "layer_change_gcode",               "G92 E0\n" },
+    });
+
+    Print print;
+    for (ModelObject *mo : model.objects)
+        print.auto_assign_extruders(mo);
+    print.apply(model, config);
+
+    const StringObjectException validation_error = print.validate();
+    INFO(validation_error.string);
+    REQUIRE(validation_error.string.empty());
+
+    std::string gcode;
+    REQUIRE_NOTHROW(gcode = Slic3r::Test::gcode(print));
+    CHECK_FALSE(gcode.empty());
+}
+
 TEST_CASE("Filament shrinkage compensation follows the filaments the object prints with", "[Print][Regression]")
 {
     // Filament 1 shrinks to 90 %, filament 2 not at all. An unused filament does not matter; two used filaments

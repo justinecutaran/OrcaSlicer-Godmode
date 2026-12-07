@@ -29,7 +29,7 @@ struct SupportParameters {
     SupportParameters() = delete;
     SupportParameters(const PrintObject& object)
     {
-        const PrintConfig& print_config = object.print()->config();
+        const PrintConfig& print_config = object.print_config();
         const PrintObjectConfig& object_config = object.config();
         const SlicingParameters& slicing_params = object.slicing_parameters();
 

@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en" data-orca-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Start Sequence Studio &amp; 3D Simulator</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- Top Toolbar -->
+    <header class="toolbar">
+      <div class="toolbar-left">
+        <span class="brand-badge">A1 STUDIO</span>
+        <select id="presetSelect" class="ctrl-select" title="Load A1 Preset">
+          <option value="">-- Load A1 Preset --</option>
+        </select>
+        <div id="timeComparePill" class="pill pill-time" title="Simulated start time vs Stock Bambu A1">
+          Stock: -- → Current: --
+        </div>
+        <div id="safetyPill" class="pill pill-ok" title="Hardware Safety Linter status">
+          0 Errors · 0 Warnings
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <span id="printerLabel" class="muted-tag">Bambu Lab A1 (256×256×256)</span>
+        <button id="btnImportGcode" class="btn-subtle" title="Import .gcode file">Import</button>
+        <button id="btnExportGcode" class="btn-subtle" title="Download .gcode file">Export</button>
+        <input id="fileImportInput" type="file" accept=".gcode,.txt" hidden />
+      </div>
+    </header>
+
+    <!-- Main 3-Pane Workspace -->
+    <div class="workspace">
+      <!-- Left Sidebar: Stages / Raw G-Code / Resolved G-Code -->
+      <aside id="leftPane" class="left-pane">
+        <div class="pane-tabs">
+          <button class="tab-btn active" data-tab="stages">Stages (Visual)</button>
+          <button class="tab-btn" data-tab="raw">Raw G-Code</button>
+          <button class="tab-btn" data-tab="resolved">Resolved</button>
+        </div>
+
+        <!-- Visual Stages Panel -->
+        <div id="tabStages" class="tab-panel active">
+          <div class="stages-header">
+            <span class="muted-small">Drag cards to reorder · Toggle switch to enable/disable</span>
+            <div class="add-stage-wrap">
+              <select id="addStageType" class="ctrl-select ctrl-select-sm"></select>
+              <button id="btnAddStage" class="btn-accent-sm">+ Add</button>
+            </div>
+          </div>
+          <div id="stageList" class="stage-list"></div>
+        </div>
+
+        <!-- Raw G-Code Editor Panel -->
+        <div id="tabRaw" class="tab-panel">
+          <div class="code-toolbar">
+            <span id="placeholderStatus" class="muted-small">Placeholders OK</span>
+            <span id="rawLineHint" class="muted-small">Line 1</span>
+          </div>
+          <div class="code-editor-wrap">
+            <div id="rawGutter" class="code-gutter" aria-hidden="true"></div>
+            <textarea id="rawEditor" class="code-textarea" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <!-- Resolved G-Code Read-only Panel -->
+        <div id="tabResolved" class="tab-panel">
+          <div class="code-toolbar">
+            <span class="muted-small">Expanded G-code simulated in 3D (read-only)</span>
+          </div>
+          <div id="resolvedViewer" class="code-readonly"></div>
+        </div>
+      </aside>
+
+      <!-- Resizer handle -->
+      <div id="paneResizer" class="pane-resizer" title="Drag to resize sidebar"></div>
+
+      <!-- Right Main Area: 3D Viewport + Timeline/Thermal/Linter Dock -->
+      <main class="right-pane">
+        <!-- Top ~66%: Full 3D WebGL2 Bambu A1 Viewport -->
+        <section class="viewport-section">
+          <canvas id="sceneCanvas"></canvas>
+
+          <!-- Floating Telemetry HUD (Top-Left) -->
+          <div class="hud-telemetry">
+            <div class="hud-stage" id="hudStage">Ready</div>
+            <div class="hud-grid">
+              <span>X <strong id="hudX">0.0</strong></span>
+              <span>Y <strong id="hudY">0.0</strong></span>
+              <span>Z <strong id="hudZ">10.0</strong></span>
+              <span>Nozzle <strong id="hudNoz" class="txt-hot">24°C</strong></span>
+              <span>Bed <strong id="hudBed" class="txt-bed">24°C</strong></span>
+              <span>Fan <strong id="hudFan">0%</strong></span>
+            </div>
+          </div>
+
+          <!-- Floating Camera Presets & Layer Toggles (Top-Right) -->
+          <div class="hud-controls">
+            <div class="hud-row">
+              <button class="chip-btn" data-cam="iso">Iso</button>
+              <button class="chip-btn" data-cam="top">Top Bed</button>
+              <button class="chip-btn" data-cam="wiper">Purge Wiper</button>
+              <button class="chip-btn" data-cam="brush">Rear Brush</button>
+              <button class="chip-btn" data-cam="follow">Follow Nozzle</button>
+            </div>
+            <div class="hud-row hud-layers">
+              <label><input type="checkbox" data-layer="frame" checked /> Frame</label>
+              <label><input type="checkbox" data-layer="zones" checked /> Zones</label>
+              <label><input type="checkbox" data-layer="travel" checked /> Travel</label>
+              <label><input type="checkbox" data-layer="ghost" checked /> Ghost</label>
+              <label><input type="checkbox" data-layer="probes" checked /> Probes</label>
+            </div>
+          </div>
+
+          <!-- Legend (Bottom-Left) -->
+          <div class="hud-legend">
+            <span class="leg-item"><i style="background:#2ee87a"></i>Prime</span>
+            <span class="leg-item"><i style="background:#e04cf0"></i>Purge</span>
+            <span class="leg-item"><i style="background:#faad1e"></i>Brush Wipe</span>
+            <span class="leg-item"><i style="background:#3d8ffa"></i>G29 Probe</span>
+            <span class="leg-item"><i style="background:#52bddb"></i>Travel</span>
+            <span class="leg-item"><i style="background:#ff2e38"></i>Error</span>
+          </div>
+        </section>
+
+        <!-- Bottom ~34%: Transport, Stage Scrubber, Thermal Graph, Linter -->
+        <section class="bottom-dock">
+          <div class="transport-bar">
+            <div class="transport-btns">
+              <button id="btnResetPlay" class="icon-btn" title="Jump to start">⏮</button>
+              <button id="btnPlayPause" class="icon-btn icon-btn-primary" title="Play / Pause (Space)">▶</button>
+              <button id="btnStepLine" class="icon-btn" title="Step next G-code segment">⏭</button>
+              <select id="speedSelect" class="ctrl-select ctrl-select-sm" title="Playback speed">
+                <option value="1">1×</option>
+                <option value="5">5×</option>
+                <option value="15" selected>15×</option>
+                <option value="50">50×</option>
+              </select>
+              <label class="loop-label"><input id="chkLoop" type="checkbox" /> Loop</label>
+            </div>
+            <div class="scrubber-wrap">
+              <div id="stageTrack" class="stage-track" title="Click or drag to scrub timeline">
+                <div id="stagePlayhead" class="stage-playhead"></div>
+              </div>
+              <input id="timeSlider" type="range" min="0" max="1000" value="0" class="time-slider" />
+            </div>
+            <div id="timeReadout" class="time-readout">0:00 / 0:00</div>
+          </div>
+
+          <div class="dock-split">
+            <!-- Thermal & Z-Height Graph -->
+            <div class="graph-box">
+              <div class="box-title">
+                <span>Thermal &amp; Z Profile</span>
+                <span class="graph-legend">
+                  <i style="color:#fb923c">● Nozzle °C</i>
+                  <i style="color:#60a5fa">● Bed °C</i>
+                  <i style="color:#94a3b8">┈ Z mm</i>
+                </span>
+              </div>
+              <canvas id="thermalCanvas"></canvas>
+            </div>
+
+            <!-- Safety Linter Panel -->
+            <div class="linter-box">
+              <div class="box-title">
+                <span>Bambu A1 Safety Linter</span>
+                <span id="linterSummary" class="muted-small">0 issues</span>
+              </div>
+              <div id="linterList" class="linter-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Error Confirmation Banner (hidden unless errors exist) -->
+    <div id="errorBanner" class="error-banner hidden">
+      <span id="errorBannerText">Safety errors detected in start G-code.</span>
+      <button id="btnForceApply" class="btn-danger-sm">Confirm Apply Anyway</button>
+      <button id="btnDismissBanner" class="btn-subtle">Cancel</button>
+    </div>
+
+    <!-- Bottom Dialog Footer -->
+    <footer class="footer-bar">
+      <div class="footer-left">
+        <button id="btnResetStock" class="btn-subtle">Reset to Stock</button>
+        <button id="btnCopyGcode" class="btn-subtle">Copy G-code</button>
+      </div>
+      <div class="footer-right">
+        <button id="btnCancel" class="btn-subtle">Cancel</button>
+        <button id="btnApply" class="btn-primary">Apply to Printer Profile</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="a1_presets.js"></script>
+  <script src="a1_parser.js"></script>
+  <script src="a1_simulator.js"></script>
+  <script src="a1_linter.js"></script>
+  <script src="a1_scene3d.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
