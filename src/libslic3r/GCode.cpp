@@ -47,6 +47,7 @@
 #include "ShortestPath.hpp"
 #include "GCode/OrderingStrategies.hpp"
 #include "Print.hpp"
+#include "Brim.hpp"
 #include "Utils.hpp"
 #include "ClipperUtils.hpp"
 #include "LocalesUtils.hpp"
@@ -6221,10 +6222,18 @@ std::string GCode::generate_object_brim(
             return gcode;
 
         int target_layers = 1;
+        bool any_bonding = false;
         for (const ObjectInstanceID& inst_id : instances) {
             for (const PrintObject* po : print.objects()) {
                 if (po->id() == inst_id.object_id) {
-                    target_layers = std::max(target_layers, std::max(1, po->config().brim_height.value));
+                    const int H = std::max(1, po->config().brim_height.value);
+                    const int B = std::max(0, po->config().brim_bonding_height.value);
+                    if (B > 0) {
+                        any_bonding = true;
+                        target_layers = std::max(target_layers, std::max(H, B));
+                    } else {
+                        target_layers = std::max(target_layers, H);
+                    }
                     break;
                 }
             }
@@ -6238,11 +6247,14 @@ std::string GCode::generate_object_brim(
 
         this->set_origin(0., 0.);
         m_avoid_crossing_perimeters.use_external_mp();
+        const int layer_k = int(done_zs.size()) + 1;
         if (first_layer && done_zs.empty()) {
+            // Layer 1: always emit the full apron brim from Brim.cpp.
             for (const ExtrusionEntity* ee : brim.entities)
                 if (ee != nullptr)
                     gcode += this->extrude_entity(*ee, "brim", NOZZLE_CONFIG(support_speed));
-        } else {
+        } else if (!any_bonding) {
+            // Stock multi-layer brim: clone full-width first-layer entities.
             const coordf_t delta_z = done_zs.empty()
                 ? (object_layer ? object_layer->height : print.skirt_first_layer_height())
                 : (current_z - done_zs.back());
@@ -6255,6 +6267,93 @@ std::string GCode::generate_object_brim(
                 std::unique_ptr<ExtrusionEntity> scaled_ee(ee->clone());
                 adjust_brim_entity_flow(scaled_ee.get(), layer_h, mm3_per_mm);
                 gcode += this->extrude_entity(*scaled_ee, "brim", NOZZLE_CONFIG(support_speed));
+            }
+        } else {
+            // Bonding collar layers (k >= 2): emit a per-object collar clipped to the first-layer apron.
+            const coordf_t delta_z = done_zs.empty()
+                ? (object_layer ? object_layer->height : print.skirt_first_layer_height())
+                : (current_z - done_zs.back());
+            const Flow layer_brim_flow = print.brim_flow().with_height(float(delta_z));
+            for (const ObjectInstanceID& inst_id : instances) {
+                const PrintObject *po = nullptr;
+                for (const PrintObject *cand : print.objects()) {
+                    if (cand->id() == inst_id.object_id) {
+                        po = cand;
+                        break;
+                    }
+                }
+                if (po == nullptr || po->layers().empty() || inst_id.instance_id >= po->instances().size())
+                    continue;
+
+                const auto &ocfg = po->config();
+                const int H = std::max(1, ocfg.brim_height.value);
+                const int B = std::max(0, ocfg.brim_bonding_height.value);
+                const int N = (B > 0) ? std::max(H, B) : H;
+                if (layer_k > N)
+                    continue;
+
+                const auto brim_area_it = print.object_brim_areas_by_instance().find(inst_id);
+                if (brim_area_it == print.object_brim_areas_by_instance().end() || brim_area_it->second.empty())
+                    continue;
+
+                ExPolygons collar_area;
+                if (B <= 0) {
+                    // Mixed group: this object still wants stock full-width upper layers.
+                    collar_area = brim_area_it->second;
+                } else {
+                    ExPolygons object_slices = po->layers().front()->lslices;
+                    const Point shift = po->instances()[inst_id.instance_id].shift;
+                    for (ExPolygon &ex : object_slices)
+                        ex.translate(shift);
+
+                    // Prefer the real apron footprint width over the (possibly unquantized) config value
+                    // so Sloped blends match the first-layer brim that Brim.cpp actually produced.
+                    double W0 = ocfg.brim_width.value;
+                    {
+                        const BoundingBox bb_brim = get_extents(brim_area_it->second);
+                        const BoundingBox bb_obj  = get_extents(object_slices);
+                        if (bb_brim.defined && bb_obj.defined) {
+                            const double w0_x = 0.5 * std::max(0.0,
+                                unscale<double>(bb_brim.max.x() - bb_brim.min.x()) -
+                                unscale<double>(bb_obj.max.x() - bb_obj.min.x()));
+                            const double w0_y = 0.5 * std::max(0.0,
+                                unscale<double>(bb_brim.max.y() - bb_brim.min.y()) -
+                                unscale<double>(bb_obj.max.y() - bb_obj.min.y()));
+                            const double W0_actual = std::max(w0_x, w0_y);
+                            if (W0_actual > EPSILON)
+                                W0 = W0_actual;
+                        }
+                    }
+                    double Wb = ocfg.brim_bonding_width.value;
+                    if (W0 <= 0.0)
+                        W0 = std::max(Wb, double(layer_brim_flow.spacing()));
+                    if (Wb > W0)
+                        Wb = W0;
+                    if (Wb <= 0.0) {
+                        Wb = std::max(double(layer_brim_flow.spacing()), EPSILON);
+                        BOOST_LOG_TRIVIAL(warning) << "brim_bonding_width <= 0 with bonding enabled; clamping to one extrusion spacing.";
+                    }
+
+                    // layer_k is 1-based including the apron; upper bonding layers start at 2.
+                    double collar_w = Wb;
+                    if (ocfg.brim_bonding_contour.value == bbcSloped && N > 1 && layer_k >= 2) {
+                        const double t = double(layer_k - 1) / double(N - 1);
+                        collar_w = W0 + (Wb - W0) * t;
+                    }
+
+                    const float gap = float(scale_(ocfg.brim_object_gap.value));
+                    const float w   = float(scale_(collar_w));
+                    // Brim area already starts outside the object (+ gap). Keep only the
+                    // portion that lies within the target collar width of the object.
+                    collar_area = intersection_ex(brim_area_it->second, offset_ex(object_slices, gap + w));
+                }
+                if (collar_area.empty())
+                    continue;
+
+                ExtrusionEntityCollection collar_brim = make_brim_collar(collar_area, print, layer_brim_flow);
+                for (const ExtrusionEntity *ee : collar_brim.entities)
+                    if (ee != nullptr)
+                        gcode += this->extrude_entity(*ee, "brim", NOZZLE_CONFIG(support_speed));
             }
         }
         m_avoid_crossing_perimeters.use_external_mp(false);
@@ -6844,7 +6943,13 @@ LayerResult GCode::process_layer(
     // Just a reminder: A spiral vase mode is allowed for a single object, single material print only.
     m_enable_loop_clipping = true;
     if (m_spiral_vase && layer.object()->print_config().spiral_mode.value && layers.size() == 1 && support_layer == nullptr) {
-        const size_t brim_layers = (print.has_brim() && layer.object()->has_brim()) ? size_t(std::max(1, layer.object()->config().brim_height.value)) : 0;
+        const size_t brim_layers = (print.has_brim() && layer.object()->has_brim())
+            ? size_t(std::max(
+                std::max(1, layer.object()->config().brim_height.value),
+                layer.object()->config().brim_bonding_height.value > 0
+                    ? layer.object()->config().brim_bonding_height.value
+                    : 0))
+            : 0;
         bool enable = (layer.id() >= brim_layers) && (layer.id() >= (size_t)print.config().skirt_height.value && ! print.has_infinite_skirt());
         if (enable) {
             for (const LayerRegion *layer_region : layer.regions())
@@ -9398,7 +9503,9 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                 const PrintRegionConfig &region_cfg = print.get_print_region(reg_idx).config();
                 m_config.apply(region_cfg);
                 const Point *reg_end = (reg_idx + 1 == by_region.size()) ? end_near : nullptr;
-                if (!ironing && (region_cfg.unsupported_wall_last.value || region_cfg.min_bridge_sliver_width.value > 0.0)) {
+                if (!ironing && (region_cfg.unsupported_wall_last.value
+                                 || region_cfg.min_external_bridge_sliver_width.value > 0.0
+                                 || region_cfg.min_internal_bridge_sliver_width.value > 0.0)) {
                     // Emit sparse infill (erInternalInfill) BEFORE solid infill / bridges so narrow
                     // solid anchor collars and bridge anchors weld onto already-printed sparse infill
                     // before deferred overhang walls print on pass 3.

@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -923,6 +924,37 @@ ExtrusionEntityCollection makeBrimInfill(const ExPolygons& singleBrimArea, const
 ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area)
 {
     return makeBrimInfillImpl(singleBrimArea, print, islands_area, false);
+}
+
+ExtrusionEntityCollection make_brim_collar(const ExPolygons &collar_area, const Print &print, const Flow &flow)
+{
+    ExtrusionEntityCollection brim = makeBrimInfillFromPlateCoordinates(collar_area, print, {});
+    const float  height     = flow.height();
+    const double mm3_per_mm = flow.mm3_per_mm();
+    std::function<void(ExtrusionEntity *)> apply = [&](ExtrusionEntity *ee) {
+        if (ee == nullptr)
+            return;
+        if (auto *path = dynamic_cast<ExtrusionPath *>(ee)) {
+            path->height = height;
+            path->mm3_per_mm = mm3_per_mm;
+        } else if (auto *loop = dynamic_cast<ExtrusionLoop *>(ee)) {
+            for (ExtrusionPath &p : loop->paths) {
+                p.height = height;
+                p.mm3_per_mm = mm3_per_mm;
+            }
+        } else if (auto *mpath = dynamic_cast<ExtrusionMultiPath *>(ee)) {
+            for (ExtrusionPath &p : mpath->paths) {
+                p.height = height;
+                p.mm3_per_mm = mm3_per_mm;
+            }
+        } else if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(ee)) {
+            for (ExtrusionEntity *child : coll->entities)
+                apply(child);
+        }
+    };
+    for (ExtrusionEntity *ee : brim.entities)
+        apply(ee);
+    return brim;
 }
 
 //BBS: an overload of the orignal brim generator that generates the brim by obj and by extruders

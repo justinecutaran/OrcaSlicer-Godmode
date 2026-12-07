@@ -1163,6 +1163,10 @@ public:
     // Orca: Old callers still expect object-keyed brim paths.
     std::map<ObjectID, ExtrusionEntityCollection>&
         get_brimMap() { return m_brimMap; }
+    // First-layer brim area per object instance (plate coordinates). Used by bonding brim collars.
+    const std::map<ObjectInstanceID, ExPolygons>& object_brim_areas_by_instance() const {
+        return m_objectBrimAreasByInstance;
+    }
 
     // How many of PrintObject::copies() over all print objects are there?
     // If zero, then the print is empty and the print shall not be executed.

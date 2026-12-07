@@ -1025,6 +1025,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // Both are first-layer-only concepts that the belt path cannot honour.
     const wxString flat_bed_brim_reason = _L("Enable a brim on a printer without a tilted belt to use this setting.");
     toggle_field("brim_height", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
+    const bool have_bonding_brim = have_brim && !is_belt_tilted;
+    toggle_field("brim_bonding_height", have_bonding_brim, -1, flat_bed_brim_reason);
+    const bool bonding_enabled = have_bonding_brim && config->opt_int("brim_bonding_height") > 0;
+    const wxString bonding_reason = _L("Set Brim bonding height above 0 to use this setting.");
+    toggle_field("brim_bonding_width", bonding_enabled, -1, bonding_reason);
+    toggle_field("brim_bonding_contour", bonding_enabled, -1, bonding_reason);
     toggle_field("brim_use_efc_outline", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
     toggle_field("combine_brims", have_brim && !is_belt_tilted, -1, flat_bed_brim_reason);
     bool have_brim_width = have_brim && config->opt_enum<BrimType>("brim_type") != btAutoBrim &&

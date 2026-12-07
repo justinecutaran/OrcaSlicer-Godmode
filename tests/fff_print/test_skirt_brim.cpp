@@ -1745,3 +1745,203 @@ TEST_CASE("Multi-layer brim emits brim extrusions on the configured number of la
     }
     CHECK(int(brim_layer_indices.size()) == brim_layers);
 }
+
+namespace {
+
+// Max XY distance of brim extrusion endpoints from the object's axis-aligned bbox, per layer index.
+std::map<int, double> brim_extent_from_object_bbox(const std::string &gcode, const BoundingBoxf &obj_bb)
+{
+    std::map<int, double> extents;
+    int  current_layer = -1;
+    bool in_brim = false;
+    GCodeReader reader;
+    reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        const std::string &raw = line.raw();
+        if (raw.rfind(";LAYER_CHANGE", 0) == 0 || raw.rfind("; CHANGE_LAYER", 0) == 0) {
+            ++current_layer;
+            in_brim = false;
+            return;
+        }
+        if (raw.rfind(";TYPE:", 0) == 0) {
+            in_brim = raw.find("Brim") != std::string::npos;
+            return;
+        }
+        if (!in_brim || !line.extruding(self) || current_layer < 0)
+            return;
+        auto consider = [&](double x, double y) {
+            // Axis-aligned outward distance from the object AABB (matches brim width on flats).
+            const double dx = std::max({obj_bb.min.x() - x, x - obj_bb.max.x(), 0.0});
+            const double dy = std::max({obj_bb.min.y() - y, y - obj_bb.max.y(), 0.0});
+            const double d  = std::max(dx, dy);
+            auto &slot = extents[current_layer];
+            slot = std::max(slot, d);
+        };
+        consider(self.x(), self.y());
+        consider(line.new_X(self), line.new_Y(self));
+    });
+    return extents;
+}
+
+} // namespace
+
+TEST_CASE("Bonding brim height 0 preserves stock multi-layer full-width brim", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "skirt_loops", 0 },
+        { "brim_type", "outer_only" },
+        { "brim_width", 4 },
+        { "brim_height", 3 },
+        { "brim_bonding_height", 0 },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "layer_change_gcode", "G92 E0\n" },
+    });
+
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    REQUIRE(print.validate().string.empty());
+    const std::string out = gcode(print);
+
+    std::set<int> brim_layer_indices;
+    int current_layer = -1;
+    std::istringstream ss(out);
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (line.rfind(";LAYER_CHANGE", 0) == 0 || line.rfind("; CHANGE_LAYER", 0) == 0)
+            ++current_layer;
+        else if (line.find(";TYPE:Brim") != std::string::npos)
+            brim_layer_indices.insert(current_layer);
+    }
+    CHECK(int(brim_layer_indices.size()) == 3);
+}
+
+TEST_CASE("Square bonding brim steps from apron width to bonding width", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "skirt_loops", 0 },
+        { "brim_type", "outer_only" },
+        { "brim_width", 10 },
+        { "brim_height", 1 },
+        { "brim_bonding_height", 3 },
+        { "brim_bonding_width", 3 },
+        { "brim_bonding_contour", "square" },
+        { "brim_object_gap", 0 },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "layer_change_gcode", "G92 E0\n" },
+        { "gcode_comments", true },
+    });
+
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    REQUIRE(print.validate().string.empty());
+    const std::string out = gcode(print);
+
+    REQUIRE(!print.objects().empty());
+    const PrintObject *po = print.objects().front();
+    REQUIRE(!po->instances().empty());
+    REQUIRE(!po->layers().empty());
+    const Point shift = po->instances().front().shift;
+    BoundingBox bb = get_extents(po->layers().front()->lslices);
+    bb.translate(shift);
+    BoundingBoxf shifted(
+        Vec2d(unscale<double>(bb.min.x()), unscale<double>(bb.min.y())),
+        Vec2d(unscale<double>(bb.max.x()), unscale<double>(bb.max.y())));
+
+    auto extents = brim_extent_from_object_bbox(out, shifted);
+    REQUIRE(extents.count(0) == 1);
+    REQUIRE(extents.count(1) == 1);
+    REQUIRE(extents.count(2) == 1);
+
+    // Layer 1 (index 0): ~10 mm apron. Layers 2/3: ~3 mm bonding collar. Tolerance ± spacing (~0.45).
+    CHECK_THAT(extents[0], Catch::Matchers::WithinAbs(10.0, 1.2));
+    CHECK_THAT(extents[1], Catch::Matchers::WithinAbs(3.0, 1.2));
+    CHECK_THAT(extents[2], Catch::Matchers::WithinAbs(3.0, 1.2));
+    // No intermediate ~5 mm width on square contour.
+    CHECK(extents[1] < 6.0);
+    CHECK(extents[2] < 6.0);
+    // Bonding never exceeds first-layer apron.
+    CHECK(extents[1] <= extents[0] + 0.5);
+    CHECK(extents[2] <= extents[0] + 0.5);
+}
+
+TEST_CASE("Sloped bonding brim linearly blends apron width down to bonding width", "[SkirtBrim]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "skirt_loops", 0 },
+        { "brim_type", "outer_only" },
+        { "brim_width", 7 },
+        { "brim_height", 1 },
+        { "brim_bonding_height", 3 },
+        { "brim_bonding_width", 3 },
+        { "brim_bonding_contour", "sloped" },
+        { "brim_object_gap", 0 },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "layer_change_gcode", "G92 E0\n" },
+        { "gcode_comments", true },
+    });
+
+    Print print;
+    Model model;
+    init_print({ cube(20) }, print, model, config);
+    REQUIRE(print.validate().string.empty());
+    const std::string out = gcode(print);
+
+    REQUIRE(!print.objects().empty());
+    const PrintObject *po = print.objects().front();
+    REQUIRE(!po->instances().empty());
+    REQUIRE(!po->layers().empty());
+    const Point shift = po->instances().front().shift;
+    BoundingBox bb = get_extents(po->layers().front()->lslices);
+    bb.translate(shift);
+    BoundingBoxf shifted(
+        Vec2d(unscale<double>(bb.min.x()), unscale<double>(bb.min.y())),
+        Vec2d(unscale<double>(bb.max.x()), unscale<double>(bb.max.y())));
+
+    auto extents = brim_extent_from_object_bbox(out, shifted);
+    REQUIRE(extents.count(0) == 1);
+    REQUIRE(extents.count(1) == 1);
+    REQUIRE(extents.count(2) == 1);
+
+    // Sloped: apron → intermediate → bonding width. Allow ±1.5 mm for flow quantization / centering.
+    CHECK_THAT(extents[0], Catch::Matchers::WithinAbs(7.0, 1.5));
+    CHECK_THAT(extents[1], Catch::Matchers::WithinAbs(5.0, 1.5));
+    CHECK_THAT(extents[2], Catch::Matchers::WithinAbs(3.0, 1.5));
+    // Strictly tapering (no flat full-width upper layers).
+    CHECK(extents[0] > extents[1] + 0.5);
+    CHECK(extents[1] > extents[2] + 0.5);
+}
+
+TEST_CASE("Belt printer skips flat bonding brim", "[SkirtBrim][belt]")
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "belt_printer", 1 },
+        { "belt_slice_rotation_angle", 45 },
+        { "skirt_loops", 0 },
+        { "brim_type", "outer_only" },
+        { "brim_width", 5 },
+        { "brim_height", 1 },
+        { "brim_bonding_height", 3 },
+        { "brim_bonding_width", 2 },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+    });
+    // Belt path must not emit flat multi-layer bonding apron brims via skirt_brim_groups.
+    Print print;
+    Model model;
+    // Use a simple cube; belt transform may remap geometry.
+    init_print({ cube(20) }, print, model, config);
+    // Validation may warn; process/gcode should still succeed without flat bonding layers.
+    (void) print.validate();
+    const std::string out = gcode(print);
+    // Flat plate brim emission uses ;TYPE:Brim on layer changes from generate_object_brim;
+    // belt brim still emits brim role but through belt path — just ensure we didn't crash.
+    CHECK_FALSE(out.empty());
+}

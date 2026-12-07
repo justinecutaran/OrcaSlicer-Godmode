@@ -28,6 +28,9 @@ void make_brim(const Print& print, PrintTryCancel try_cancel,
 ExtrusionEntityCollection makeBrimInfill(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);
 ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons& singleBrimArea, const Print& print, const Polygons& islands_area);
 
+// Build concentric brim loops for a bonding-collar band already in plate coordinates.
+ExtrusionEntityCollection make_brim_collar(const ExPolygons &collar_area, const Print &print, const Flow &flow);
+
 // BBS: automatically make brim
 ExtrusionEntityCollection make_brim_auto(const Print &print, PrintTryCancel try_cancel, Polygons &islands_area);
 
