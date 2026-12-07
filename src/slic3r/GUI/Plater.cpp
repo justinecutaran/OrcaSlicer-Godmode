@@ -17719,14 +17719,32 @@ bool Plater::calib_bayesian_batch(const BoBatchPlateRequest &req, std::string *e
 
         // Apply every BO parameter override safely via ConfigParamBridge.
         DynamicPrintConfig obj_overrides = mo->config.get();
-        bool is_bridge_coupon = (req.specimen_type == BoSpecimenType::MultiSpanBridgeCoupon);
+        bool mirror_tiered_bridges = (req.specimen_type == BoSpecimenType::MultiSpanBridgeCoupon) ||
+                                     (req.template_id == "multi_bridge");
+        if (!mirror_tiered_bridges) {
+            for (const auto &[key, val_pair] : spec.overrides) {
+                if (key == "bridge_fan_speed" || key == "bridge_speed" ||
+                    key == "bridge_flow" || key == "bridge_density" ||
+                    key == "overhang_fan_speed") {
+                    mirror_tiered_bridges = true;
+                    break;
+                }
+            }
+        }
+        // Force single-wall bridges with no narrow-to-solid conversion so every span
+        // keeps real teal Bridge infill (and per-object fan/speed/flow/density can take effect).
+        if (mirror_tiered_bridges) {
+            apply_bo_value_to_config(obj_overrides, "wall_loops", 1.0);
+            apply_bo_value_to_config(obj_overrides, "min_bridge_sliver_width", 0.0);
+            apply_bo_value_to_config(obj_overrides, "enable_support", 0.0);
+        }
         for (const auto &[key, val_pair] : spec.overrides) {
             apply_bo_value_to_config(obj_overrides, key, val_pair.first, val_pair.second);
 
-            // For multi-span bridge coupons, mirror bridge_* overrides into per-object
-            // length-tiered bridge fields so every coupon on the plate gets its own
-            // independent per-object bridge fan speed, speed, flow, and density.
-            if (is_bridge_coupon) {
+            // Mirror bridge_* overrides into per-object length-tiered bridge fields so every
+            // specimen on the plate (including CloneSelectedModel) gets its own independent
+            // per-object bridge fan speed, speed, flow, and density.
+            if (mirror_tiered_bridges) {
                 if (key == "bridge_fan_speed" || key == "overhang_fan_speed") {
                     apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
                     apply_bo_value_to_config(obj_overrides, "bridge_short_fan_speed", val_pair.first);

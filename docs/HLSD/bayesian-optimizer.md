@@ -80,3 +80,11 @@ writes to the C++ backend:
     across configured span lengths) with per-object overrides.
   - `CloneSelectedModel` — clones the currently selected part on the build plate
     into a grid with per-object overrides so real part geometry can be tuned directly.
+- **Bridge specimen hardening:** When the Multi-Length Bridges template, a
+  `MultiSpanBridgeCoupon`, or any `bridge_*` / `overhang_fan_speed` override is
+  active, `calib_bayesian_batch` forces per-object `wall_loops = 1`,
+  `min_bridge_sliver_width = 0`, and `enable_support = false`, then mirrors
+  `bridge_speed` / `bridge_flow` / `bridge_density` / `bridge_fan_speed` into the
+  per-object Short/Medium/Long length-tiered bridge fields. This keeps teal Bridge
+  infill on narrow spans and gives each specimen an independent fan/speed/flow/
+  density combo even when cloning a user model.
