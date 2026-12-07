@@ -573,6 +573,12 @@ static const t_config_enum_values s_keys_map_BrimType = {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(BrimType)
 
+static const t_config_enum_values s_keys_map_BrimBondingContour = {
+    {"square", bbcSquare},
+    {"sloped", bbcSloped},
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(BrimBondingContour)
+
 // using 0,1 to compatible with old files
 static const t_config_enum_values s_keys_map_TimelapseType = {
     {"0",       tlTraditional},
@@ -2538,6 +2544,38 @@ void PrintConfigDef::init_fff_params()
     def->max = 10000;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("brim_bonding_height", coInt);
+    def->label = L("Brim bonding height");
+    def->category = L("Support");
+    def->tooltip = L("How many brim layers form the object-touching bonding collar. 0 disables bonding brim and keeps stock multi-layer brim behavior (full-width stack controlled only by Brim height).");
+    def->sidetext = L("layers");
+    def->min = 0;
+    def->max = 10000;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("brim_bonding_width", coFloat);
+    def->label = L("Brim bonding width");
+    def->category = L("Support");
+    def->tooltip = L("Width of the object-adjacent bonding collar on bonding layers. Measured outward from the object (plus brim_object_gap if set).");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(3.0));
+
+    def = this->add("brim_bonding_contour", coEnum);
+    def->label = L("Brim bonding contour");
+    def->category = L("Support");
+    def->tooltip = L("Square prints a sharp step from the first-layer apron to the bonding width. Sloped linearly transitions collar width from the first-layer brim width down to the bonding width across the bonding height.");
+    def->enum_keys_map = &ConfigOptionEnum<BrimBondingContour>::get_enum_values();
+    def->enum_values.emplace_back("square");
+    def->enum_values.emplace_back("sloped");
+    def->enum_labels.emplace_back(L("Square"));
+    def->enum_labels.emplace_back(L("Sloped"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<BrimBondingContour>(bbcSquare));
 
     def = this->add("brim_flow_ratio", coFloat);
     def->label = L("Brim flow ratio");
@@ -6636,16 +6674,40 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(85));
 
-    def = this->add("min_bridge_sliver_width", coFloatOrPercent);
-    def->label = L("Narrow bridge to solid threshold");
+    def = this->add("min_external_bridge_sliver_width", coFloatOrPercent);
+    def->label = L("Narrow external bridge to solid threshold");
     def->category = L("Quality");
-    def->tooltip = L("Bridge regions narrower than this width are converted to normal internal solid infill (anchored into adjacent sparse infill) "
-                     "instead of generating narrow zigzagging bridge strips (0 = disabled).");
+    def->tooltip = L("External bridge regions (bottom bridges) narrower than this width are converted to normal solid infill anchored into adjacent sparse infill instead of generating narrow zigzag bridge strips (0 = disabled).");
     def->sidetext = L("mm or %");
     def->ratio_over = "line_width";
     def->min = 0;
     def->max = 10;
     def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
+
+    def = this->add("min_internal_bridge_sliver_width", coFloatOrPercent);
+    def->label = L("Narrow internal bridge to solid threshold");
+    def->category = L("Quality");
+    def->tooltip = L("Internal bridge regions narrower than this width are converted to normal solid infill instead of generating narrow zigzag internal bridge strips (0 = disabled).");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "line_width";
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
+
+    // Deprecated alias kept loadable for project/preset migration (hidden from UI/CLI).
+    // handle_legacy_composite copies a non-zero value into both new keys when they are still default.
+    def = this->add("min_bridge_sliver_width", coFloatOrPercent);
+    def->label = L("Narrow bridge to solid threshold");
+    def->category = L("Quality");
+    def->tooltip = L("Deprecated. Migrated into Narrow external/internal bridge to solid threshold.");
+    def->sidetext = L("mm or %");
+    def->ratio_over = "line_width";
+    def->min = 0;
+    def->max = 10;
+    def->mode = comAdvanced;
+    def->cli = ConfigOptionDef::nocli;
     def->set_default_value(new ConfigOptionFloatOrPercent(0, false));
 
     def = this->add("outer_wall_filament_id", coInt);
@@ -10761,6 +10823,11 @@ void PrintConfigDef::handle_legacy(t_config_option_key &opt_key, std::string &va
         std::set<std::string> split_keys = SplitStringAndRemoveDuplicateElement(copy_value, ";");
         for (std::string split_key : split_keys) {
             std::string copy_key = split_key, copy_value = "";
+            if (split_key == "min_bridge_sliver_width") {
+                ReplaceString(value, split_key,
+                              "min_external_bridge_sliver_width;min_internal_bridge_sliver_width");
+                continue;
+            }
             handle_legacy(copy_key, copy_value);
             if (copy_key != split_key) {
                 ReplaceString(value, split_key, copy_key);
@@ -11011,6 +11078,26 @@ void PrintConfigDef::handle_legacy_composite(DynamicPrintConfig &config)
     // Orca: a config saved before a key joined filament_options_with_variant stores it once per filament
     // rather than once per filament variant, and one exported by an older CLI may store a single value.
     normalize_filament_values_to_variants(config);
+
+    // Godmode: split min_bridge_sliver_width into independent external/internal thresholds.
+    // If the legacy key is set and the new keys are still at their default (0), copy into both.
+    if (config.has("min_bridge_sliver_width")) {
+        const ConfigOptionFloatOrPercent *legacy =
+            config.option<ConfigOptionFloatOrPercent>("min_bridge_sliver_width");
+        if (legacy != nullptr && legacy->value > 0.0) {
+            auto is_zero_or_missing = [&config](const char *key) {
+                const ConfigOptionFloatOrPercent *opt = config.option<ConfigOptionFloatOrPercent>(key);
+                return opt == nullptr || opt->value == 0.0;
+            };
+            if (is_zero_or_missing("min_external_bridge_sliver_width"))
+                config.set_key_value("min_external_bridge_sliver_width",
+                                     new ConfigOptionFloatOrPercent(*legacy));
+            if (is_zero_or_missing("min_internal_bridge_sliver_width"))
+                config.set_key_value("min_internal_bridge_sliver_width",
+                                     new ConfigOptionFloatOrPercent(*legacy));
+        }
+        config.erase("min_bridge_sliver_width");
+    }
 }
 
 const PrintConfigDef print_config_def;

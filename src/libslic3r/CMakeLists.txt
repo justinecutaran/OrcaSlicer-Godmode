@@ -359,6 +359,8 @@ set(lisbslic3r_sources
     Layer.cpp
     Layer.hpp
     LayerRegion.cpp
+    BridgeSolidFilter.hpp
+    BridgeSolidFilter.cpp
     BridgeTierPartition.hpp
     BridgeTierPartition.cpp
     BayesianOptimizer.hpp

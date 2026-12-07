@@ -1,9 +1,11 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "test_helpers.hpp"
 
+#include "libslic3r/BridgeSolidFilter.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/GCodeReader.hpp"
@@ -11,6 +13,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/libslic3r.h"
 
@@ -31,23 +34,25 @@ DynamicPrintConfig make_base_config(
     const char *wall_generator,
     bool        unsupported_wall_last,
     double      unsupported_wall_threshold,
-    double      min_bridge_sliver_width)
+    double      min_external_bridge_sliver_width,
+    double      min_internal_bridge_sliver_width = 0.0)
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict({
-        { "wall_generator",                     wall_generator },
-        { "layer_height",                       0.2 },
-        { "initial_layer_print_height",         0.2 },
-        { "wall_loops",                         3 },
-        { "detect_overhang_wall",               true },
-        { "detect_narrow_internal_solid_infill",true },
-        { "wall_sequence",                      "outer wall/inner wall" },
-        { "is_infill_first",                    false },
-        { "sparse_infill_density",              "20%" },
-        { "unsupported_wall_last",              unsupported_wall_last },
-        { "unsupported_wall_threshold",         unsupported_wall_threshold },
-        { "min_bridge_sliver_width",            min_bridge_sliver_width },
-        { "gcode_comments",                     true },
+        { "wall_generator",                       wall_generator },
+        { "layer_height",                         0.2 },
+        { "initial_layer_print_height",           0.2 },
+        { "wall_loops",                           3 },
+        { "detect_overhang_wall",                 true },
+        { "detect_narrow_internal_solid_infill",  true },
+        { "wall_sequence",                        "outer wall/inner wall" },
+        { "is_infill_first",                      false },
+        { "sparse_infill_density",                "20%" },
+        { "unsupported_wall_last",                unsupported_wall_last },
+        { "unsupported_wall_threshold",           unsupported_wall_threshold },
+        { "min_external_bridge_sliver_width",     min_external_bridge_sliver_width },
+        { "min_internal_bridge_sliver_width",     min_internal_bridge_sliver_width },
+        { "gcode_comments",                       true },
     });
     return config;
 }
@@ -138,6 +143,17 @@ void build_u_collar_cutout_model(
     print.set_status_silent();
 }
 
+ExPolygon make_scaled_rect(double x, double y, double w, double h)
+{
+    Polygon p{
+        Point::new_scale(x, y),
+        Point::new_scale(x + w, y),
+        Point::new_scale(x + w, y + h),
+        Point::new_scale(x, y + h),
+    };
+    return ExPolygon{std::move(p)};
+}
+
 const Layer *find_layer_at_z(const Print &print, double target_z)
 {
     for (const Layer *layer : print.objects().front()->layers())
@@ -158,13 +174,19 @@ void collect_infill_roles(const ExtrusionEntity *entity, std::vector<ExtrusionRo
     }
 }
 
+int count_surface_type(const Surfaces &surfaces, SurfaceType type)
+{
+    return int(std::count_if(surfaces.begin(), surfaces.end(),
+                             [type](const Surface &s) { return s.surface_type == type; }));
+}
+
 } // namespace
 
-TEST_CASE("Default unsupported_wall_last=false & min_bridge_sliver_width=0 preserve stock behavior", "[OverhangBridgeOrder]")
+TEST_CASE("Default unsupported_wall_last=false & bridge sliver thresholds=0 preserve stock behavior", "[OverhangBridgeOrder]")
 {
     Print print;
     Model model;
-    build_u_collar_cutout_model(print, model, make_base_config("classic", false, 85.0, 0.0), false, false);
+    build_u_collar_cutout_model(print, model, make_base_config("classic", false, 85.0, 0.0, 0.0), false, false);
     print.process();
 
     const Layer *layer = find_layer_at_z(print, kCeilingZ);
@@ -220,7 +242,7 @@ TEST_CASE("Hardened unsupported wall deferral handles grazing corners, open path
 
 TEST_CASE("Narrow stBottomBridge collars convert to smooth concentric solid infill while preserving wide bridges", "[OverhangBridgeOrder]")
 {
-    // First confirm that with min_bridge_sliver_width = 0, the narrow collar produces erBridgeInfill.
+    // First confirm that with min_external_bridge_sliver_width = 0, the narrow collar produces erBridgeInfill.
     {
         Print stock_print;
         Model stock_model;
@@ -236,7 +258,7 @@ TEST_CASE("Narrow stBottomBridge collars convert to smooth concentric solid infi
         REQUIRE(bridge_count > 0);
     }
 
-    // Now enable min_bridge_sliver_width = 1.2mm on the narrow collar ONLY:
+    // Now enable min_external_bridge_sliver_width = 1.2mm on the narrow collar ONLY:
     // zero erBridgeInfill should remain, replaced by erSolidInfill!
     {
         Print filtered_print;
@@ -323,7 +345,7 @@ TEST_CASE("Combined G-code emission order: anchored walls -> sparse infill -> so
     CHECK(solid_idx < last_overhang);
 }
 
-TEST_CASE("min_bridge_sliver_width preserves bottom and top shells on solid parts without bridges", "[OverhangBridgeOrder]")
+TEST_CASE("External bridge sliver threshold preserves bottom and top shells on solid parts without bridges", "[OverhangBridgeOrder]")
 {
     // Regression test: LayerRegion::process_external_surfaces() previously moved stBottom/stTop
     // surfaces into a temporary vector and discarded them whenever a layer had no narrow
@@ -358,4 +380,103 @@ TEST_CASE("min_bridge_sliver_width preserves bottom and top shells on solid part
     for (const LayerRegion *r : po->layers().back()->regions())
         collect_infill_roles(&r->fills, top_roles);
     CHECK(std::count(top_roles.begin(), top_roles.end(), erTopSolidInfill) > 0);
+}
+
+TEST_CASE("External-only bridge sliver threshold converts narrow external collar", "[OverhangBridgeOrder]")
+{
+    Print print;
+    Model model;
+    DynamicPrintConfig cfg = make_base_config("classic", false, 85.0, /*external=*/1.2, /*internal=*/0.0);
+    build_u_collar_cutout_model(print, model, cfg, false, false);
+    print.process();
+
+    const Layer *layer = find_layer_at_z(print, kCeilingZ);
+    REQUIRE(layer != nullptr);
+
+    std::vector<ExtrusionRole> roles;
+    for (const LayerRegion *region : layer->regions())
+        collect_infill_roles(&region->fills, roles);
+    CHECK(std::count(roles.begin(), roles.end(), erBridgeInfill) == 0);
+    CHECK(std::count(roles.begin(), roles.end(), erSolidInfill) > 0);
+}
+
+TEST_CASE("Internal-only bridge sliver threshold leaves external bridges alone", "[OverhangBridgeOrder]")
+{
+    Print print;
+    Model model;
+    build_u_collar_cutout_model(print, model, make_base_config("classic", false, 85.0, 0.0, 2.0), false, false);
+    print.process();
+    const Layer *layer = find_layer_at_z(print, kCeilingZ);
+    REQUIRE(layer != nullptr);
+    std::vector<ExtrusionRole> roles;
+    for (const LayerRegion *region : layer->regions())
+        collect_infill_roles(&region->fills, roles);
+    // External threshold is 0, so the narrow U-collar still emits as bridge.
+    CHECK(std::count(roles.begin(), roles.end(), erBridgeInfill) > 0);
+}
+
+TEST_CASE("convert_narrow_bridge_slivers_to_solid filters only the requested bridge type", "[OverhangBridgeOrder]")
+{
+    // Narrow 0.5 x 8 mm strips (below a 1.0 mm threshold) for both bridge classes,
+    // plus a wide 5 x 8 mm external bridge that must survive.
+    const float min_w = float(scale_(1.0));
+    Surfaces surfaces;
+    surfaces.emplace_back(stBottomBridge, make_scaled_rect(0, 0, 0.5, 8.0));
+    surfaces.emplace_back(stInternalBridge, make_scaled_rect(10, 0, 0.5, 8.0));
+    surfaces.emplace_back(stBottomBridge, make_scaled_rect(20, 0, 5.0, 8.0));
+
+    ExPolygons solid_zone;
+    ExPolygons sparse_zone;
+
+    // External-only pass: converts narrow stBottomBridge, leaves stInternalBridge intact.
+    {
+        Surfaces s = surfaces;
+        REQUIRE(convert_narrow_bridge_slivers_to_solid(s, stBottomBridge, min_w, 0.f, solid_zone, sparse_zone));
+        CHECK(count_surface_type(s, stInternalBridge) == 1);
+        CHECK(count_surface_type(s, stBottomBridge) == 1); // wide only
+        CHECK_FALSE(solid_zone.empty());
+    }
+
+    solid_zone.clear();
+    sparse_zone.clear();
+
+    // Internal-only pass: converts narrow stInternalBridge, leaves stBottomBridge intact.
+    {
+        Surfaces s = surfaces;
+        REQUIRE(convert_narrow_bridge_slivers_to_solid(s, stInternalBridge, min_w, 0.f, solid_zone, sparse_zone));
+        CHECK(count_surface_type(s, stBottomBridge) == 2);
+        CHECK(count_surface_type(s, stInternalBridge) == 0);
+        CHECK_FALSE(solid_zone.empty());
+    }
+}
+
+TEST_CASE("External and internal bridge sliver thresholds are independent on one print", "[OverhangBridgeOrder]")
+{
+    Print print;
+    Model model;
+    build_u_collar_cutout_model(print, model, make_base_config("classic", true, 85.0, 1.2, 0.4), false, true);
+    print.process();
+
+    const Layer *layer = find_layer_at_z(print, kCeilingZ);
+    REQUIRE(layer != nullptr);
+
+    std::vector<ExtrusionRole> roles;
+    for (const LayerRegion *region : layer->regions())
+        collect_infill_roles(&region->fills, roles);
+    CHECK(std::count(roles.begin(), roles.end(), erBridgeInfill) > 0);
+    CHECK(std::count(roles.begin(), roles.end(), erSolidInfill) > 0);
+}
+
+TEST_CASE("Legacy min_bridge_sliver_width migrates into both external and internal thresholds", "[OverhangBridgeOrder]")
+{
+    ConfigSubstitutionContext ctxt(ForwardCompatibilitySubstitutionRule::Enable);
+    DynamicPrintConfig config;
+    config.set_deserialize("min_bridge_sliver_width", "1.2", ctxt);
+    config.handle_legacy_composite();
+
+    REQUIRE(config.has("min_external_bridge_sliver_width"));
+    REQUIRE(config.has("min_internal_bridge_sliver_width"));
+    CHECK(config.option<ConfigOptionFloatOrPercent>("min_external_bridge_sliver_width")->value == Catch::Approx(1.2));
+    CHECK(config.option<ConfigOptionFloatOrPercent>("min_internal_bridge_sliver_width")->value == Catch::Approx(1.2));
+    CHECK_FALSE(config.has("min_bridge_sliver_width"));
 }

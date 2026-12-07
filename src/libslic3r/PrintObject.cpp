@@ -11,6 +11,7 @@
 #include "BeltTransform.hpp"
 
 #include "BoundingBox.hpp"
+#include "BridgeSolidFilter.hpp"
 #include "BridgeTierPartition.hpp"
 #include "ClipperUtils.hpp"
 #include "ConnectedBodies.hpp"
@@ -1731,7 +1732,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_short_thick_bridges"
             || opt_key == "bridge_medium_thick_bridges"
             || opt_key == "bridge_long_thick_bridges"
-            || opt_key == "min_bridge_sliver_width"
+            || opt_key == "min_external_bridge_sliver_width"
+            || opt_key == "min_internal_bridge_sliver_width"
             || opt_key == "enable_wave_overhangs"
             || opt_key == "wave_overhang_spacing_ratio"
             || opt_key == "wave_overhang_max_distance"
@@ -1914,6 +1916,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_interface_flow_ratio"
             || opt_key == "brim_flow_ratio"
             || opt_key == "brim_height"
+            || opt_key == "brim_bonding_height"
+            || opt_key == "brim_bonding_width"
+            || opt_key == "brim_bonding_contour"
             || opt_key == "filament_flow_ratio"
             || opt_key == "scarf_joint_flow_ratio"
             || opt_key == "wipe_inward"
@@ -4347,6 +4352,54 @@ void PrintObject::bridge_over_infill()
     // ===========================================================================================
     // === ORCA: End of second bridging pass =====================================================
     // ===========================================================================================
+
+    // Convert narrow stInternalBridge slivers to solid BEFORE length-tier partitioning so
+    // ultra-narrow internals become solid and never enter tiered bridge emission.
+    for (Layer *layer : this->layers()) {
+        for (LayerRegion *region : layer->regions()) {
+            const PrintRegionConfig &rcfg = region->region().config();
+            const float min_w = scaled<float>(
+                rcfg.min_internal_bridge_sliver_width.get_abs_value(region->flow(frSolidInfill).width()));
+            if (min_w <= float(SCALED_EPSILON))
+                continue;
+            if (!std::any_of(region->fill_surfaces.surfaces.begin(), region->fill_surfaces.surfaces.end(),
+                             [](const Surface &s) { return s.surface_type == stInternalBridge; }))
+                continue;
+
+            float expansion_min = float(SCALED_EPSILON);
+            if (rcfg.wall_loops.value > 0)
+                expansion_min = region->flow(frPerimeter).scaled_spacing();
+
+            Surfaces   &surfaces = region->fill_surfaces.surfaces;
+            Surfaces    kept;
+            ExPolygons  solid_zone;
+            ExPolygons  sparse_zone;
+            kept.reserve(surfaces.size());
+            for (Surface &s : surfaces) {
+                if (s.surface_type == stInternalSolid)
+                    solid_zone.emplace_back(std::move(s.expolygon));
+                else if (s.surface_type == stInternal)
+                    sparse_zone.emplace_back(std::move(s.expolygon));
+                else
+                    kept.emplace_back(std::move(s));
+            }
+            surfaces = std::move(kept);
+            solid_zone  = union_ex(solid_zone);
+            sparse_zone = union_ex(sparse_zone);
+
+            convert_narrow_bridge_slivers_to_solid(
+                surfaces, stInternalBridge, min_w, expansion_min, solid_zone, sparse_zone);
+
+            {
+                Surface solid_templ(stInternalSolid, {});
+                for (ExPolygon &ep : solid_zone)
+                    surfaces.emplace_back(solid_templ, std::move(ep));
+                Surface sparse_templ(stInternal, {});
+                for (ExPolygon &ep : sparse_zone)
+                    surfaces.emplace_back(sparse_templ, std::move(ep));
+            }
+        }
+    }
 
     // Optional length-tiered partitioning for internal bridges (stInternalBridge).
     for (Layer *layer : this->layers()) {

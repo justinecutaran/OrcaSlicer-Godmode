@@ -83,7 +83,7 @@ writes to the C++ backend:
 - **Bridge specimen hardening:** When the Multi-Length Bridges template, a
   `MultiSpanBridgeCoupon`, or any `bridge_*` / `overhang_fan_speed` override is
   active, `calib_bayesian_batch` forces per-object `wall_loops = 1`,
-  `min_bridge_sliver_width = 0`, and `enable_support = false`, then mirrors
+  `min_external_bridge_sliver_width = 0`, `min_internal_bridge_sliver_width = 0`, and `enable_support = false`, then mirrors
   `bridge_speed` / `bridge_flow` / `bridge_density` / `bridge_fan_speed` into the
   per-object Short/Medium/Long length-tiered bridge fields. This keeps teal Bridge
   infill on narrow spans and gives each specimen an independent fan/speed/flow/

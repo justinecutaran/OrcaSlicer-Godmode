@@ -3178,7 +3178,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("thick_internal_bridges", "quality_settings_bridging#thick-bridges");
         optgroup->append_single_option_line("enable_extra_bridge_layer", "quality_settings_bridging#extra-bridge-layers");
         optgroup->append_single_option_line("dont_filter_internal_bridges", "quality_settings_bridging#filter-out-small-internal-bridges");
-        optgroup->append_single_option_line("min_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
+        optgroup->append_single_option_line("min_external_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
+        optgroup->append_single_option_line("min_internal_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
         optgroup->append_single_option_line("counterbore_hole_bridging", "quality_settings_bridging#bridge-counterbore-hole");
         optgroup->append_single_option_line("enable_length_tiered_bridges", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_apply_to_internal", "quality_settings_bridging");
@@ -3595,6 +3596,9 @@ void TabPrint::build()
         optgroup->append_single_option_line("brim_type", "others_settings_brim#type");
         optgroup->append_single_option_line("brim_width", "others_settings_brim#width");
         optgroup->append_single_option_line("brim_height", "others_settings_brim#height");
+        optgroup->append_single_option_line("brim_bonding_height", "others_settings_brim#height");
+        optgroup->append_single_option_line("brim_bonding_width", "others_settings_brim#width");
+        optgroup->append_single_option_line("brim_bonding_contour", "others_settings_brim#height");
         optgroup->append_single_option_line("leading_brim_length", "others_settings_brim#leading-length");
         optgroup->append_single_option_line("extra_brim_width", "others_settings_brim#extra-width");
         optgroup->append_single_option_line("brim_object_gap", "others_settings_brim#brim-object-gap");

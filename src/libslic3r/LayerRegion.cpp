@@ -5,6 +5,7 @@
 #include "Exception.hpp"
 #include "Layer.hpp"
 #include "BridgeDetector.hpp"
+#include "BridgeSolidFilter.hpp"
 #include "BridgeTierPartition.hpp"
 #include "ClipperUtils.hpp"
 #include "Geometry.hpp"
@@ -692,53 +693,15 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
     // (which detect_narrow_internal_solid_infill routes to smooth concentric wall-following loops instead
     // of jagged short zigzag bridge strips). Uses geodesic morphological reconstruction so wide bridges
     // retain 100% of their sharp corners untouched.
-    const float min_bridge_sliver_w = scaled<float>(
-        this->region().config().min_bridge_sliver_width.get_abs_value(this->flow(frSolidInfill).width()));
-    if (min_bridge_sliver_w > float(SCALED_EPSILON) &&
-        std::any_of(this->fill_surfaces.surfaces.begin(), this->fill_surfaces.surfaces.end(),
-                    [](const Surface &s) { return s.surface_type == stBottomBridge; })) {
-        const float half_w = 0.5f * min_bridge_sliver_w;
-        Surfaces    rebuilt_surfaces;
-        rebuilt_surfaces.reserve(this->fill_surfaces.surfaces.size());
-        ExPolygons  narrow_collars;
-
-        for (Surface &surface : this->fill_surfaces.surfaces) {
-            if (surface.surface_type != stBottomBridge) {
-                rebuilt_surfaces.emplace_back(std::move(surface));
-                continue;
-            }
-            ExPolygons core = opening_ex(ExPolygons{surface.expolygon}, half_w);
-            ExPolygons kept = core.empty()
-                ? ExPolygons{}
-                : intersection_ex(offset_ex(core, half_w + float(SCALED_EPSILON)), ExPolygons{surface.expolygon});
-            ExPolygons slivers = diff_ex(ExPolygons{surface.expolygon}, kept);
-            append(narrow_collars, std::move(slivers));
-            for (ExPolygon &k : kept) {
-                Surface s(surface, std::move(k));
-                rebuilt_surfaces.emplace_back(std::move(s));
-            }
-        }
-
-        // Always restore rebuilt_surfaces because non-bridge surfaces (stBottom, stTop, etc.)
-        // were moved into it regardless of whether any narrow bridge slivers were found.
-        this->fill_surfaces.surfaces = std::move(rebuilt_surfaces);
-
-        if (!narrow_collars.empty()) {
-            narrow_collars = union_ex(narrow_collars);
-
-            // Tie the narrow solid collar cleanly into adjacent sparse infill by expansion_min
-            // (1 * perimeter_spacing) so it forms a solid anchor before deferred overhang walls print.
-            if (!expansion_zones[1].expolygons.empty() && expansion_min > float(SCALED_EPSILON)) {
-                ExPolygons anchor = intersection_ex(offset_ex(narrow_collars, expansion_min), expansion_zones[1].expolygons);
-                if (!anchor.empty()) {
-                    expansion_zones[1].expolygons = diff_ex(expansion_zones[1].expolygons, anchor);
-                    append(narrow_collars, std::move(anchor));
-                }
-            }
-            append(narrow_collars, std::move(expansion_zones[0].expolygons));
-            expansion_zones[0].expolygons = union_ex(narrow_collars);
-        }
-    }
+    const float min_external_bridge_sliver_w = scaled<float>(
+        this->region().config().min_external_bridge_sliver_width.get_abs_value(this->flow(frSolidInfill).width()));
+    convert_narrow_bridge_slivers_to_solid(
+        this->fill_surfaces.surfaces,
+        stBottomBridge,
+        min_external_bridge_sliver_w,
+        expansion_min,
+        expansion_zones[0].expolygons,
+        expansion_zones[1].expolygons);
 
     SurfaceCollection bridges;
     {

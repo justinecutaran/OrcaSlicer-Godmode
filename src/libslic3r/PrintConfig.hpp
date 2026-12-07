@@ -491,6 +491,11 @@ enum BrimType {
     btLeadingEdgeOnly,
 };
 
+enum BrimBondingContour {
+    bbcSquare = 0,
+    bbcSloped = 1,
+};
+
 enum TimelapseType : int {
     tlTraditional = 0,
     tlSmooth
@@ -868,6 +873,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SeamScarfType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SLADisplayOrientation)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SLAPillarConnectionMode)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BrimType)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BrimBondingContour)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(TimelapseType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(BedType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SkirtType)
@@ -1359,6 +1365,9 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<BrimType>,      brim_type))
     ((ConfigOptionFloat,               brim_width))
     ((ConfigOptionInt,                 brim_height))
+    ((ConfigOptionInt,                 brim_bonding_height))
+    ((ConfigOptionFloat,               brim_bonding_width))
+    ((ConfigOptionEnum<BrimBondingContour>, brim_bonding_contour))
     ((ConfigOptionFloat,               leading_brim_length))
     ((ConfigOptionFloat,               extra_brim_width))
     ((ConfigOptionFloat,               brim_ears_detection_length))
@@ -1693,7 +1702,8 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionBool, detect_overhang_wall))
     ((ConfigOptionBool, unsupported_wall_last))
     ((ConfigOptionPercent, unsupported_wall_threshold))
-    ((ConfigOptionFloatOrPercent, min_bridge_sliver_width))
+    ((ConfigOptionFloatOrPercent, min_external_bridge_sliver_width))
+    ((ConfigOptionFloatOrPercent, min_internal_bridge_sliver_width))
     ((ConfigOptionInt, outer_wall_filament_id))
     ((ConfigOptionInt, inner_wall_filament_id))
     ((ConfigOptionFloatOrPercent, inner_wall_line_width))

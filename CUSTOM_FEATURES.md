@@ -41,11 +41,15 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 
 ---
 
-## 3. Multi-Layer Brim (`brim_height`)
+## 3. Multi-Layer Brim (`brim_height`) + Bonding Collar (`brim_bonding_*`)
 
-- **Setting:** `Others / Support → Brim height` (`brim_height`, integer in layers, default `1`, range `1–10000`, Advanced)
-- Prints additional brim layers stacked on top of layer 1 (up to `brim_height` layers) to increase bed adhesion, stiffen thin parts, and keep multi-part or calibration plates securely bonded together.
-- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Brim.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/GCode.cpp`, `src/slic3r/GUI/Tab.cpp`.
+- **Settings (`Others / Support → Brim`):**
+  - `Brim height` (`brim_height`, layers, default `1`, range `1–10000`, Advanced) — total apron stack when bonding is off.
+  - `Brim bonding height` (`brim_bonding_height`, layers, default `0` = disabled / stock full-width stack)
+  - `Brim bonding width` (`brim_bonding_width`, mm, default `3.0`) — object-adjacent collar width on bonding layers
+  - `Brim bonding contour` (`brim_bonding_contour`, `Square` | `Sloped`, default `Square`)
+- **Behavior:** Layer 1 always uses the full first-layer apron from `Brim.cpp`. When `brim_bonding_height > 0`, total emitted layers are `N = max(brim_height, brim_bonding_height)`; layers `2..N` emit an object-touching bonding collar clipped to the first-layer brim footprint. Square uses constant bonding width; Sloped linearly blends apron width → bonding width so `W(k) = W0 + (Wb - W0) * (k-1)/(N-1)`.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Brim.hpp`, `src/libslic3r/Brim.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/GCode.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`.
 - Tests: `tests/fff_print/test_skirt_brim.cpp`.
 
 ---
@@ -230,22 +234,24 @@ Counteracts top-edge mushrooming / lateral bulge and hole shrinkage caused by no
 
 ---
 
-## 15. Hardened Unsupported Overhang Wall Deferral & Narrow Bridge-to-Solid Collar Filter
+## 15. Hardened Unsupported Overhang Wall Deferral & Split Narrow Bridge-to-Solid Thresholds
 
 - **Settings:**
   - `Quality → Overhangs → Unsupported wall overhang threshold` (`unsupported_wall_threshold`, `%`, default `85%`, range `50–100%`, active when `unsupported_wall_last` is enabled)
-  - `Quality → Bridging → Narrow bridge to solid threshold` (`min_bridge_sliver_width`, `mm or %` of line width, default `0` = disabled)
+  - `Quality → Bridging → Narrow external bridge to solid threshold` (`min_external_bridge_sliver_width`, `mm or %` of line width, default `0` = disabled) — filters `stBottomBridge`
+  - `Quality → Bridging → Narrow internal bridge to solid threshold` (`min_internal_bridge_sliver_width`, `mm or %` of line width, default `0` = disabled) — filters `stInternalBridge` (applied in `PrintObject::bridge_over_infill` **before** length-tier partitioning)
+  - **Migration:** Legacy `min_bridge_sliver_width` loads into **both** new keys when they are still at default `0`, then is erased.
 - **Hardened Overhang Deferral (`ExtrusionEntity.hpp`, `PerimeterGenerator.cpp`, `GCode.cpp`):**
   - Promoted `print_after_infill` from `ExtrusionLoop` up to `ExtrusionEntity` so both closed loops and open Arachne overhang wall paths (`ExtrusionMultiPath` / `ExtrusionPath`) can be deferred until after infill/bridges.
   - Replaced the rigid 100% `std::all_of` check with `entity_overhang_fraction() >= unsupported_wall_threshold` and guarded the anchor flood-fill with meaningful contact-length measurement (`>= 1.5 × spacing`), preventing a tiny grazing corner from un-deferring an entire floating overhang cutout wall stack.
-- **Narrow Bridge Collar → Smooth Concentric Solid Infill (`LayerRegion.cpp`):**
-  - Uses morphological opening + geodesic reconstruction on `stBottomBridge` surfaces before bridge expansion, converting sub-threshold narrow collars/slivers into `stInternalSolid` anchored into adjacent sparse infill (`1 × perimeter_spacing`) while leaving genuinely wide bridges with 100% intact sharp corners.
-  - Preserves all non-bridge `stBottom`/`stTop` surfaces intact when a layer has no narrow `stBottomBridge` slivers.
-  - `detect_narrow_internal_solid_infill` automatically routes these narrow solid collars to `ipConcentricInternal` (`FillConcentricInternal`), eliminating jagged sawtooth bridge zigzags on perpendicular cutout ends.
+- **Narrow Bridge Collar → Smooth Concentric Solid Infill (`BridgeSolidFilter`, `LayerRegion.cpp`, `PrintObject.cpp`):**
+  - Shared geodesic reconstruction helper converts sub-threshold bridge slivers of one surface class into `stInternalSolid` anchored into adjacent sparse infill while leaving wide bridges intact.
+  - External and internal thresholds are independent; either at `0` preserves stock behavior for that class.
+  - `detect_narrow_internal_solid_infill` routes converted narrow solid collars to `ipConcentricInternal`.
 - **Anchor-First Infill Ordering (`GCode.cpp`):**
-  - When `unsupported_wall_last` or `min_bridge_sliver_width > 0` is active, `GCode::extrude_infill()` emits sparse infill (`erInternalInfill`) first and solid/bridge anchor collars second, guaranteeing: **anchored walls → sparse infill → solid/bridge collar → deferred floating overhang walls (innermost → outermost)**.
-- Key files: `src/libslic3r/ExtrusionEntity.hpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Layer.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
-- Tests: `tests/fff_print/test_overhang_bridge_order.cpp` (`[OverhangBridgeOrder]`, including bottom/top solid surface regression test).
+  - When `unsupported_wall_last` or either bridge-sliver threshold `> 0` is active, `GCode::extrude_infill()` emits sparse infill first and solid/bridge anchor collars second.
+- Key files: `src/libslic3r/BridgeSolidFilter.hpp`, `src/libslic3r/BridgeSolidFilter.cpp`, `src/libslic3r/ExtrusionEntity.hpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/LayerRegion.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Layer.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`.
+- Tests: `tests/fff_print/test_overhang_bridge_order.cpp` (`[OverhangBridgeOrder]`).
 
 ---
 
@@ -262,7 +268,7 @@ Counteracts top-edge mushrooming / lateral bulge and hole shrinkage caused by no
 - **5 Built-in Studio Templates & 3 Specimen Generators (`TopSurfaceOptimizerDialog`, `Plater::calib_bayesian_batch()`):**
   - **Templates:** `Top Surface` (3-factor Box-Behnken + ARD GP), `Multi-Length Bridges` (contextual BO over `5, 15, 30, 50 mm` spans with 1-click **Derive & Apply Short/Medium/Long Bridge Tiers**), `Ironing` (`ironing_flow`, `ironing_speed`, `ironing_spacing`), `Overhangs` (`overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed`), and `Custom` (pick any 1–8 `PrintConfig` parameters).
   - **Specimens:** `FlatTile` (labeled calibration tiles), `MultiSpanBridgeCoupon` (parametric multi-span bridge comb), and `CloneSelectedModel` (clones the selected plate object with per-object overrides).
-  - **Bridge batch hardening (`Plater::calib_bayesian_batch`):** Whenever a bridge specimen / `multi_bridge` template / `bridge_*` override is active (including `CloneSelectedModel`), each placed object is forced to `wall_loops = 1`, `min_bridge_sliver_width = 0`, and `enable_support = false`, and `bridge_speed` / `bridge_flow` / `bridge_density` / `bridge_fan_speed` are mirrored into per-object `enable_length_tiered_bridges` Short/Medium/Long fields so every specimen gets an independent teal Bridge toolpath and fan/speed/flow/density combo.
+  - **Bridge batch hardening (`Plater::calib_bayesian_batch`):** Whenever a bridge specimen / `multi_bridge` template / `bridge_*` override is active (including `CloneSelectedModel`), each placed object is forced to `wall_loops = 1`, both `min_external_bridge_sliver_width` / `min_internal_bridge_sliver_width = 0`, and `enable_support = false`, and `bridge_speed` / `bridge_flow` / `bridge_density` / `bridge_fan_speed` are mirrored into per-object `enable_length_tiered_bridges` Short/Medium/Long fields so every specimen gets an independent teal Bridge toolpath and fan/speed/flow/density combo.
   - Auto-saves sessions to `data_dir()/top_surface_optimizer_session.json` (backward compatible with legacy Top Surface sessions) and applies winning parameters directly to the active Process/Filament presets in one click.
 - Key files: `src/libslic3r/BayesianOptimizer.hpp`, `src/libslic3r/BayesianOptimizer.cpp`, `src/libslic3r/ConfigParamBridge.hpp`, `src/libslic3r/ConfigParamBridge.cpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.hpp`, `src/slic3r/GUI/TopSurfaceOptimizerDialog.cpp`, `src/slic3r/GUI/Plater.hpp`, `src/slic3r/GUI/Plater.cpp`, `src/slic3r/GUI/MainFrame.hpp`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `src/libslic3r/CMakeLists.txt`, `src/slic3r/CMakeLists.txt`, `resources/web/dialog/TopSurfaceOptimizer/*`, `docs/HLSD/bayesian-optimizer.md`.
 - Tests: `tests/libslic3r/test_bayesian_optimizer.cpp` (`[BayesianOptimizer]`), `resources/web/dialog/TopSurfaceOptimizer/optimizer_math.test.js` (Node).

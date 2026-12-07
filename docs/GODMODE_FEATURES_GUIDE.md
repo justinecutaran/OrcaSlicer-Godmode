@@ -31,7 +31,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   1. [Godmode Visibility Tier, Per-Object Process Presets & Mixed Print Sequence](#1-godmode-visibility-tier-per-object-process-presets--mixed-print-sequence)
   2. [Custom Print-Order Drag-and-Drop & Order-Aware Toolhead Clearance](#2-custom-print-order-drag-and-drop--order-aware-toolhead-clearance)
 - **Part II — Bed Adhesion, Wall Quality & Dimensional Accuracy**
-  3. [Multi-Layer Brim (`brim_height`)](#3-multi-layer-brim-brim_height)
+  3. [Multi-Layer Brim & Bonding Collar (`brim_height` / `brim_bonding_*`)](#3-multi-layer-brim--bonding-collar-brim_height--brim_bonding_)
   4. [True Modifier Seam & Outer Wall Merging (`merge_outer_walls`)](#4-true-modifier-seam--outer-wall-merging-merge_outer_walls)
   5. [Separate X and Y Shrinkage Compensation](#5-separate-x-and-y-shrinkage-compensation)
   6. [Profiled Multi-Layer Elephant's Foot Compensation](#6-profiled-multi-layer-elephants-foot-compensation)
@@ -96,16 +96,19 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
 
 ## Part II — Bed Adhesion, Wall Quality & Dimensional Accuracy
 
-### 3. Multi-Layer Brim (`brim_height`)
+### 3. Multi-Layer Brim & Bonding Collar (`brim_height` / `brim_bonding_*`)
 
-**Problem solved:** A single-layer brim frequently peels or snaps off tall, narrow, or high-warp parts and calibration grids.
+**Problem solved:** A single-layer brim frequently peels or snaps off tall, narrow, or high-warp parts; a full-width multi-layer stack wastes filament and can fuse into a hard-to-remove flange.
 
 | UI Label | UI Path | Config Key | Type | Default | Range |
 |---|---|---|---|---|---|
-| **Brim height** | `Others / Support → Bed adhesion` | `brim_height` | Integer (layers) | `1` | `1 – 10000` |
+| **Brim height** | `Others / Support → Brim` | `brim_height` | Integer (layers) | `1` | `1 – 10000` |
+| **Brim bonding height** | `Others / Support → Brim` | `brim_bonding_height` | Integer (layers) | `0` (stock) | `0 – 10000` |
+| **Brim bonding width** | `Others / Support → Brim` | `brim_bonding_width` | Float (mm) | `3.0` | `0 – 100` |
+| **Brim bonding contour** | `Others / Support → Brim` | `brim_bonding_contour` | Enum | `Square` | `Square`, `Sloped` |
 
-**How it works:** Stacks identical brim passes from layer 1 up to `brim_height` layers.  
-**Recommended use:** Set `brim_height = 2` or `3` for tall ABS/ASA/PETG parts or multi-part calibration plates where a stiff, tear-resistant skirted flange is needed. Leave at `1` for stock single-layer brims.
+**How it works:** Layer 1 always prints the full apron (`brim_width`). With `brim_bonding_height = 0`, upper layers reprint that full apron up to `brim_height` (stock). With bonding enabled, total layers are `N = max(brim_height, brim_bonding_height)`; layers `2..N` print an object-touching collar of width `Wb` (Square) or a linear blend from apron width down to `Wb` (Sloped). Collars are clipped to the first-layer brim footprint so ears / combine_brims stay correct.  
+**Recommended use:** `brim_width = 7`, `brim_bonding_height = 3`, `brim_bonding_width = 3`, contour `Sloped` for a tapered ABS/ASA bonding collar.
 
 ---
 
@@ -242,8 +245,10 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 | UI Label | UI Path | Config Key | Default | Range |
 |---|---|---|---|---|
 | **Unsupported wall overhang threshold** | `Quality → Overhangs` | `unsupported_wall_threshold` | `85%` | `50 – 100%` (active with `unsupported_wall_last`) |
-| **Narrow bridge to solid threshold** | `Quality → Bridging` | `min_bridge_sliver_width` | `0` (off) | mm or `%` of line width |
+| **Narrow external bridge to solid threshold** | `Quality → Bridging` | `min_external_bridge_sliver_width` | `0` (off) | mm or `%` of line width |
+| **Narrow internal bridge to solid threshold** | `Quality → Bridging` | `min_internal_bridge_sliver_width` | `0` (off) | mm or `%` of line width |
 
+**Notes:** Thresholds are independent (`stBottomBridge` vs `stInternalBridge`). Legacy `min_bridge_sliver_width` migrates into **both** keys.  
 **Execution order guarantee when enabled:**  
 `Anchored walls` → `Sparse infill` → `Solid / bridge anchor collars (concentric)` → `Deferred floating overhang walls (innermost → outermost)` — works for both Classic loops and open Arachne paths.
 
@@ -409,7 +414,7 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 | Template | Tuned Parameters | Specimen Type | Special Capability |
 |---|---|---|---|
 | **Top Surface** | `top_surface_line_width`, `top_solid_infill_flow_ratio`, `top_surface_speed` | Flat Tile (`13`-tile Box-Behnken Round 1) | Backward compatible with existing saved sessions. |
-| **Multi-Length Bridges** | `bridge_speed`, `bridge_flow`, `bridge_density`, `bridge_fan_speed` + context `bridge_span_mm` (`5, 15, 30, 50 mm`) | Multi-Span Bridge Comb **or Clone Selected Model** | **Contextual BO:** score each span per coupon, then 1-click **Derive & Apply Short / Medium / Long Bridge Tiers** directly into Feature 13! Bridge batches auto-force per-object `wall_loops = 1`, `min_bridge_sliver_width = 0`, supports off, and mirror `bridge_*` into Short/Medium/Long tier fields so every specimen gets independent teal Bridge fan/speed/flow/density. |
+| **Multi-Length Bridges** | `bridge_speed`, `bridge_flow`, `bridge_density`, `bridge_fan_speed` + context `bridge_span_mm` (`5, 15, 30, 50 mm`) | Multi-Span Bridge Comb **or Clone Selected Model** | **Contextual BO:** score each span per coupon, then 1-click **Derive & Apply Short / Medium / Long Bridge Tiers** directly into Feature 13! Bridge batches auto-force per-object `wall_loops = 1`, both bridge-sliver thresholds `= 0`, supports off, and mirror `bridge_*` into Short/Medium/Long tier fields so every specimen gets independent teal Bridge fan/speed/flow/density. |
 | **Ironing** | `ironing_flow`, `ironing_speed`, `ironing_spacing` | Flat Tile | Rapid multi-factor ironing surface finish tuning. |
 | **Overhangs** | `overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed` | Flat Tile or Clone Selected Model | Tune overhang speeds & cooling directly on your actual part. |
 | **Custom (Any Parameter)** | Pick any **1–8** `PrintConfig` process, object, or filament keys (Continuous, Integer, or Categorical) | Flat Tile, Bridge Comb, or **Clone Selected Model** | Universal Bayesian tuning for literally any parameter combination in OrcaSlicer. |

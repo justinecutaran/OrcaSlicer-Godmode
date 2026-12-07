@@ -177,7 +177,8 @@ bool Layer::is_perimeter_compatible(const Print& print, const PrintRegion& a, co
 		&& config.detect_overhang_wall                   == other_config.detect_overhang_wall
 		&& config.unsupported_wall_last                  == other_config.unsupported_wall_last
 		&& config.unsupported_wall_threshold             == other_config.unsupported_wall_threshold
-		&& config.min_bridge_sliver_width                == other_config.min_bridge_sliver_width
+		&& config.min_external_bridge_sliver_width       == other_config.min_external_bridge_sliver_width
+		&& config.min_internal_bridge_sliver_width       == other_config.min_internal_bridge_sliver_width
 		&& config.overhang_reverse                       == other_config.overhang_reverse
 		&& config.overhang_reverse_threshold             == other_config.overhang_reverse_threshold
 		&& config.wall_direction                         == other_config.wall_direction
