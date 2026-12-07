@@ -1291,6 +1291,8 @@ static std::vector<std::string> s_Preset_print_options{
     "ironing_angle_fixed",
     "ironing_inset",
     "ironing_hole_inset",
+    "ironing_ignore_thin_tops",
+    "ironing_min_top_width",
     "ironing_elefant_foot_compensation",
     "ironing_elefant_foot_layers",
     "ironing_elefant_foot_height",

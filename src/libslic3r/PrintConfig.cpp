@@ -5695,6 +5695,24 @@ void PrintConfigDef::init_fff_params()
     def->mode     = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0.));
 
+    def           = this->add("ironing_ignore_thin_tops", coBool);
+    def->label    = L("Ignore individual thin tops");
+    def->category = L("Quality");
+    def->tooltip  = L("Skip ironing standalone top surfaces that are thinner than the minimum width threshold. "
+                      "Thin top regions connected to a wider top surface on the same layer are still ironed in full.");
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def           = this->add("ironing_min_top_width", coFloat);
+    def->label    = L("Minimum individual top width");
+    def->category = L("Quality");
+    def->tooltip  = L("Standalone top surfaces narrower than this width everywhere are skipped when \"Ignore individual thin tops\" is enabled.");
+    def->sidetext = L("mm");
+    def->min      = 0.1;
+    def->max      = 100.;
+    def->mode     = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(2.0));
+
     def           = this->add("ironing_elefant_foot_compensation", coFloat);
     def->label    = L("Ironing elephant foot compensation");
     def->category = L("Quality");

@@ -1188,9 +1188,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
                  !have_support_material ? support_reason : _L("Add a raft or choose a tree support style other than Slim or Strong to edit first layer expansion."));
 
     bool has_ironing = (config->opt_enum<IroningType>("ironing_type") != IroningType::NoIroning);
-    for (auto el : { "ironing_pattern", "ironing_flow", "ironing_spacing", "ironing_angle", "ironing_inset", "ironing_hole_inset", "ironing_angle_fixed",
+    for (auto el : { "ironing_pattern", "ironing_flow", "ironing_spacing", "ironing_angle", "ironing_inset", "ironing_hole_inset", "ironing_ignore_thin_tops", "ironing_angle_fixed",
                      "ironing_elefant_foot_compensation", "ironing_elefant_foot_separate_contour_hole" })
         toggle_line(el, has_ironing, -1, _L("Enable ironing to use this setting."));
+    toggle_line("ironing_min_top_width", has_ironing && config->opt_bool("ironing_ignore_thin_tops"), -1,
+                !has_ironing ? _L("Enable ironing to use this setting.")
+                             : _L("Enable \"Ignore individual thin tops\" to set the minimum width threshold."));
     const bool have_iron_efc_comp = has_ironing &&
         (config->opt_float("ironing_elefant_foot_compensation") > 0. ||
          (config->opt_bool("ironing_elefant_foot_separate_contour_hole") && config->opt_float("ironing_elefant_foot_hole_compensation") != 0.));

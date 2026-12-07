@@ -3106,6 +3106,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("ironing_spacing", "quality_settings_ironing#line-spacing");
         optgroup->append_single_option_line("ironing_inset", "quality_settings_ironing#inset");
         optgroup->append_single_option_line("ironing_hole_inset", "quality_settings_ironing#inset");
+        optgroup->append_single_option_line("ironing_ignore_thin_tops", "quality_settings_ironing#inset");
+        optgroup->append_single_option_line("ironing_min_top_width", "quality_settings_ironing#inset");
         optgroup->append_single_option_line("ironing_elefant_foot_compensation", "quality_settings_ironing#elephant-foot-compensation");
         optgroup->append_single_option_line("ironing_elefant_foot_layers", "quality_settings_ironing#elephant-foot-compensation");
         optgroup->append_single_option_line("ironing_elefant_foot_height", "quality_settings_ironing#elephant-foot-compensation");

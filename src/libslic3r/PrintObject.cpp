@@ -1584,7 +1584,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "hole_to_polyhole_max_edges"
             ) {
             steps.emplace_back(posSlice);
-        } else if (opt_key == "ironing_hole_inset") {
+        } else if (opt_key == "ironing_hole_inset"
+            || opt_key == "ironing_ignore_thin_tops"
+            || opt_key == "ironing_min_top_width") {
             steps.emplace_back(posIroning);
         } else if (opt_key == "enable_support") {
             steps.emplace_back(posSupportMaterial);

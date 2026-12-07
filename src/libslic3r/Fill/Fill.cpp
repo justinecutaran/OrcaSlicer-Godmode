@@ -1771,6 +1771,25 @@ int Layer::choose_ironing_extruder(const PrintRegionConfig &cfg,
     return cfg.top_surface_filament_id;
 }
 
+ExPolygons filter_isolated_thin_ironing_tops(const ExPolygons &top_islands, double min_width_mm)
+{
+    if (min_width_mm <= EPSILON || top_islands.empty())
+        return top_islands;
+
+    const double half_w        = scale_(0.5 * min_width_mm);
+    const double min_core_area = scale_(scale_(0.005));
+    const double arc_tol       = scale_(0.002);
+
+    ExPolygons kept;
+    kept.reserve(top_islands.size());
+    for (const ExPolygon &island : top_islands) {
+        ExPolygons core = offset_ex(island, -float(half_w), jtRound, arc_tol);
+        if (!core.empty() && area(core) > min_core_area)
+            kept.push_back(island);
+    }
+    return kept;
+}
+
 // Create ironing extrusions over top surfaces.
 void Layer::make_ironing()
 {
@@ -1792,6 +1811,8 @@ void Layer::make_ironing()
         bool        fixed_angle;
         double 		inset;
         double 		hole_inset = 0.;
+        bool        ignore_thin_tops = false;
+        double      min_top_width = 0.;
 
 		bool operator<(const IroningParams &rhs) const {
             RETURN_COMPARE_NON_EQUAL(extruder);
@@ -1803,6 +1824,8 @@ void Layer::make_ironing()
             RETURN_COMPARE_NON_EQUAL(fixed_angle);
             RETURN_COMPARE_NON_EQUAL(inset);
             RETURN_COMPARE_NON_EQUAL(hole_inset);
+            RETURN_COMPARE_NON_EQUAL(ignore_thin_tops);
+            RETURN_COMPARE_NON_EQUAL(min_top_width);
 			return false;
 		}
 
@@ -1816,7 +1839,9 @@ void Layer::make_ironing()
                     this->fixed_angle == rhs.fixed_angle && 
                     this->pattern == rhs.pattern && 
                     this->inset == rhs.inset &&
-                    this->hole_inset == rhs.hole_inset;
+                    this->hole_inset == rhs.hole_inset &&
+                    this->ignore_thin_tops == rhs.ignore_thin_tops &&
+                    this->min_top_width == rhs.min_top_width;
 		}
 
 		LayerRegion *layerm		= nullptr;
@@ -1859,6 +1884,8 @@ void Layer::make_ironing()
 					? config.filament_ironing_inset.get_at(extruder_idx)
 					: config.ironing_inset);
                 ironing_params.hole_inset = config.ironing_hole_inset.value;
+                ironing_params.ignore_thin_tops = config.ironing_ignore_thin_tops.value;
+                ironing_params.min_top_width    = config.ironing_min_top_width.value;
 				ironing_params.height = default_layer_height * 0.01 * (!config.filament_ironing_flow.is_nil(extruder_idx)
 					? config.filament_ironing_flow.get_at(extruder_idx)
 					: config.ironing_flow);
@@ -1962,6 +1989,18 @@ void Layer::make_ironing()
 					// Add solid infill areas for layers, that contain some non-ironable infil (sparse infill, bridge infill).
 					append(polys, std::move(infills));
 				polys = union_safety_offset(polys);
+			}
+
+			if (ironing_params.ignore_thin_tops && ironing_params.min_top_width > EPSILON && !polys.empty()) {
+				// Union first so adjacent touching top surfaces form single connected islands
+				// before testing each island's maximum inscribed width (pre-inset!).
+				ExPolygons top_islands = union_safety_offset_ex(polys);
+				top_islands = filter_isolated_thin_ironing_tops(top_islands, ironing_params.min_top_width);
+				polys = to_polygons(top_islands);
+				if (polys.empty()) {
+					i = j;
+					continue;
+				}
 			}
 			// Trim the top surfaces with half the nozzle diameter.
             // BBS: ironing inset (respects compensated top-layer walls & optional extra hole inset).

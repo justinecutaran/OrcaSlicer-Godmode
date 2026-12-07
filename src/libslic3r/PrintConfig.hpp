@@ -1625,6 +1625,8 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat, ironing_spacing))
     ((ConfigOptionFloat, ironing_inset))
     ((ConfigOptionFloat, ironing_hole_inset))
+    ((ConfigOptionBool,  ironing_ignore_thin_tops))
+    ((ConfigOptionFloat, ironing_min_top_width))
     ((ConfigOptionFloat, ironing_elefant_foot_compensation))
     ((ConfigOptionInt,   ironing_elefant_foot_layers))
     ((ConfigOptionFloat, ironing_elefant_foot_height))

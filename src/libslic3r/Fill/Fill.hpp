@@ -8,6 +8,7 @@
 #include <string>
 
 #include "../libslic3r.h"
+#include "../ExPolygon.hpp"
 #include "../PrintConfig.hpp"
 
 #include "FillBase.hpp"
@@ -22,6 +23,10 @@ class PrintObject;
 // bridge angle selection so both interpret rotation templates in the same way.
 double calculate_infill_rotation_angle(const PrintObject *object, size_t layer_id,
                                       const double &fixed_infill_angle, const std::string &template_string);
+
+// Keep every connected top island whose maximum inscribed diameter is at least
+// min_width_mm (preserving thin arms/tabs connected to a wider top surface in full).
+ExPolygons filter_isolated_thin_ironing_tops(const ExPolygons &top_islands, double min_width_mm);
 
 // An interface class to Perl, aggregating an instance of a Fill and a FillData.
 class Filler

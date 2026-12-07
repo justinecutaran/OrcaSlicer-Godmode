@@ -48,6 +48,7 @@ add_executable(${_TEST_NAME}_tests
     test_fill_plane_path.cpp
     test_conformal_monotonic_fill.cpp
     test_custom_slicer_features.cpp
+    test_ironing_thin_tops.cpp
     test_spiral_fermat.cpp
     test_adaptive_infill_field.cpp
     test_geometry.cpp
