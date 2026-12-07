@@ -86,6 +86,7 @@
 #include "slic3r/GUI/CalibrationPanel.hpp"
 #include "slic3r/GUI/CalibrationWizard.hpp"
 #include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
+#include "libslic3r/ConfigParamBridge.hpp"
 #include "slic3r/GUI/Monitor.hpp"
 #include <slic3r/plugin/PluginDescriptor.hpp>
 #include <slic3r/plugin/PluginManager.hpp>
@@ -17482,6 +17483,281 @@ void Plater::calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tile
 
     p->load_model_objects(new_objects, false, false);
     update();
+}
+
+namespace {
+
+void append_box_to_its(indexed_triangle_set &its, float x0, float y0, float z0, float dx, float dy, float dz)
+{
+    if (dx <= 0.f || dy <= 0.f || dz <= 0.f)
+        return;
+    indexed_triangle_set box = its_make_cube(dx, dy, dz);
+    its_translate(box, Vec3f(x0, y0, z0));
+    its_merge(its, std::move(box));
+}
+
+// Crisp raised 7-segment embossed specimen ID digits on a flat base surface z = z0.
+void append_embossed_id_digits(indexed_triangle_set &its, int id, float center_x, float center_y, float z0, float digit_h = 2.6f, float relief = 0.45f)
+{
+    // Bitmask per digit 0..9: bit 0=top, 1=top-right, 2=bot-right, 3=bot, 4=bot-left, 5=top-left, 6=mid
+    static constexpr uint8_t kSegs[10] = {
+        0b0111111, // 0
+        0b0000110, // 1
+        0b1011011, // 2
+        0b1001111, // 3
+        0b1100110, // 4
+        0b1101101, // 5
+        0b1111101, // 6
+        0b0000111, // 7
+        0b1111111, // 8
+        0b1101111  // 9
+    };
+    const std::string s = std::to_string(std::max(0, id));
+    const float digit_w = digit_h * 0.58f;
+    const float stroke  = std::max(0.45f, digit_h * 0.16f);
+    const float gap     = digit_h * 0.25f;
+    const float total_w = static_cast<float>(s.size()) * digit_w + static_cast<float>(s.size() > 0 ? s.size() - 1 : 0) * gap;
+    const float start_x = center_x - 0.5f * total_w;
+    const float bot_y   = center_y - 0.5f * digit_h;
+    const float half_h  = 0.5f * digit_h;
+    const float z_base  = z0 - 0.05f;
+    const float z_h     = relief + 0.05f;
+
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9')
+            continue;
+        const uint8_t mask = kSegs[s[i] - '0'];
+        const float   x    = start_x + static_cast<float>(i) * (digit_w + gap);
+        if (mask & (1u << 0)) append_box_to_its(its, x, bot_y + digit_h - stroke, z_base, digit_w, stroke, z_h);
+        if (mask & (1u << 1)) append_box_to_its(its, x + digit_w - stroke, bot_y + half_h - 0.5f * stroke, z_base, stroke, half_h + 0.5f * stroke, z_h);
+        if (mask & (1u << 2)) append_box_to_its(its, x + digit_w - stroke, bot_y, z_base, stroke, half_h + 0.5f * stroke, z_h);
+        if (mask & (1u << 3)) append_box_to_its(its, x, bot_y, z_base, digit_w, stroke, z_h);
+        if (mask & (1u << 4)) append_box_to_its(its, x, bot_y, z_base, stroke, half_h + 0.5f * stroke, z_h);
+        if (mask & (1u << 5)) append_box_to_its(its, x, bot_y + half_h - 0.5f * stroke, z_base, stroke, half_h + 0.5f * stroke, z_h);
+        if (mask & (1u << 6)) append_box_to_its(its, x, bot_y + half_h - 0.5f * stroke, z_base, digit_w, stroke, z_h);
+    }
+}
+
+TriangleMesh make_bo_flat_tile_mesh(double tile_size, double tile_height, int id)
+{
+    const float sz = static_cast<float>(tile_size);
+    const float h  = static_cast<float>(tile_height);
+    indexed_triangle_set its;
+    // Main flat specimen tile centered at XY = (0, 0), Z in [0, h]
+    append_box_to_its(its, -0.5f * sz, -0.5f * sz, 0.f, sz, sz, h);
+    // Front protruding ID tab (keeps main top test surface 100% flat & uninterrupted)
+    const float tab_w = std::min(sz, 11.0f);
+    const float tab_d = 4.0f;
+    append_box_to_its(its, -0.5f * tab_w, -0.5f * sz - tab_d + 0.05f, 0.f, tab_w, tab_d, h);
+    append_embossed_id_digits(its, id, 0.f, -0.5f * sz - 0.5f * tab_d, h, 2.4f, 0.45f);
+    return TriangleMesh(std::move(its));
+}
+
+TriangleMesh make_multi_span_bridge_coupon_mesh(const std::vector<double> &spans_in,
+                                                double                     bridge_width,
+                                                double                     pillar_height,
+                                                int                        id)
+{
+    std::vector<double> spans = spans_in.empty() ? std::vector<double>{ 5.0, 15.0, 30.0, 50.0 } : spans_in;
+    const float bw         = static_cast<float>(std::clamp(bridge_width, 3.0, 20.0));
+    const float ph         = static_cast<float>(std::clamp(pillar_height, 3.0, 20.0));
+    const float pillar_len = 4.0f;
+    const float base_h     = 1.2f;
+    const float deck_h     = 1.6f;
+    const float tab_len    = 8.0f;
+
+    float total_span_x = pillar_len;
+    for (double sp : spans)
+        total_span_x += static_cast<float>(std::clamp(sp, 2.0, 120.0)) + pillar_len;
+
+    const float total_len = tab_len + total_span_x;
+    const float x_off     = -0.5f * total_len;
+    const float y_off     = -0.5f * bw;
+
+    indexed_triangle_set its;
+    // Continuous base rail + front ID tag on the left
+    append_box_to_its(its, x_off, y_off, 0.f, total_len, bw, base_h);
+    append_embossed_id_digits(its, id, x_off + 0.5f * tab_len, 0.f, base_h, std::min(3.2f, bw * 0.55f), 0.45f);
+
+    // Pillars spaced by exact clear span gaps
+    float cur_x = x_off + tab_len;
+    append_box_to_its(its, cur_x, y_off, base_h - 0.05f, pillar_len, bw, ph + 0.10f);
+    cur_x += pillar_len;
+    for (double sp : spans) {
+        cur_x += static_cast<float>(std::clamp(sp, 2.0, 120.0));
+        append_box_to_its(its, cur_x, y_off, base_h - 0.05f, pillar_len, bw, ph + 0.10f);
+        cur_x += pillar_len;
+    }
+
+    // Continuous top bridge deck spanning across all pillars
+    append_box_to_its(its, x_off + tab_len, y_off, base_h + ph, total_span_x, bw, deck_h);
+    return TriangleMesh(std::move(its));
+}
+
+} // namespace
+
+bool Plater::calib_bayesian_batch(const BoBatchPlateRequest &req, std::string *error_out)
+{
+    if (req.specimens.empty()) {
+        if (error_out) *error_out = "No calibration specimens to place.";
+        return false;
+    }
+
+    // Capture selected source model BEFORE clearing the plate if using CloneSelectedModel.
+    Model src_clone_holder;
+    const ModelObject *clone_src = nullptr;
+    if (req.specimen_type == BoSpecimenType::CloneSelectedModel) {
+        const auto &objs = model().objects;
+        if (objs.empty()) {
+            if (error_out) *error_out = "Place or select a model on the build plate first to use Clone Selected Model.";
+            return false;
+        }
+        int sel_idx = get_selection().get_object_idx();
+        if (sel_idx < 0 || static_cast<size_t>(sel_idx) >= objs.size())
+            sel_idx = 0;
+        clone_src = src_clone_holder.add_object(*objs[static_cast<size_t>(sel_idx)]);
+    }
+
+    if (req.new_project) {
+        if (req.specimen_type == BoSpecimenType::CloneSelectedModel) {
+            p->delete_all_objects_from_model();
+        } else if (new_project(false, false, _L("Bayesian Parameter Studio")) == wxID_CANCEL) {
+            return false;
+        }
+    }
+
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    // Center grid on current build plate center
+    Vec2d bed_center(128.0, 128.0);
+    if (const auto *bed_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt<ConfigOptionPoints>("printable_area");
+        bed_opt && !bed_opt->values.empty()) {
+        double min_x = bed_opt->values.front().x(), max_x = min_x;
+        double min_y = bed_opt->values.front().y(), max_y = min_y;
+        for (const Vec2d &pt : bed_opt->values) {
+            min_x = std::min(min_x, pt.x()); max_x = std::max(max_x, pt.x());
+            min_y = std::min(min_y, pt.y()); max_y = std::max(max_y, pt.y());
+        }
+        bed_center = Vec2d(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+    }
+
+    const size_t n   = req.specimens.size();
+    const double gap = 6.0;
+
+    // Determine cell footprint & grid layout based on specimen geometry
+    double cell_x = req.tile_size;
+    double cell_y = req.tile_size + 4.0;
+    size_t cols   = std::min<size_t>(5, n);
+    if (req.specimen_type == BoSpecimenType::MultiSpanBridgeCoupon) {
+        double total_x = 8.0 + 4.0;
+        const std::vector<double> spans = req.bridge_spans.empty()
+            ? std::vector<double>{ 5.0, 15.0, 30.0, 50.0 }
+            : req.bridge_spans;
+        for (double sp : spans) total_x += std::clamp(sp, 2.0, 120.0) + 4.0;
+        cell_x = total_x;
+        cell_y = std::clamp(req.bridge_width, 3.0, 20.0);
+        cols   = (cell_x > 110.0) ? 1 : std::min<size_t>(2, n);
+    } else if (req.specimen_type == BoSpecimenType::CloneSelectedModel && clone_src) {
+        BoundingBoxf3 bb = clone_src->bounding_box_exact();
+        cell_x = std::max(10.0, bb.size().x());
+        cell_y = std::max(10.0, bb.size().y());
+        cols   = std::max<size_t>(1, std::min<size_t>(n, static_cast<size_t>(std::floor(220.0 / (cell_x + gap)))));
+    }
+
+    const size_t rows   = (n + cols - 1) / cols;
+    const double span_x = cols * cell_x + (cols - 1) * gap;
+    const double span_y = rows * cell_y + (rows - 1) * gap;
+    const double start_x = bed_center.x() - 0.5 * span_x + 0.5 * cell_x;
+    const double start_y = bed_center.y() - 0.5 * span_y + 0.5 * cell_y;
+
+    Model temp_model;
+    ModelObjectPtrs new_objects;
+    new_objects.reserve(n);
+
+    for (size_t idx = 0; idx < n; ++idx) {
+        const BoBatchSpecimen &spec = req.specimens[idx];
+        const size_t col = idx % cols;
+        const size_t row = idx / cols;
+        const Vec3d pos(start_x + col * (cell_x + gap), start_y + row * (cell_y + gap), 0.0);
+
+        ModelObject *mo = nullptr;
+        if (req.specimen_type == BoSpecimenType::CloneSelectedModel && clone_src) {
+            mo = temp_model.add_object(*clone_src);
+            mo->instances.clear();
+            ModelInstance *inst = mo->add_instance();
+            inst->set_offset(pos);
+        } else {
+            TriangleMesh mesh = (req.specimen_type == BoSpecimenType::MultiSpanBridgeCoupon)
+                ? make_multi_span_bridge_coupon_mesh(req.bridge_spans, req.bridge_width, req.pillar_height, spec.id)
+                : make_bo_flat_tile_mesh(req.tile_size, req.tile_height, spec.id);
+            mo = temp_model.add_object();
+            mo->add_volume(std::move(mesh))->set_type(ModelVolumeType::MODEL_PART);
+            ModelInstance *inst = mo->add_instance();
+            inst->set_offset(pos);
+        }
+
+        char name_buf[128];
+        if (!spec.label.empty())
+            std::snprintf(name_buf, sizeof(name_buf), "BO_%02d_%s", spec.id, spec.label.c_str());
+        else
+            std::snprintf(name_buf, sizeof(name_buf), "BO_%02d_B%d", spec.id, spec.batch);
+        mo->name = name_buf;
+
+        // Template defaults before applying candidate overrides
+        if (req.template_id == "top_surface") {
+            mo->config.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::NoIroning));
+            mo->config.set_key_value("top_shell_layers", new ConfigOptionInt(5));
+            mo->config.set_key_value("bottom_shell_layers", new ConfigOptionInt(3));
+            mo->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(20.0));
+            mo->config.set_key_value("top_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipMonotonicLine));
+        } else if (req.template_id == "ironing") {
+            mo->config.set_key_value("ironing_type", new ConfigOptionEnum<IroningType>(IroningType::TopSurfaces));
+            mo->config.set_key_value("top_shell_layers", new ConfigOptionInt(5));
+            mo->config.set_key_value("bottom_shell_layers", new ConfigOptionInt(3));
+            mo->config.set_key_value("sparse_infill_density", new ConfigOptionPercent(20.0));
+        }
+
+        // Apply every BO parameter override safely via ConfigParamBridge.
+        DynamicPrintConfig obj_overrides = mo->config.get();
+        bool is_bridge_coupon = (req.specimen_type == BoSpecimenType::MultiSpanBridgeCoupon);
+        for (const auto &[key, val_pair] : spec.overrides) {
+            apply_bo_value_to_config(obj_overrides, key, val_pair.first, val_pair.second);
+
+            // For multi-span bridge coupons, mirror bridge_* overrides into per-object
+            // length-tiered bridge fields so every coupon on the plate gets its own
+            // independent per-object bridge fan speed, speed, flow, and density.
+            if (is_bridge_coupon) {
+                if (key == "bridge_fan_speed" || key == "overhang_fan_speed") {
+                    apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
+                    apply_bo_value_to_config(obj_overrides, "bridge_short_fan_speed", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_medium_fan_speed", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_long_fan_speed", val_pair.first);
+                } else if (key == "bridge_speed") {
+                    apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
+                    apply_bo_value_to_config(obj_overrides, "bridge_short_speed", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_medium_speed", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_long_speed", val_pair.first);
+                } else if (key == "bridge_flow") {
+                    apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
+                    apply_bo_value_to_config(obj_overrides, "bridge_short_flow", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_medium_flow", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_long_flow", val_pair.first);
+                } else if (key == "bridge_density") {
+                    apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
+                    apply_bo_value_to_config(obj_overrides, "bridge_short_density", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_medium_density", val_pair.first);
+                    apply_bo_value_to_config(obj_overrides, "bridge_long_density", val_pair.first);
+                }
+            }
+        }
+        mo->config.apply(obj_overrides, true);
+
+        new_objects.push_back(mo);
+    }
+
+    p->load_model_objects(new_objects, false, false);
+    update();
+    return true;
 }
 
 // ORCA: Add pattern parameter

@@ -5,7 +5,10 @@
 #include "MainFrame.hpp"
 #include "Plater.hpp"
 #include "Tab.hpp"
+#include "libslic3r/BayesianOptimizer.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/ConfigParamBridge.hpp"
+#include "libslic3r/Preset.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Utils.hpp"
@@ -16,7 +19,9 @@
 #include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace Slic3r { namespace GUI {
@@ -28,24 +33,119 @@ boost::filesystem::path session_file_path()
     return boost::filesystem::path(Slic3r::data_dir()) / "top_surface_optimizer_session.json";
 }
 
+std::vector<BoParamSpec> parse_param_specs(const nlohmann::json &j_params)
+{
+    std::vector<BoParamSpec> specs;
+    if (!j_params.is_array())
+        return specs;
+
+    specs.reserve(j_params.size());
+    for (const auto &jp : j_params) {
+        BoParamSpec s;
+        s.key        = jp.value("key", "");
+        s.label      = jp.value("label", s.key);
+        s.min_val    = jp.value("min", 0.0);
+        s.max_val    = jp.value("max", 1.0);
+        s.step       = jp.value("step", 0.0);
+        s.is_context = jp.value("isContext", false);
+
+        const std::string t = jp.value("type", "continuous");
+        if (t == "integer")
+            s.type = BoParamType::Integer;
+        else if (t == "categorical")
+            s.type = BoParamType::Categorical;
+        else
+            s.type = BoParamType::Continuous;
+
+        if (jp.contains("categories") && jp["categories"].is_array()) {
+            for (const auto &c : jp["categories"]) {
+                if (c.is_string())
+                    s.categories.push_back(c.get<std::string>());
+            }
+            if (s.type == BoParamType::Categorical && !s.categories.empty()) {
+                s.min_val = 0.0;
+                s.max_val = static_cast<double>(s.categories.size() - 1);
+            }
+        }
+        specs.push_back(std::move(s));
+    }
+    return specs;
+}
+
+std::vector<BoObservation> parse_observations(const nlohmann::json &j_obs, size_t dim)
+{
+    std::vector<BoObservation> obs;
+    if (!j_obs.is_array())
+        return obs;
+
+    obs.reserve(j_obs.size());
+    for (const auto &jo : j_obs) {
+        if (!jo.contains("x") || !jo["x"].is_array() || !jo.contains("y") || !jo["y"].is_number())
+            continue;
+        std::vector<double> x;
+        x.reserve(dim);
+        for (const auto &v : jo["x"]) {
+            if (v.is_number())
+                x.push_back(v.get<double>());
+        }
+        if (x.size() == dim)
+            obs.push_back(BoObservation{ std::move(x), jo["y"].get<double>() });
+    }
+    return obs;
+}
+
+std::vector<std::vector<double>> parse_contexts(const nlohmann::json &j_ctx)
+{
+    std::vector<std::vector<double>> ctxs;
+    if (!j_ctx.is_array())
+        return ctxs;
+    for (const auto &jc : j_ctx) {
+        if (jc.is_array()) {
+            std::vector<double> row;
+            for (const auto &v : jc)
+                if (v.is_number())
+                    row.push_back(v.get<double>());
+            if (!row.empty())
+                ctxs.push_back(std::move(row));
+        } else if (jc.is_number()) {
+            ctxs.push_back({ jc.get<double>() });
+        }
+    }
+    return ctxs;
+}
+
+nlohmann::json vec_to_named_json(const std::vector<BoParamSpec> &specs, const std::vector<double> &x)
+{
+    nlohmann::json obj = nlohmann::json::object();
+    for (size_t d = 0; d < specs.size() && d < x.size(); ++d) {
+        if (specs[d].type == BoParamType::Categorical && !specs[d].categories.empty()) {
+            const int idx = std::clamp(static_cast<int>(std::llround(x[d])), 0, static_cast<int>(specs[d].categories.size()) - 1);
+            obj[specs[d].key] = specs[d].categories[static_cast<size_t>(idx)];
+        } else {
+            obj[specs[d].key] = x[d];
+        }
+    }
+    return obj;
+}
+
 } // namespace
 
 TopSurfaceOptimizerDialog::TopSurfaceOptimizerDialog(wxWindow *parent, Plater *plater)
     : WebViewHostDialog(parent ? parent : static_cast<wxWindow*>(wxGetApp().mainframe),
                         wxID_ANY,
-                        _L("Top Surface Optimizer (Box-Behnken + Bayesian)"))
+                        _L("Universal Bayesian Parameter Studio"))
     , m_plater(plater)
 {
     create_webview("dialog/TopSurfaceOptimizer/index.html",
-                   _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
-                   wxSize(1240, 820),
-                   wxSize(960, 660));
+                   _L("Universal Bayesian Parameter Studio"),
+                   wxSize(1320, 860),
+                   wxSize(1000, 680));
 }
 
 nlohmann::json TopSurfaceOptimizerDialog::localized_strings() const
 {
     return {
-        {"title", _u8L("Top Surface Optimizer (Box-Behnken + Bayesian)")}
+        {"title", _u8L("Universal Bayesian Parameter Studio")}
     };
 }
 
@@ -81,16 +181,24 @@ void TopSurfaceOptimizerDialog::save_session_to_disk(const nlohmann::json &sessi
 nlohmann::json TopSurfaceOptimizerDialog::build_init_payload() const
 {
     double nozzle_d = 0.4;
+    DynamicPrintConfig merged_cfg;
     if (wxGetApp().preset_bundle) {
         const DynamicPrintConfig &printer_cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
         if (const auto *opt = printer_cfg.opt<ConfigOptionFloats>("nozzle_diameter"); opt && !opt->values.empty() && opt->values.front() > 0.05)
             nozzle_d = opt->values.front();
+        merged_cfg.apply(wxGetApp().preset_bundle->prints.get_edited_preset().config, true);
+        if (wxGetApp().preset_bundle->filaments.size() > 0)
+            merged_cfg.apply(wxGetApp().preset_bundle->filaments.get_edited_preset().config, true);
     }
+
+    const bool has_models = (m_plater && !m_plater->model().objects.empty());
 
     return {
         {"cmd", "init"},
         {"darkMode", wxGetApp().dark_mode()},
         {"nozzleDiameter", nozzle_d},
+        {"hasPlateModels", has_models},
+        {"tunableKeys", list_tunable_print_config_keys(&merged_cfg)},
         {"session", load_saved_session()}
     };
 }
@@ -144,21 +252,9 @@ void TopSurfaceOptimizerDialog::handle_apply_settings(const nlohmann::json &payl
             return;
 
         DynamicPrintConfig &cfg = wxGetApp().preset_bundle->prints.get_edited_preset().config;
-        cfg.set_key_value("top_surface_line_width", new ConfigOptionFloatOrPercent(lw, false));
-
-        if (auto *flow_opt = cfg.opt<ConfigOptionFloatsNullable>("top_solid_infill_flow_ratio")) {
-            std::vector<double> vals(std::max<size_t>(1, flow_opt->size()), flow);
-            cfg.set_key_value("top_solid_infill_flow_ratio", new ConfigOptionFloatsNullable(vals));
-        } else {
-            cfg.set_key_value("top_solid_infill_flow_ratio", new ConfigOptionFloatsNullable(1, flow));
-        }
-
-        if (auto *spd_opt = cfg.opt<ConfigOptionFloatsNullable>("top_surface_speed")) {
-            std::vector<double> vals(std::max<size_t>(1, spd_opt->size()), speed);
-            cfg.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable(vals));
-        } else {
-            cfg.set_key_value("top_surface_speed", new ConfigOptionFloatsNullable(1, speed));
-        }
+        apply_bo_value_to_config(cfg, "top_surface_line_width", lw);
+        apply_bo_value_to_config(cfg, "top_solid_infill_flow_ratio", flow);
+        apply_bo_value_to_config(cfg, "top_surface_speed", speed);
 
         print_tab->update_dirty();
         print_tab->reload_config();
@@ -167,6 +263,368 @@ void TopSurfaceOptimizerDialog::handle_apply_settings(const nlohmann::json &payl
         call_web_handler({
             {"cmd", "notify"},
             {"message", "Applied winning Top Surface settings to the active Process preset!"}
+        }, wxT("HandleTopSurface"));
+    });
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_init_doe(const nlohmann::json &payload)
+{
+    const auto     specs     = parse_param_specs(payload.value("params", nlohmann::json::array()));
+    const size_t   n_points  = std::clamp<size_t>(payload.value("nPoints", 13), 1, 64);
+    const uint64_t seed      = payload.value("seed", 42ULL);
+    const int      req_id    = payload.value("requestId", 0);
+
+    const auto pts = BayesianOptimizer::generate_initial_design(specs, n_points, seed);
+
+    call_web_handler({
+        {"cmd", "bo_doe_result"},
+        {"requestId", req_id},
+        {"points", pts}
+    }, wxT("HandleTopSurface"));
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_fit_and_suggest(const nlohmann::json &payload)
+{
+    const auto     specs      = parse_param_specs(payload.value("params", nlohmann::json::array()));
+    const auto     obs        = parse_observations(payload.value("observations", nlohmann::json::array()), specs.size());
+    const size_t   batch_size = std::clamp<size_t>(payload.value("batchSize", 4), 0, 16);
+    const double   expl       = std::clamp(payload.value("exploration", 0.15), 0.0, 1.0);
+    const uint64_t seed       = payload.value("seed", 42ULL);
+    const int      req_id     = payload.value("requestId", 0);
+    const auto     contexts   = parse_contexts(payload.value("fixedContexts", nlohmann::json::array()));
+    const std::string acq_str = payload.value("acquisition", "ei");
+    const BoAcquisition acq   = (acq_str == "ucb") ? BoAcquisition::UCB : BoAcquisition::ExpectedImprovement;
+    const double beta_or_xi   = (acq == BoAcquisition::UCB) ? (0.5 + 3.0 * expl) : (0.01 + 0.5 * expl);
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+
+    nlohmann::json j_suggestions = nlohmann::json::array();
+    if (batch_size > 0 && bo.is_fitted()) {
+        const auto suggs = bo.suggest_batch(batch_size, acq, beta_or_xi, contexts, seed);
+        for (const auto &s : suggs) {
+            j_suggestions.push_back({
+                {"x", s.x},
+                {"mean", s.prediction.mean},
+                {"std", s.prediction.std},
+                {"ei", s.prediction.ei},
+                {"ucb", s.prediction.ucb}
+            });
+        }
+    }
+
+    nlohmann::json j_query_preds = nlohmann::json::array();
+    if (bo.is_fitted() && payload.contains("queryPoints") && payload["queryPoints"].is_array()) {
+        for (const auto &qx : payload["queryPoints"]) {
+            std::vector<double> pt;
+            if (qx.is_array()) {
+                for (const auto &v : qx)
+                    if (v.is_number())
+                        pt.push_back(v.get<double>());
+            }
+            if (pt.size() == specs.size()) {
+                const BoPrediction p = bo.predict(pt);
+                j_query_preds.push_back({ {"mean", p.mean}, {"std", p.std} });
+            } else {
+                j_query_preds.push_back(nullptr);
+            }
+        }
+    }
+
+    nlohmann::json j_opt = nullptr;
+    if (bo.is_fitted()) {
+        std::vector<double> ctx_mid;
+        if (!contexts.empty())
+            ctx_mid = contexts[contexts.size() / 2];
+        const auto opt_x = bo.optimize_for_context(ctx_mid, seed + 17);
+        const BoPrediction opt_p = bo.predict(opt_x);
+        j_opt = {
+            {"x", opt_x},
+            {"values", vec_to_named_json(specs, opt_x)},
+            {"mean", opt_p.mean},
+            {"std", opt_p.std}
+        };
+    }
+
+    call_web_handler({
+        {"cmd", "bo_suggest_result"},
+        {"requestId", req_id},
+        {"fitted", bo.is_fitted()},
+        {"lengthscales", bo.fitted_lengthscales()},
+        {"signalStd", bo.fitted_signal_std()},
+        {"noiseStd", bo.fitted_noise_std()},
+        {"bestObservedY", bo.best_observed_y()},
+        {"predictedOptimum", j_opt},
+        {"queryPredictions", j_query_preds},
+        {"suggestions", j_suggestions}
+    }, wxT("HandleTopSurface"));
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_predict_grid(const nlohmann::json &payload)
+{
+    const auto   specs     = parse_param_specs(payload.value("params", nlohmann::json::array()));
+    const auto   obs       = parse_observations(payload.value("observations", nlohmann::json::array()), specs.size());
+    const size_t x_axis    = payload.value("xAxis", 0u);
+    const size_t y_axis    = payload.value("yAxis", 1u);
+    const size_t res       = std::clamp<size_t>(payload.value("resolution", 22u), 8u, 40u);
+    const int    req_id    = payload.value("requestId", 0);
+    const std::string cid  = payload.value("canvasId", "");
+
+    std::vector<double> anchor(specs.size(), 0.0);
+    for (size_t d = 0; d < specs.size(); ++d)
+        anchor[d] = 0.5 * (specs[d].min_val + specs[d].max_val);
+    if (payload.contains("anchor") && payload["anchor"].is_array()) {
+        for (size_t d = 0; d < specs.size() && d < payload["anchor"].size(); ++d)
+            if (payload["anchor"][d].is_number())
+                anchor[d] = payload["anchor"][d].get<double>();
+    }
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+
+    nlohmann::json grid = nlohmann::json::array();
+    if (bo.is_fitted() && x_axis < specs.size() && y_axis < specs.size()) {
+        for (size_t r = 0; r < res; ++r) {
+            // Row 0 = top (y_max), row res-1 = bottom (y_min)
+            const double uy = 1.0 - static_cast<double>(r) / static_cast<double>(res - 1);
+            const double yv = specs[y_axis].min_val + uy * (specs[y_axis].max_val - specs[y_axis].min_val);
+            nlohmann::json row = nlohmann::json::array();
+            for (size_t c = 0; c < res; ++c) {
+                const double ux = static_cast<double>(c) / static_cast<double>(res - 1);
+                const double xv = specs[x_axis].min_val + ux * (specs[x_axis].max_val - specs[x_axis].min_val);
+                std::vector<double> pt = anchor;
+                pt[x_axis] = xv;
+                pt[y_axis] = yv;
+                row.push_back(bo.predict(pt).mean);
+            }
+            grid.push_back(std::move(row));
+        }
+    }
+
+    call_web_handler({
+        {"cmd", "bo_grid_result"},
+        {"requestId", req_id},
+        {"canvasId", cid},
+        {"grid", grid}
+    }, wxT("HandleTopSurface"));
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_derive_bridge_tiers(const nlohmann::json &payload)
+{
+    const auto   specs   = parse_param_specs(payload.value("params", nlohmann::json::array()));
+    const auto   obs     = parse_observations(payload.value("observations", nlohmann::json::array()), specs.size());
+    const double s_span  = payload.value("shortSpan", 4.0);
+    const double m_span  = payload.value("mediumSpan", 12.0);
+    const double l_span  = payload.value("longSpan", 35.0);
+    const int    req_id  = payload.value("requestId", 0);
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+
+    if (!bo.is_fitted()) {
+        call_web_handler({
+            {"cmd", "notify"},
+            {"message", "Score at least 2 multi-span bridge coupons before deriving length tiers."}
+        }, wxT("HandleTopSurface"));
+        return;
+    }
+
+    const auto x_short  = bo.optimize_for_context({ s_span }, 101);
+    const auto x_medium = bo.optimize_for_context({ m_span }, 102);
+    const auto x_long   = bo.optimize_for_context({ l_span }, 103);
+
+    const BoPrediction p_short  = bo.predict(x_short);
+    const BoPrediction p_medium = bo.predict(x_medium);
+    const BoPrediction p_long   = bo.predict(x_long);
+
+    call_web_handler({
+        {"cmd", "bo_bridge_tiers_result"},
+        {"requestId", req_id},
+        {"shortTier",  { {"span", s_span}, {"x", x_short},  {"values", vec_to_named_json(specs, x_short)},  {"mean", p_short.mean},  {"std", p_short.std}  }},
+        {"mediumTier", { {"span", m_span}, {"x", x_medium}, {"values", vec_to_named_json(specs, x_medium)}, {"mean", p_medium.mean}, {"std", p_medium.std} }},
+        {"longTier",   { {"span", l_span}, {"x", x_long},   {"values", vec_to_named_json(specs, x_long)},   {"mean", p_long.mean},   {"std", p_long.std}   }}
+    }, wxT("HandleTopSurface"));
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_apply_winner(const nlohmann::json &payload)
+{
+    if (!payload.contains("overrides") || !payload["overrides"].is_array())
+        return;
+
+    struct OverrideItem {
+        std::string key;
+        double      num_val = 0.0;
+        std::string str_val;
+    };
+    std::vector<OverrideItem> items;
+    for (const auto &it : payload["overrides"]) {
+        OverrideItem o;
+        o.key     = it.value("key", "");
+        o.num_val = it.value("numValue", 0.0);
+        o.str_val = it.value("strValue", "");
+        if (!o.key.empty())
+            items.push_back(std::move(o));
+    }
+    if (items.empty())
+        return;
+
+    wxGetApp().CallAfter([this, items = std::move(items)]() {
+        if (!wxGetApp().preset_bundle)
+            return;
+
+        static const std::unordered_set<std::string> filament_keys(
+            Preset::filament_options().begin(), Preset::filament_options().end());
+
+        DynamicPrintConfig &print_cfg    = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        DynamicPrintConfig *filament_cfg = wxGetApp().preset_bundle->filaments.size() > 0
+            ? &wxGetApp().preset_bundle->filaments.get_edited_preset().config
+            : nullptr;
+
+        size_t applied_print    = 0;
+        size_t applied_filament = 0;
+
+        for (const auto &o : items) {
+            const std::string resolved = (o.key == "bridge_fan_speed") ? "overhang_fan_speed" : o.key;
+            if (filament_cfg && filament_keys.count(resolved)) {
+                if (apply_bo_value_to_config(*filament_cfg, resolved, o.num_val, o.str_val))
+                    ++applied_filament;
+            } else {
+                if (apply_bo_value_to_config(print_cfg, resolved, o.num_val, o.str_val))
+                    ++applied_print;
+            }
+        }
+
+        if (applied_print > 0) {
+            if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT)) {
+                print_tab->update_dirty();
+                print_tab->reload_config();
+                print_tab->update_changed_ui();
+            }
+        }
+        if (applied_filament > 0) {
+            if (Tab *fil_tab = wxGetApp().get_tab(Preset::TYPE_FILAMENT)) {
+                fil_tab->update_dirty();
+                fil_tab->reload_config();
+                fil_tab->update_changed_ui();
+            }
+        }
+
+        call_web_handler({
+            {"cmd", "notify"},
+            {"message", "Applied " + std::to_string(applied_print + applied_filament) + " winning parameter(s) to the active preset(s)!"}
+        }, wxT("HandleTopSurface"));
+    });
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_apply_bridge_tiers(const nlohmann::json &payload)
+{
+    const double short_max  = std::clamp(payload.value("shortMaxLen", 5.0), 0.5, 100.0);
+    const double medium_max = std::clamp(payload.value("mediumMaxLen", 20.0), short_max + 0.5, 300.0);
+
+    const nlohmann::json s_vals = payload.value("shortValues", nlohmann::json::object());
+    const nlohmann::json m_vals = payload.value("mediumValues", nlohmann::json::object());
+    const nlohmann::json l_vals = payload.value("longValues", nlohmann::json::object());
+
+    wxGetApp().CallAfter([this, short_max, medium_max, s_vals, m_vals, l_vals]() {
+        Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
+        if (!print_tab || !wxGetApp().preset_bundle)
+            return;
+
+        DynamicPrintConfig &cfg = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        apply_bo_value_to_config(cfg, "enable_length_tiered_bridges", 1.0);
+        apply_bo_value_to_config(cfg, "bridge_tier_short_max_len", short_max);
+        apply_bo_value_to_config(cfg, "bridge_tier_medium_max_len", medium_max);
+
+        auto apply_tier = [&](const std::string &prefix, const nlohmann::json &vals) {
+            if (!vals.is_object())
+                return;
+            if (vals.contains("bridge_speed") && vals["bridge_speed"].is_number())
+                apply_bo_value_to_config(cfg, "bridge_" + prefix + "_speed", vals["bridge_speed"].get<double>());
+            if (vals.contains("bridge_flow") && vals["bridge_flow"].is_number())
+                apply_bo_value_to_config(cfg, "bridge_" + prefix + "_flow", vals["bridge_flow"].get<double>());
+            if (vals.contains("bridge_density") && vals["bridge_density"].is_number())
+                apply_bo_value_to_config(cfg, "bridge_" + prefix + "_density", vals["bridge_density"].get<double>());
+            if (vals.contains("bridge_fan_speed") && vals["bridge_fan_speed"].is_number())
+                apply_bo_value_to_config(cfg, "bridge_" + prefix + "_fan_speed", vals["bridge_fan_speed"].get<double>());
+            else if (vals.contains("overhang_fan_speed") && vals["overhang_fan_speed"].is_number())
+                apply_bo_value_to_config(cfg, "bridge_" + prefix + "_fan_speed", vals["overhang_fan_speed"].get<double>());
+        };
+
+        apply_tier("short", s_vals);
+        apply_tier("medium", m_vals);
+        apply_tier("long", l_vals);
+
+        print_tab->update_dirty();
+        print_tab->reload_config();
+        print_tab->update_changed_ui();
+
+        call_web_handler({
+            {"cmd", "notify"},
+            {"message", "Enabled Length-Tiered Bridges and applied derived Short / Medium / Long tier profiles to active Process preset!"}
+        }, wxT("HandleTopSurface"));
+    });
+}
+
+void TopSurfaceOptimizerDialog::handle_bo_generate_plate(const nlohmann::json &payload)
+{
+    if (!m_plater)
+        return;
+
+    BoBatchPlateRequest req;
+    const std::string stype = payload.value("specimenType", "flat_tile");
+    if (stype == "multi_span_bridge")
+        req.specimen_type = BoSpecimenType::MultiSpanBridgeCoupon;
+    else if (stype == "clone_selected")
+        req.specimen_type = BoSpecimenType::CloneSelectedModel;
+    else
+        req.specimen_type = BoSpecimenType::FlatTile;
+
+    req.template_id   = payload.value("templateId", "top_surface");
+    req.tile_size     = std::clamp(payload.value("tileSize", 24.0), 14.0, 50.0);
+    req.tile_height   = std::clamp(payload.value("tileHeight", 2.0), 1.2, 6.0);
+    req.bridge_width  = std::clamp(payload.value("bridgeWidth", 6.0), 3.0, 20.0);
+    req.pillar_height = std::clamp(payload.value("pillarHeight", 6.0), 3.0, 20.0);
+    req.new_project   = payload.value("clearPlate", true);
+
+    if (payload.contains("bridgeSpans") && payload["bridgeSpans"].is_array() && !payload["bridgeSpans"].empty()) {
+        req.bridge_spans.clear();
+        for (const auto &sv : payload["bridgeSpans"]) {
+            if (sv.is_number())
+                req.bridge_spans.push_back(std::clamp(sv.get<double>(), 2.0, 120.0));
+        }
+    }
+
+    if (payload.contains("specimens") && payload["specimens"].is_array()) {
+        for (const auto &js : payload["specimens"]) {
+            BoBatchSpecimen sp;
+            sp.id    = js.value("id", static_cast<int>(req.specimens.size() + 1));
+            sp.batch = js.value("batch", 1);
+            sp.label = js.value("label", "");
+            if (js.contains("overrides") && js["overrides"].is_array()) {
+                for (const auto &ov : js["overrides"]) {
+                    const std::string k = ov.value("key", "");
+                    if (!k.empty())
+                        sp.overrides.push_back({ k, { ov.value("numValue", 0.0), ov.value("strValue", "") } });
+                }
+            }
+            req.specimens.push_back(std::move(sp));
+        }
+    }
+
+    if (req.specimens.empty())
+        return;
+
+    Plater *plater = m_plater;
+    wxGetApp().CallAfter([this, plater, req = std::move(req)]() {
+        if (!plater)
+            return;
+        std::string err;
+        const bool ok = plater->calib_bayesian_batch(req, &err);
+        call_web_handler({
+            {"cmd", "notify"},
+            {"message", ok
+                ? ("Placed " + std::to_string(req.specimens.size()) + " labeled calibration specimen(s) on the build plate. Slice and print!")
+                : ("Could not place specimens: " + err)}
         }, wxT("HandleTopSurface"));
     });
 }
@@ -189,6 +647,20 @@ void TopSurfaceOptimizerDialog::on_script_message(const nlohmann::json &payload)
         handle_generate_plate(payload);
     } else if (cmd == "apply_settings") {
         handle_apply_settings(payload);
+    } else if (cmd == "bo_init_doe") {
+        handle_bo_init_doe(payload);
+    } else if (cmd == "bo_fit_and_suggest") {
+        handle_bo_fit_and_suggest(payload);
+    } else if (cmd == "bo_predict_grid") {
+        handle_bo_predict_grid(payload);
+    } else if (cmd == "bo_derive_bridge_tiers") {
+        handle_bo_derive_bridge_tiers(payload);
+    } else if (cmd == "bo_apply_winner") {
+        handle_bo_apply_winner(payload);
+    } else if (cmd == "bo_apply_bridge_tiers") {
+        handle_bo_apply_bridge_tiers(payload);
+    } else if (cmd == "bo_generate_plate") {
+        handle_bo_generate_plate(payload);
     } else if (cmd == "close") {
         wxGetApp().CallAfter([this]() {
             if (IsModal())

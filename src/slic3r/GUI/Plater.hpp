@@ -98,6 +98,7 @@ namespace GUI {
 class SyncAmsInfoDialog;
 class MainFrame;
 struct TopSurfaceTileSpec;
+struct BoBatchPlateRequest;
 class ConfigOptionsGroup;
 class ObjectSettings;
 class ObjectLayers;
@@ -411,6 +412,7 @@ public:
     //ORCA: Add pattern parameter to calib_flowrate
     void calib_flowrate(bool is_linear, int pass, InfillPattern pattern = ipArchimedeanChords);
     void calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tiles, double tile_size, double tile_height, bool new_proj = true);
+    bool calib_bayesian_batch(const BoBatchPlateRequest& req, std::string* error_out = nullptr);
     void calib_temp(const Calib_Params& params);
     void calib_max_vol_speed(const Calib_Params& params);
     void calib_retraction(const Calib_Params& params);

@@ -1,0 +1,339 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include "libslic3r/BayesianOptimizer.hpp"
+#include "libslic3r/Config.hpp"
+#include "libslic3r/ConfigParamBridge.hpp"
+#include "libslic3r/PrintConfig.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+using namespace Slic3r;
+
+TEST_CASE("BayesianOptimizer: dimension-adaptive DoE (1D, 2D CCD, 3D Box-Behnken, 6D Sobol)", "[BayesianOptimizer]")
+{
+    // 1D stratified uniform grid
+    {
+        std::vector<BoParamSpec> specs = {
+            { "x0", "X0", BoParamType::Continuous, 10.0, 50.0, 0.0, {}, false }
+        };
+        auto pts = BayesianOptimizer::generate_initial_design(specs, 5, 123);
+        REQUIRE(pts.size() == 5);
+        for (const auto &p : pts) {
+            REQUIRE(p.size() == 1);
+            CHECK(p[0] >= 10.0);
+            CHECK(p[0] <= 50.0);
+        }
+        CHECK_THAT(pts.front()[0], Catch::Matchers::WithinAbs(10.0, 1e-6));
+        CHECK_THAT(pts.back()[0], Catch::Matchers::WithinAbs(50.0, 1e-6));
+    }
+
+    // 2D Central Composite Design (9 points)
+    {
+        std::vector<BoParamSpec> specs = {
+            { "x0", "X0", BoParamType::Continuous, 0.2, 0.6, 0.01, {}, false },
+            { "x1", "X1", BoParamType::Integer,    20.0, 100.0, 5.0, {}, false }
+        };
+        auto pts = BayesianOptimizer::generate_initial_design(specs, 9, 42);
+        REQUIRE(pts.size() == 9);
+        for (const auto &p : pts) {
+            REQUIRE(p.size() == 2);
+            CHECK(p[0] >= 0.2 - 1e-9);
+            CHECK(p[0] <= 0.6 + 1e-9);
+            CHECK(p[1] >= 20.0);
+            CHECK(p[1] <= 100.0);
+            CHECK(std::abs(p[1] - std::round(p[1])) < 1e-9);
+        }
+    }
+
+    // 3D exact Box-Behnken (13 points)
+    {
+        std::vector<BoParamSpec> specs = {
+            { "lw",    "Line Width", BoParamType::Continuous, 0.28, 0.44, 0.01, {}, false },
+            { "flow",  "Flow",       BoParamType::Continuous, 0.86, 1.06, 0.01, {}, false },
+            { "speed", "Speed",      BoParamType::Integer,    30.0, 150.0, 5.0, {}, false }
+        };
+        auto pts = BayesianOptimizer::generate_initial_design(specs, 13, 99);
+        REQUIRE(pts.size() == 13);
+        // Last point is the center point
+        CHECK_THAT(pts.back()[0], Catch::Matchers::WithinAbs(0.36, 1e-6));
+        CHECK_THAT(pts.back()[1], Catch::Matchers::WithinAbs(0.96, 1e-6));
+        CHECK_THAT(pts.back()[2], Catch::Matchers::WithinAbs(90.0, 1e-6));
+    }
+
+    // 6D Sobol: deterministic for fixed seed, strictly within bounds
+    {
+        std::vector<BoParamSpec> specs;
+        for (int i = 0; i < 6; ++i)
+            specs.push_back({ "p" + std::to_string(i), "P", BoParamType::Continuous, -2.0 + i, 5.0 + i, 0.0, {}, false });
+
+        auto pts_a = BayesianOptimizer::generate_initial_design(specs, 16, 777);
+        auto pts_b = BayesianOptimizer::generate_initial_design(specs, 16, 777);
+        REQUIRE(pts_a.size() == 16);
+        REQUIRE(pts_a == pts_b);
+        for (const auto &p : pts_a) {
+            REQUIRE(p.size() == 6);
+            for (size_t d = 0; d < 6; ++d) {
+                CHECK(p[d] >= specs[d].min_val - 1e-9);
+                CHECK(p[d] <= specs[d].max_val + 1e-9);
+            }
+        }
+    }
+}
+
+TEST_CASE("BayesianOptimizer: 4D ARD Matern-5/2 lengthscales and optimization convergence", "[BayesianOptimizer]")
+{
+    // True optimum at x0 = 0.72, x1 = 0.30; x2 and x3 are completely irrelevant.
+    auto objective = [](const std::vector<double> &x) -> double {
+        const double d0 = x[0] - 0.72;
+        const double d1 = x[1] - 0.30;
+        return 10.0 * std::exp(-6.0 * (d0 * d0 + d1 * d1));
+    };
+
+    std::vector<BoParamSpec> specs = {
+        { "x0", "Relevant 0",   BoParamType::Continuous, 0.0, 1.0, 0.0, {}, false },
+        { "x1", "Relevant 1",   BoParamType::Continuous, 0.0, 1.0, 0.0, {}, false },
+        { "x2", "Irrelevant 2", BoParamType::Continuous, 0.0, 1.0, 0.0, {}, false },
+        { "x3", "Irrelevant 3", BoParamType::Continuous, 0.0, 1.0, 0.0, {}, false }
+    };
+
+    BayesianOptimizer bo(specs);
+
+    // Start with 10 initial Sobol points, then run 10 sequential BO steps (20 total evals).
+    std::vector<BoObservation> obs;
+    for (const auto &pt : BayesianOptimizer::generate_initial_design(specs, 10, 101))
+        obs.push_back({ pt, objective(pt) });
+
+    double best_y = -1e9;
+    for (const auto &o : obs)
+        best_y = std::max(best_y, o.y);
+
+    for (int step = 0; step < 10; ++step) {
+        bo.fit(obs);
+        REQUIRE(bo.is_fitted());
+        auto next = bo.suggest_batch(1, BoAcquisition::ExpectedImprovement, 0.01, {}, 200 + step);
+        REQUIRE(next.size() == 1);
+        const double y = objective(next[0].x);
+        obs.push_back({ next[0].x, y });
+        best_y = std::max(best_y, y);
+    }
+
+    // Final fit on all 20 observations
+    bo.fit(obs);
+    const auto &ell = bo.fitted_lengthscales();
+    REQUIRE(ell.size() == 4);
+
+    // Irrelevant dimensions (2, 3) must have larger ARD lengthscales than relevant dimensions (0, 1).
+    const double max_rel   = std::max(ell[0], ell[1]);
+    const double min_irrel = std::min(ell[2], ell[3]);
+    CHECK(min_irrel > max_rel);
+
+    // BO must converge close to the global maximum (10.0) within 20 evaluations.
+    CHECK(best_y > 9.0);
+}
+
+TEST_CASE("BayesianOptimizer: Cholesky numerical resilience on duplicates and constant y", "[BayesianOptimizer]")
+{
+    std::vector<BoParamSpec> specs = {
+        { "a", "A", BoParamType::Continuous, 0.0, 10.0, 0.0, {}, false },
+        { "b", "B", BoParamType::Continuous, 0.0, 10.0, 0.0, {}, false }
+    };
+
+    // Case 1: Duplicate identical x observations with constant y
+    {
+        BayesianOptimizer bo(specs);
+        std::vector<BoObservation> obs = {
+            { { 5.0, 5.0 }, 7.0 },
+            { { 5.0, 5.0 }, 7.0 },
+            { { 5.0, 5.0 }, 7.0 },
+            { { 5.0, 5.0 }, 7.0 },
+            { { 5.0, 5.0 }, 7.0 }
+        };
+        bo.fit(obs);
+        REQUIRE(bo.is_fitted());
+
+        const BoPrediction p = bo.predict({ 2.5, 7.5 });
+        CHECK(std::isfinite(p.mean));
+        CHECK(std::isfinite(p.std));
+        CHECK(std::isfinite(p.ei));
+        CHECK(std::isfinite(p.ucb));
+        CHECK(p.std >= 0.0);
+
+        auto batch = bo.suggest_batch(3, BoAcquisition::ExpectedImprovement, 0.01, {}, 7);
+        REQUIRE(batch.size() == 3);
+        for (const auto &s : batch) {
+            CHECK(std::isfinite(s.x[0]));
+            CHECK(std::isfinite(s.x[1]));
+            CHECK(std::isfinite(s.prediction.mean));
+            CHECK(std::isfinite(s.prediction.std));
+        }
+    }
+
+    // Case 2: Duplicate identical x with different y (noisy repeats)
+    {
+        BayesianOptimizer bo(specs);
+        std::vector<BoObservation> obs = {
+            { { 1.0, 2.0 }, 3.0 },
+            { { 1.0, 2.0 }, 5.0 },
+            { { 8.0, 7.0 }, 9.0 },
+            { { 8.0, 7.0 }, 8.5 },
+            { { 4.0, 4.0 }, 6.0 }
+        };
+        bo.fit(obs);
+        REQUIRE(bo.is_fitted());
+        const BoPrediction p = bo.predict({ 8.0, 7.0 });
+        CHECK(std::isfinite(p.mean));
+        CHECK(std::isfinite(p.std));
+        CHECK(p.mean > 6.5);
+    }
+}
+
+TEST_CASE("BayesianOptimizer: Contextual BO multi-span bridge parameter recovery", "[BayesianOptimizer]")
+{
+    // Ground truth f(speed, flow | span):
+    //   span = 4 mm  -> optimal (speed = 80, flow = 1.02)
+    //   span = 40 mm -> optimal (speed = 28, flow = 0.85)
+    auto bridge_quality = [](double speed, double flow, double span) -> double {
+        const double t          = std::clamp((span - 4.0) / (40.0 - 4.0), 0.0, 1.0);
+        const double opt_speed  = 80.0 * (1.0 - t) + 28.0 * t;
+        const double opt_flow   = 1.02 * (1.0 - t) + 0.85 * t;
+        const double ds         = (speed - opt_speed) / 25.0;
+        const double df         = (flow - opt_flow) / 0.08;
+        return 10.0 * std::exp(-0.5 * (ds * ds + df * df));
+    };
+
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",   "Bridge Speed", BoParamType::Continuous, 15.0, 100.0, 1.0,  {}, false },
+        { "bridge_flow",    "Bridge Flow",  BoParamType::Continuous, 0.75, 1.15,  0.01, {}, false },
+        { "bridge_span_mm", "Bridge Span",  BoParamType::Continuous, 4.0,  50.0,  0.0,  {}, true  }
+    };
+
+    const std::vector<double> coupon_spans = { 5.0, 15.0, 30.0, 50.0 };
+    const std::vector<std::vector<double>> fixed_contexts = { { 5.0 }, { 15.0 }, { 30.0 }, { 50.0 } };
+
+    // Feed 12 simulated 4-span coupons (48 observations): 8 initial DoE + 4 contextual BO coupons.
+    std::vector<BoObservation> obs;
+    auto init_coupons = BayesianOptimizer::generate_initial_design(specs, 8, 55);
+    for (const auto &c : init_coupons) {
+        for (double span : coupon_spans) {
+            obs.push_back({ { c[0], c[1], span }, bridge_quality(c[0], c[1], span) });
+        }
+    }
+
+    BayesianOptimizer bo(specs);
+    for (int round = 0; round < 2; ++round) {
+        bo.fit(obs);
+        auto next_coupons = bo.suggest_batch(2, BoAcquisition::ExpectedImprovement, 0.02, fixed_contexts, 900 + round);
+        REQUIRE(next_coupons.size() == 2);
+        for (const auto &sug : next_coupons) {
+            for (double span : coupon_spans) {
+                obs.push_back({ { sug.x[0], sug.x[1], span }, bridge_quality(sug.x[0], sug.x[1], span) });
+            }
+        }
+    }
+
+    REQUIRE(obs.size() == 48);
+    bo.fit(obs);
+
+    const auto opt_short = bo.optimize_for_context({ 4.0 }, 11);
+    const auto opt_long  = bo.optimize_for_context({ 40.0 }, 12);
+    REQUIRE(opt_short.size() == 3);
+    REQUIRE(opt_long.size() == 3);
+
+    // Short span (4 mm) must recover high speed (~80) & high flow (~1.02).
+    // Long span (40 mm) must recover low speed (~28) & low flow (~0.85).
+    CHECK(opt_short[0] > 60.0);
+    CHECK(opt_short[1] > 0.96);
+    CHECK(opt_long[0] < 45.0);
+    CHECK(opt_long[1] < 0.92);
+    CHECK(opt_short[0] > opt_long[0] + 25.0);
+    CHECK(opt_short[1] > opt_long[1] + 0.08);
+}
+
+TEST_CASE("ConfigParamBridge: apply_bo_value_to_config round-trips all option types and handles unknown keys", "[BayesianOptimizer]")
+{
+    DynamicPrintConfig cfg;
+
+    // coFloat
+    REQUIRE(apply_bo_value_to_config(cfg, "bridge_flow", 0.92));
+    CHECK_THAT(cfg.opt_float("bridge_flow"), Catch::Matchers::WithinAbs(0.92, 1e-6));
+
+    // coPercent
+    REQUIRE(apply_bo_value_to_config(cfg, "bridge_density", 95.0));
+    {
+        const auto *opt = cfg.opt<ConfigOptionPercent>("bridge_density");
+        REQUIRE(opt != nullptr);
+        CHECK_THAT(opt->value, Catch::Matchers::WithinAbs(95.0, 1e-6));
+    }
+
+    // coFloatOrPercent
+    REQUIRE(apply_bo_value_to_config(cfg, "top_surface_line_width", 0.38));
+    {
+        const auto *opt = cfg.opt<ConfigOptionFloatOrPercent>("top_surface_line_width");
+        REQUIRE(opt != nullptr);
+        CHECK_THAT(opt->value, Catch::Matchers::WithinAbs(0.38, 1e-6));
+        CHECK_FALSE(opt->percent);
+    }
+
+    // coFloats (non-nullable)
+    REQUIRE(apply_bo_value_to_config(cfg, "nozzle_diameter", 0.6));
+    {
+        const auto *opt = cfg.opt<ConfigOptionFloats>("nozzle_diameter");
+        REQUIRE(opt != nullptr);
+        REQUIRE(!opt->empty());
+        CHECK_THAT(opt->get_at(0), Catch::Matchers::WithinAbs(0.6, 1e-6));
+    }
+
+    // coFloatsNullable
+    REQUIRE(apply_bo_value_to_config(cfg, "top_solid_infill_flow_ratio", 0.96));
+    {
+        const auto *opt = cfg.opt<ConfigOptionFloatsNullable>("top_solid_infill_flow_ratio");
+        REQUIRE(opt != nullptr);
+        REQUIRE(!opt->empty());
+        CHECK_THAT(opt->get_at(0), Catch::Matchers::WithinAbs(0.96, 1e-6));
+    }
+
+    // coFloatsOrPercentsNullable
+    REQUIRE(apply_bo_value_to_config(cfg, "overhang_3_4_speed", 35.0));
+    {
+        const auto *opt = cfg.opt<ConfigOptionFloatsOrPercentsNullable>("overhang_3_4_speed");
+        REQUIRE(opt != nullptr);
+        REQUIRE(!opt->empty());
+        CHECK_THAT(opt->get_at(0).value, Catch::Matchers::WithinAbs(35.0, 1e-6));
+    }
+
+    // coInt
+    REQUIRE(apply_bo_value_to_config(cfg, "top_shell_layers", 6.0));
+    CHECK(cfg.opt_int("top_shell_layers") == 6);
+
+    // coInts (alias bridge_fan_speed -> overhang_fan_speed)
+    REQUIRE(apply_bo_value_to_config(cfg, "bridge_fan_speed", 85.0));
+    {
+        const auto *opt = cfg.opt<ConfigOptionInts>("overhang_fan_speed");
+        REQUIRE(opt != nullptr);
+        REQUIRE(!opt->empty());
+        CHECK(opt->get_at(0) == 85);
+    }
+
+    // coBool
+    REQUIRE(apply_bo_value_to_config(cfg, "enable_length_tiered_bridges", 1.0));
+    CHECK(cfg.opt_bool("enable_length_tiered_bridges") == true);
+
+    // coEnum (by string and by index)
+    REQUIRE(apply_bo_value_to_config(cfg, "top_surface_pattern", 0.0, "monotonicline"));
+    CHECK(cfg.opt_enum<InfillPattern>("top_surface_pattern") == ipMonotonicLine);
+
+    REQUIRE(apply_bo_value_to_config(cfg, "ironing_type", 0.0, "top"));
+    CHECK(cfg.opt_enum<IroningType>("ironing_type") == IroningType::TopSurfaces);
+
+    // Unknown key & non-finite value must fail gracefully without throwing
+    CHECK_FALSE(apply_bo_value_to_config(cfg, "nonexistent_orca_param_xyz", 1.0));
+    CHECK_FALSE(apply_bo_value_to_config(cfg, "bridge_flow", std::numeric_limits<double>::quiet_NaN()));
+
+    // list_tunable_print_config_keys returns populated metadata
+    const nlohmann::json catalog = list_tunable_print_config_keys(&cfg);
+    REQUIRE(catalog.is_array());
+    CHECK(catalog.size() > 50);
+}

@@ -3,17 +3,24 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Top Surface Optimizer (Box-Behnken + Bayesian)</title>
+    <title>Universal Bayesian Parameter Studio</title>
     <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 <div class="app-shell">
     <div class="topbar">
         <div class="topbar-title">
-            <h1>Top Surface Optimizer &mdash; Box-Behnken RSM &rarr; Bayesian GP</h1>
-            <span>Optimize Top Surface Line Width, Flow Ratio, and Speed together for near-ironed surfaces without ironing time penalty</span>
+            <h1>Universal Bayesian Parameter Studio &mdash; C++ ARD Mat&eacute;rn-5/2 GP</h1>
+            <span id="template-subtitle">N-dimensional mixed-type &amp; contextual Bayesian optimization for any OrcaSlicer print parameter</span>
         </div>
         <div class="topbar-actions">
+            <select id="template-select" style="width:230px;" title="Select calibration template">
+                <option value="top_surface">Top Surface Quality (3D Box-Behnken)</option>
+                <option value="multi_bridge">Multi-Length Bridges (Contextual BO)</option>
+                <option value="ironing">Ironing (Flow &times; Speed &times; Spacing)</option>
+                <option value="overhangs">Overhangs (Speed &times; Fan)</option>
+                <option value="custom">Custom (Any PrintConfig Parameters)</option>
+            </select>
             <button id="btn-export-json" title="Export session JSON">Export JSON</button>
             <button id="btn-reset" class="danger" title="Clear all samples and start over">Reset</button>
             <button id="btn-apply-best" class="primary" disabled>Apply Best to Preset</button>
@@ -21,89 +28,124 @@
     </div>
 
     <div class="main-grid">
-        <!-- LEFT COLUMN: Step 1 Design Space + Step 3 Bayesian Controls + Plate Map -->
+        <!-- LEFT COLUMN: Design Space + Specimen + BO Controls + Plate Map -->
         <div class="left-col">
             <div class="card">
                 <h2>
-                    <span>1. Design Space (3 Interacting Factors)</span>
+                    <span>1. Design Space (<span id="dim-count">3</span> Factors)</span>
                     <span class="badge" id="nozzle-badge">0.40 mm nozzle</span>
                 </h2>
-                <div class="form-grid">
-                    <div class="hdr">Parameter</div>
-                    <div class="hdr">Min</div>
-                    <div class="hdr">Max</div>
 
-                    <div>Top line width (mm)</div>
-                    <input type="number" id="lw-min" step="0.01" value="0.28" />
-                    <input type="number" id="lw-max" step="0.01" value="0.44" />
-
-                    <div>Top flow ratio</div>
-                    <input type="number" id="fl-min" step="0.01" value="0.86" />
-                    <input type="number" id="fl-max" step="0.01" value="1.06" />
-
-                    <div>Top speed (mm/s)</div>
-                    <input type="number" id="sp-min" step="5" value="30" />
-                    <input type="number" id="sp-max" step="5" value="150" />
+                <!-- Custom Parameter Picker (shown in Custom template or anytime user adds params) -->
+                <div id="custom-picker-box" class="picker-box" style="display:none;">
+                    <div class="row" style="margin-top:0;">
+                        <input type="text" id="param-search" placeholder="Search PrintConfig keys (e.g. retraction, flow, speed)..." />
+                    </div>
+                    <div class="picker-results" id="param-results"></div>
                 </div>
 
-                <div class="row">
+                <div class="param-list" id="param-list"></div>
+
+                <div id="context-badge-row" class="hint" style="display:none;color:#60a5fa;">
+                    Contextual axis: <b>bridge_span_mm</b> &isin; <span id="context-spans-label">{5, 15, 30, 50} mm</span> (scored per span on each coupon).
+                </div>
+
+                <!-- Specimen Generator Controls -->
+                <div class="row between" style="margin-top:10px;">
+                    <label style="font-size:11px;color:var(--muted);">Specimen</label>
+                    <select id="specimen-select" style="width:205px;">
+                        <option value="flat_tile">Flat Tile (with embossed ID)</option>
+                        <option value="multi_span_bridge">Multi-Span Bridge Coupon</option>
+                        <option value="clone_selected">Clone Selected Model on Plate</option>
+                    </select>
+                </div>
+
+                <div id="flat-tile-opts" class="row">
                     <label style="font-size:11px;color:var(--muted);flex:1;">Tile size (mm)</label>
-                    <input type="number" id="tile-size" value="24" min="14" max="50" step="1" style="width:72px;" />
+                    <input type="number" id="tile-size" value="24" min="14" max="50" step="1" style="width:68px;" />
                     <label style="font-size:11px;color:var(--muted);">Height</label>
-                    <input type="number" id="tile-height" value="2.0" min="1.2" max="5.0" step="0.2" style="width:68px;" />
+                    <input type="number" id="tile-height" value="2.0" min="1.2" max="6.0" step="0.2" style="width:64px;" />
+                </div>
+
+                <div id="bridge-coupon-opts" class="row" style="display:none;">
+                    <label style="font-size:11px;color:var(--muted);flex:1;">Spans (mm)</label>
+                    <input type="text" id="bridge-spans-input" value="5, 15, 30, 50" style="width:130px;" />
+                    <label style="font-size:11px;color:var(--muted);">Width</label>
+                    <input type="number" id="bridge-width-input" value="6" min="3" max="20" step="1" style="width:52px;" />
                 </div>
 
                 <div class="row">
-                    <button id="btn-gen-bb" class="primary" style="flex:1;">Generate 13 Box-Behnken Tiles on Plate</button>
+                    <label style="font-size:11px;color:var(--muted);">Initial DoE points</label>
+                    <input type="number" id="doe-count" value="13" min="4" max="32" step="1" style="width:64px;" />
+                    <button id="btn-gen-doe" class="primary" style="flex:1;">Generate Initial Batch on Plate</button>
                 </div>
-                <div class="hint">
-                    Box-Behnken samples 12 edge midpoints + 1 center (13 tiles instead of 27 full-factorial) to capture all linear, curved, and 2-way interaction effects (e.g. Line Width &times; Flow).
+                <div class="hint" id="doe-hint">
+                    Dimension-adaptive DoE: 1D grid, 2D CCD, 3D Box-Behnken (13 pts), &ge;4D Sobol low-discrepancy.
                 </div>
             </div>
 
             <div class="card">
                 <h2>
-                    <span>3. Bayesian Optimization (GP-Minimize)</span>
-                    <span class="badge badge-blue">High Exploitation</span>
+                    <span>3. C++ Bayesian Optimization</span>
+                    <span class="badge badge-blue">Kriging Believer</span>
                 </h2>
                 <div class="row between">
-                    <label style="font-size:12px;">Next batch size</label>
-                    <select id="bo-batch-size" style="width:90px;">
-                        <option value="3">3 tiles</option>
-                        <option value="4" selected>4 tiles</option>
-                        <option value="5">5 tiles</option>
+                    <label style="font-size:12px;">Acquisition</label>
+                    <select id="bo-acq" style="width:155px;">
+                        <option value="ei" selected>Expected Improvement</option>
+                        <option value="ucb">Upper Confidence (UCB)</option>
                     </select>
                 </div>
                 <div class="row between">
-                    <label style="font-size:12px;">Exploitation &harr; Exploration</label>
+                    <label style="font-size:12px;">Next batch size</label>
+                    <select id="bo-batch-size" style="width:105px;">
+                        <option value="2">2 specimens</option>
+                        <option value="3">3 specimens</option>
+                        <option value="4" selected>4 specimens</option>
+                        <option value="5">5 specimens</option>
+                        <option value="6">6 specimens</option>
+                    </select>
+                </div>
+                <div class="row between">
+                    <label style="font-size:12px;">Exploit &harr; Explore</label>
                     <input type="range" id="bo-exploration" min="0" max="1" step="0.05" value="0.15" style="width:125px;" />
-                    <span id="bo-exp-label" style="font-size:11px;width:40px;text-align:right;">0.15</span>
+                    <span id="bo-exp-label" style="font-size:11px;width:36px;text-align:right;">0.15</span>
                 </div>
                 <div class="row">
                     <button id="btn-suggest-bo" class="secondary" style="flex:1;" disabled>Suggest &amp; Place Next Bayesian Batch</button>
                 </div>
-                <div class="hint">
-                    After scoring Batch 1, the Gaussian Process (Mat&eacute;rn 5/2 + Expected Improvement) focuses tightly on the highest-scoring cluster. Repeat 1&ndash;2 rounds until you hit 9&ndash;10/10!
+            </div>
+
+            <!-- Contextual Bridge Tiers Card (shown in multi_bridge template) -->
+            <div class="card" id="bridge-tiers-card" style="display:none;">
+                <h2>
+                    <span>Contextual Bridge Tier Derivation</span>
+                    <span class="badge">3 Tiers</span>
+                </h2>
+                <div class="hint" style="margin-top:0;margin-bottom:8px;">
+                    Queries <code>argmax<sub>x</sub> &mu;(x, span)</code> on the fitted Contextual GP at Short (4 mm), Medium (12 mm), and Long (35 mm) spans.
+                </div>
+                <div id="derived-tiers-summary" class="tiers-summary">Score at least 2 multi-span coupons, then click Derive.</div>
+                <div class="row">
+                    <button id="btn-derive-tiers" style="flex:1;" disabled>Derive Optimal Tiers</button>
+                    <button id="btn-apply-tiers" class="primary" style="flex:1;" disabled>Apply All 3 Bridge Tiers</button>
                 </div>
             </div>
 
             <div class="card">
                 <h2>
-                    <span>Plate Layout Map (Front-Left = #1)</span>
-                    <button id="btn-reprint-batch" style="padding:3px 8px;font-size:11px;" disabled>Send Latest Batch to Plate</button>
+                    <span>Plate Layout Map</span>
+                    <button id="btn-reprint-batch" style="padding:3px 8px;font-size:11px;" disabled>Send Latest Batch</button>
                 </h2>
                 <div class="plate-map" id="plate-map"></div>
-                <div class="hint">
-                    Tiles are arranged front-to-back, left-to-right matching object names <code>TSO_01 ... TSO_13</code> with ironing disabled and per-object top-surface overrides.
-                </div>
             </div>
         </div>
 
-        <!-- RIGHT COLUMN: KPIs + Scoring Table + 2D Contour Surfaces -->
+        <!-- RIGHT COLUMN: KPIs + Scoring Table + ARD Importance + 2D GP Heatmaps -->
         <div class="right-col">
             <div class="stats-strip">
                 <div class="stat-box">
-                    <div class="lbl">Scored / Total</div>
+                    <div class="lbl">Scored Obs</div>
                     <div class="val" id="kpi-scored">0 / 0</div>
                 </div>
                 <div class="stat-box">
@@ -111,63 +153,48 @@
                     <div class="val" id="kpi-best">&mdash;</div>
                 </div>
                 <div class="stat-box">
-                    <div class="lbl">RSM Fit (R&sup2;)</div>
-                    <div class="val" id="kpi-r2">&mdash;</div>
+                    <div class="lbl">GP Noise (&sigma;<sub>n</sub>)</div>
+                    <div class="val" id="kpi-noise">&mdash;</div>
                 </div>
                 <div class="stat-box">
-                    <div class="lbl">Predicted Optimum</div>
-                    <div class="val" id="kpi-opt" style="font-size:12px;">&mdash;</div>
+                    <div class="lbl">GP Predicted Optimum</div>
+                    <div class="val" id="kpi-opt" style="font-size:11px;">&mdash;</div>
                 </div>
             </div>
 
             <div class="card">
                 <h2>
-                    <span>2. Score Printed Samples (1 = delamination / rough &rarr; 10 = ironed-smooth)</span>
-                    <span class="badge" id="interaction-badge">Awaiting scores</span>
+                    <span>2. Score Printed Specimens (1 = failed / rough &rarr; 10 = ideal)</span>
+                    <span class="badge" id="ard-badge">Awaiting scores</span>
                 </h2>
                 <div class="table-wrap">
                     <table>
-                        <thead>
-                            <tr>
-                                <th>#</th>
-                                <th>Batch</th>
-                                <th>Width (mm)</th>
-                                <th>Flow</th>
-                                <th>Speed (mm/s)</th>
-                                <th>GP Pred</th>
-                                <th>Score (1&ndash;10)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="samples-tbody">
-                            <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px;">Click <b>Generate 13 Box-Behnken Tiles on Plate</b> to begin.</td></tr>
-                        </tbody>
+                        <thead id="samples-thead"></thead>
+                        <tbody id="samples-tbody"></tbody>
                     </table>
                 </div>
             </div>
 
             <div class="card">
                 <h2>
-                    <span>Response Surface &amp; GP Quality Heatmaps (Fixed at Best Point)</span>
-                    <select id="heatmap-model" style="width:155px;">
-                        <option value="gp" selected>Gaussian Process (GP)</option>
-                        <option value="rsm">Quadratic RSM</option>
-                    </select>
+                    <span>C++ ARD Mat&eacute;rn-5/2 GP Response Slices (Fixed at Best Point)</span>
+                    <span id="ard-ells" style="font-size:11px;color:var(--muted);"></span>
                 </h2>
                 <div class="contours-grid">
                     <div class="contour-card">
-                        <div class="ctitle">Line Width vs Flow</div>
-                        <canvas id="cv-wf" width="180" height="180"></canvas>
-                        <div class="caxes" id="ax-wf">X: Width &bull; Y: Flow</div>
+                        <div class="ctitle" id="ct-0">Slice 1</div>
+                        <canvas id="cv-0" width="180" height="180"></canvas>
+                        <div class="caxes" id="ax-0"></div>
                     </div>
                     <div class="contour-card">
-                        <div class="ctitle">Line Width vs Speed</div>
-                        <canvas id="cv-ws" width="180" height="180"></canvas>
-                        <div class="caxes" id="ax-ws">X: Width &bull; Y: Speed</div>
+                        <div class="ctitle" id="ct-1">Slice 2</div>
+                        <canvas id="cv-1" width="180" height="180"></canvas>
+                        <div class="caxes" id="ax-1"></div>
                     </div>
                     <div class="contour-card">
-                        <div class="ctitle">Flow vs Speed</div>
-                        <canvas id="cv-fs" width="180" height="180"></canvas>
-                        <div class="caxes" id="ax-fs">X: Flow &bull; Y: Speed</div>
+                        <div class="ctitle" id="ct-2">Slice 3</div>
+                        <canvas id="cv-2" width="180" height="180"></canvas>
+                        <div class="caxes" id="ax-2"></div>
                     </div>
                 </div>
             </div>
@@ -175,12 +202,11 @@
     </div>
 
     <div class="status-bar">
-        <span id="status-msg">Ready. Configure your 3-factor design space and generate Batch 1 (13 Box-Behnken tiles).</span>
-        <span>Method: Box-Behnken RSM &rarr; Bayesian GP-Minimize</span>
+        <span id="status-msg">Ready. Select a template or custom parameters and generate Batch 1 on the build plate.</span>
+        <span>Engine: libslic3r::BayesianOptimizer (C++17 + Eigen ARD Mat&eacute;rn-5/2)</span>
     </div>
 </div>
 
-<script src="optimizer_math.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

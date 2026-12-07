@@ -300,3 +300,61 @@ td input.score-input {
     display: flex;
     justify-content: space-between;
 }
+
+.param-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 6px;
+}
+.param-row {
+    display: grid;
+    grid-template-columns: 1fr 64px 64px 24px;
+    gap: 5px;
+    align-items: center;
+    font-size: 11px;
+}
+.param-row .plabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.param-row .rm-btn {
+    padding: 2px 5px;
+    font-size: 11px;
+    color: var(--danger);
+}
+.picker-box {
+    margin-bottom: 8px;
+}
+.picker-results {
+    max-height: 110px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    margin-top: 4px;
+    background: var(--panel-alt);
+}
+.picker-item {
+    padding: 4px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+}
+.picker-item:hover {
+    background: rgba(0, 174, 66, 0.16);
+}
+.tiers-summary {
+    font-size: 11px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 7px 8px;
+    line-height: 1.5;
+}
+td input.score-input.compact {
+    width: 50px;
+    padding: 3px 4px;
+}

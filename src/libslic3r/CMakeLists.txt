@@ -361,6 +361,10 @@ set(lisbslic3r_sources
     LayerRegion.cpp
     BridgeTierPartition.hpp
     BridgeTierPartition.cpp
+    BayesianOptimizer.hpp
+    BayesianOptimizer.cpp
+    ConfigParamBridge.hpp
+    ConfigParamBridge.cpp
     LayOnFace.cpp
     LayOnFace.hpp
     libslic3r.cpp
