@@ -3626,6 +3626,10 @@ void ObjectList::merge(bool to_multipart_object)
         ModelConfig &config = new_object->config;
 
         Slic3r::SaveObjectGaurd gaurd(*new_object);
+        AssembleConfigMergeResult merge_result;
+        const DynamicPrintConfig* default_print_cfg = wxGetApp().preset_bundle
+            ? &wxGetApp().preset_bundle->prints.get_edited_preset().config
+            : nullptr;
 
         for (int obj_idx : obj_idxs) {
             ModelObject* object = (*m_objects)[obj_idx];
@@ -3647,61 +3651,18 @@ void ObjectList::merge(bool to_multipart_object)
                 const Transform3d& volume_matrix = new_volume->get_matrix();
                 Transform3d new_matrix = transformation_matrix * volume_matrix;
                 new_volume->set_transformation(new_matrix);
-                //set rotation
-                /*const Vec3d vol_rot = new_volume->get_rotation() + rotation;
-                new_volume->set_rotation(vol_rot);
 
-                // set scale
-                const Vec3d vol_sc_fact = new_volume->get_scaling_factor().cwiseProduct(scale);
-                new_volume->set_scaling_factor(vol_sc_fact);
-
-                // set mirror
-                const Vec3d vol_mirror = new_volume->get_mirror().cwiseProduct(mirror);
-                new_volume->set_mirror(vol_mirror);
-
-                // set offset
-                const Vec3d vol_offset = volume_offset_correction* new_volume->get_offset();
-                new_volume->set_offset(vol_offset);*/
-
-                //BBS: add config from old objects
-                //for object config, it has settings of PrintObjectConfig and PrintRegionConfig
-                //for volume config, it only has settings of PrintRegionConfig
-                //so we can not copy settings from object to volume
-                //but we can copy settings from volume to object
-                if (object->volumes.size() > 1){
-                    new_volume->config.assign_config(volume->config);
-                }
-                auto option = new_volume->config.option("extruder");
-                if (!option) {
-                    auto opt = object->config.option("extruder");
-                    if (opt) { new_volume->config.set_key_value("extruder", new ConfigOptionInt(opt->getInt())); }
-                }
+                // Always preserve source volume config (even for single-volume objects and
+                // modifiers) and bake object-level PrintRegionConfig overrides + extruder onto
+                // MODEL_PART volumes so per-object overrides survive Assemble.
+                new_volume->config.assign_config(volume->config);
+                bake_object_region_overrides_into_volume(*new_volume, object->config);
             }
             new_object->sort_volumes(true);
 
-            // merge settings
-            auto new_opt_keys = config.keys();
-            const ModelConfig& from_config = object->config;
-            auto opt_keys = from_config.keys();
-
-            for (auto& opt_key : opt_keys) {
-                if (find(new_opt_keys.begin(), new_opt_keys.end(), opt_key) == new_opt_keys.end()) {
-                    const ConfigOption* option = from_config.option(opt_key);
-                    if (!option) {
-                        // if current option doesn't exist in prints.get_edited_preset(),
-                        // get it from default config values
-                        option = DynamicPrintConfig::new_from_defaults_keys({ opt_key })->option(opt_key);
-                    }
-                    config.set_key_value(opt_key, option->clone());
-                }
-            }
-            // save extruder value if it was set
-            if (object->volumes.size() == 1 && find(opt_keys.begin(), opt_keys.end(), "extruder") != opt_keys.end()) {
-                ModelVolume* volume = new_object->volumes.back();
-                const ConfigOption* option = from_config.option("extruder");
-                if (option)
-                    volume->config.set_key_value("extruder", option->clone());
-            }
+            // Merge object-only (PrintObjectConfig) settings onto the assembly object config;
+            // PrintRegionConfig keys have already been baked onto each source's MODEL_PART volumes.
+            merge_assemble_object_config(config, object->config, default_print_cfg, merge_result);
 
             // merge printable and auto_drop values
             // non-default have priority -> if one object has printable == false, 
@@ -3714,9 +3675,8 @@ void ObjectList::merge(bool to_multipart_object)
                 new_object->auto_drop = false;
             }
 
-            // merge layers
-            for (const auto& range : object->layer_config_ranges)
-                new_object->layer_config_ranges.emplace(range);
+            // merge layers without dropping unique ranges from later objects
+            merge_assemble_layer_ranges(new_object->layer_config_ranges, object->layer_config_ranges, merge_result);
 
             // merge brim ears
             BrimPoints temp_brim_points = object->brim_points;
@@ -3724,6 +3684,24 @@ void ObjectList::merge(bool to_multipart_object)
                 p.set_transform(transformation_matrix);
                 new_object->brim_points.push_back(p);
             }
+        }
+
+        if (!merge_result.conflicting_object_keys.empty() || !merge_result.conflicting_layer_ranges.empty()) {
+            std::string conflict_list;
+            for (const std::string& k : merge_result.conflicting_object_keys) {
+                if (!conflict_list.empty())
+                    conflict_list += ", ";
+                conflict_list += k;
+            }
+            for (const std::string& k : merge_result.conflicting_layer_ranges) {
+                if (!conflict_list.empty())
+                    conflict_list += ", ";
+                conflict_list += k;
+            }
+            wxGetApp().notification_manager()->push_notification(
+                NotificationType::CustomNotification,
+                NotificationManager::NotificationLevel::WarningNotificationLevel,
+                format(_u8L("Assemble kept the first object's value for conflicting object-level settings: %1%"), conflict_list));
         }
 
         //BBS: ensure on bed, and no need to center around origin
