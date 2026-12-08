@@ -9,6 +9,7 @@
 #include <vector>
 #include <string>
 #include <optional>
+#include <functional>
 
 namespace Slic3r {
 namespace GUI {
@@ -109,8 +110,10 @@ public:
 
     void set_gizmos_on_top(bool value) { m_gizmos_on_top = value; }
 
+    using VolumeHitFilter = std::function<bool(int volume_index)>; // return true to accept volume hit
+
     HitResult hit(const Vec2d& mouse_pos, const Camera& camera, const ClippingPlane* clipping_plane = nullptr,
-        EHitMode mode = EHitMode::Picking) const;
+        EHitMode mode = EHitMode::Picking, const VolumeHitFilter& volume_filter = {}) const;
 
 #if ENABLE_RAYCAST_PICKING_DEBUG
     void render_hit(const Camera& camera);

@@ -109,7 +109,8 @@ void SceneRaycaster::remove_raycaster(std::shared_ptr<SceneRaycasterItem> item)
 }
 
 SceneRaycaster::HitResult SceneRaycaster::hit(const Vec2d& mouse_pos, const Camera& camera,
-    const ClippingPlane* clipping_plane, SceneRaycaster::EHitMode mode) const
+    const ClippingPlane* clipping_plane, SceneRaycaster::EHitMode mode,
+    const SceneRaycaster::VolumeHitFilter& volume_filter) const
 {
     // Orca: Picking may favor an already selected volume for interaction, while camera
     // navigation must always use the geometrically closest visible scene surface.
@@ -170,13 +171,16 @@ SceneRaycaster::HitResult SceneRaycaster::hit(const Vec2d& mouse_pos, const Came
 
     HitResult ret;
 
-    auto test_raycasters = [this, is_closest, clipping_plane, mode, &volume_keeper](EType type, const Vec2d& mouse_pos, const Camera& camera, HitResult& ret) {
+    auto test_raycasters = [this, is_closest, clipping_plane, mode, &volume_keeper, &volume_filter](EType type, const Vec2d& mouse_pos, const Camera& camera, HitResult& ret) {
         const ClippingPlane* clip_plane = (clipping_plane != nullptr && type == EType::Volume) ? clipping_plane : nullptr;
         const std::vector<std::shared_ptr<SceneRaycasterItem>>* raycasters = get_raycasters(type);
         const Vec3f camera_forward = camera.get_dir_forward().cast<float>();
         HitResult current_hit = { type };
         for (std::shared_ptr<SceneRaycasterItem> item : *raycasters) {
             if (!item->is_active())
+                continue;
+
+            if (volume_filter && type == EType::Volume && !volume_filter(decode_id(type, item->get_id())))
                 continue;
 
             // Each plate's component 0 is its surface; the remaining Bed IDs are controls.

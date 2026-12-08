@@ -12545,6 +12545,21 @@ std::optional<Vec3d> GLCanvas3D::get_camera_orbit_target(ECameraNavigationType n
     return target.isZero() ? std::nullopt : std::make_optional(target);
 }
 
+namespace {
+// Navigation raycasts (orbit pivot, focal zoom anchor, perspective pan depth) ignore modifiers,
+// negatives, support paint volumes, wipe towers, and SLA pads/supports so translucent modifier
+// shells never steal navigation depth while picking remains unchanged.
+bool is_printable_nav_volume(const GLVolumeCollection& volumes, int vol_idx)
+{
+    if (vol_idx < 0 || vol_idx >= (int)volumes.volumes.size())
+        return false;
+    const GLVolume* v = volumes.volumes[vol_idx];
+    if (v == nullptr || !v->is_active)
+        return false;
+    return !v->is_modifier && !v->is_wipe_tower && !v->is_sla_pad() && !v->is_sla_support();
+}
+} // namespace
+
 std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings& cfg, const Vec2d& screen_pos) const
 {
     Camera& camera = wxGetApp().plater()->get_camera();
@@ -12552,6 +12567,10 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
     const Vec3d cam_fwd  = camera.get_dir_forward();
     auto is_valid_pivot = [&](const Vec3d& p) {
         return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
+    };
+
+    auto printable_nav_filter = [this](int vol_idx) {
+        return is_printable_nav_volume(m_volumes, vol_idx);
     };
 
     const BoundingBoxf3 plate_box = _current_plate_box();
@@ -12564,6 +12583,20 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
             if (gbox.defined)
                 return gbox.center();
         }
+        BoundingBoxf3 printable_vols;
+        for (int i = 0; i < (int)m_volumes.volumes.size(); ++i) {
+            if (!printable_nav_filter(i))
+                continue;
+            const GLVolume* v = m_volumes.volumes[i];
+            if (m_apply_zoom_to_volumes_filter && !v->zoom_to_volumes)
+                continue;
+            const BoundingBoxf3 v_bb = v->transformed_bounding_box();
+            if (plate_box.defined && !plate_box.overlap(v_bb))
+                continue;
+            printable_vols.merge(v_bb);
+        }
+        if (printable_vols.defined)
+            return printable_vols.center();
         const BoundingBoxf3 active_vols = volumes_bounding_box(true);
         if (active_vols.defined)
             return active_vols.center();
@@ -12579,7 +12612,7 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
             // Try volumes first if pickable, then intersect ray against G-code bounding box,
             // then fall back to visible bed surface.
             const SceneRaycaster::HitResult vol_hit = m_scene_raycaster.hit(
-                sp, camera, &clipping_plane, SceneRaycaster::EHitMode::VolumesOnly);
+                sp, camera, &clipping_plane, SceneRaycaster::EHitMode::VolumesOnly, printable_nav_filter);
             if (vol_hit.is_valid()) {
                 const Vec3d p = vol_hit.position.cast<double>();
                 if (is_valid_pivot(p))
@@ -12623,7 +12656,7 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
             }
             if (bed_visible) {
                 const SceneRaycaster::HitResult bed_hit = m_scene_raycaster.hit(
-                    sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly);
+                    sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly, printable_nav_filter);
                 if (bed_hit.is_valid()) {
                     const Vec3d p = bed_hit.position.cast<double>();
                     if (is_valid_pivot(p))
@@ -12635,7 +12668,8 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
 
         const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
             sp, camera, &clipping_plane,
-            bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly);
+            bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
+            printable_nav_filter);
         if (hit.is_valid()) {
             const Vec3d p = hit.position.cast<double>();
             if (is_valid_pivot(p))
@@ -12702,12 +12736,16 @@ std::optional<Vec3d> GLCanvas3D::resolve_zoom_anchor_3d(const Camera& camera, co
         return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
     };
 
-    // 1. Prefer 3D raycast surface hit under cursor.
+    // 1. Prefer 3D raycast surface hit under cursor (ignoring modifiers and non-printable volumes).
+    auto printable_nav_filter = [this](int vol_idx) {
+        return is_printable_nav_volume(m_volumes, vol_idx);
+    };
     const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
     const bool bed_visible = is_bed_visible();
     const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
         screen_pos, camera, &clipping_plane,
-        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly);
+        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
+        printable_nav_filter);
     if (hit.is_valid()) {
         const Vec3d p = hit.position.cast<double>();
         if (is_valid_anchor(p))
@@ -12937,12 +12975,16 @@ Vec3d GLCanvas3D::get_camera_pan_anchor(Camera& camera, ECameraNavigationType na
         return anchor.allFinite() && (anchor - camera_position).dot(camera_forward) > EPSILON;
     };
 
-    // Orca: Prefer the nearest visible bed or volume surface and exclude gizmos and
-    // selected-volume picking priority from navigation depth selection.
+    // Orca: Prefer the nearest visible printable volume or bed surface and exclude gizmos,
+    // modifiers/non-printable volumes, and selected-volume picking priority from navigation depth selection.
+    auto printable_nav_filter = [this](int vol_idx) {
+        return is_printable_nav_volume(m_volumes, vol_idx);
+    };
     const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
     const bool bed_visible = is_bed_visible();
     const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(screen_position, camera, &clipping_plane,
-        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly);
+        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
+        printable_nav_filter);
     if (hit.is_valid()) {
         const Vec3d hit_position = hit.position.cast<double>();
         if (is_valid_anchor(hit_position))

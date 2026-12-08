@@ -54,12 +54,17 @@ New keys (`camera_control_preset`, `camera_control_bindings`,
 
 - **Latched orbit pivot (`m_active_orbit_pivot`):** On the first frame of an
   orbit drag, `resolve_orbit_pivot()` computes the 3D pivot once (raycasting
-  volumes/bed in Prepare, or volumes → G-code bounding box → bed in Preview,
-  falling back through `SelectionCenter → ActivePlateVolumesCenter →
-  ActivePlateCenter → Camera::m_target`) and latches it in
-  `std::optional<Vec3d> m_active_orbit_pivot` until drag end or action switch.
-  Re-raycasting per mouse-move tick is avoided because moving the surface under
-  the cursor causes camera whip.
+  printable volumes/bed in Prepare, or printable volumes → G-code bounding box
+  → bed in Preview, falling back through `SelectionCenter →
+  ActivePlatePrintableVolumesCenter → ActivePlateCenter → Camera::m_target`)
+  and latches it in `std::optional<Vec3d> m_active_orbit_pivot` until drag end
+  or action switch. Re-raycasting per mouse-move tick is avoided because moving
+  the surface under the cursor causes camera whip. Navigation raycasts (orbit
+  pivot, focal zoom anchor, and perspective pan depth) pass a volume filter to
+  `SceneRaycaster::hit()` that ignores modifiers, negatives, support
+  enforcers/blockers (`GLVolume::is_modifier`), wipe tower, and SLA
+  pads/supports so translucent modifier shells never steal navigation depth,
+  while `EHitMode::Picking` remains unfiltered so modifiers stay selectable.
 - **Turntable vs. Trackball:** `ConstrainedTurntable` recovers from free camera
   and calls `Camera::rotate_on_sphere_with_target()` with zenith clamping
   governed by `!cfg.allow_orbit_below_bed && technology != ptSLA`.
