@@ -12,6 +12,7 @@
 
 #include "libslic3r/LocalesUtils.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ObjectVolumeTransfer.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Technologies.hpp"
 #include "libslic3r/Color.hpp"
@@ -3267,31 +3268,15 @@ void Selection::paste_volumes_from_clipboard()
     if (src_object != nullptr)
     {
         ModelInstance* dst_instance = dst_object->instances[dst_inst_idx];
-        BoundingBoxf3 dst_instance_bb = dst_object->instance_bounding_box(dst_inst_idx);
         Transform3d src_matrix = src_object->instances[0]->get_transformation().get_matrix_no_offset();
         Transform3d dst_matrix = dst_instance->get_transformation().get_matrix_no_offset();
         bool from_same_object = (src_object->input_file == dst_object->input_file) && src_matrix.isApprox(dst_matrix);
-
-        // used to keep relative position of multivolume selections when pasting from another object
-        BoundingBoxf3 total_bb;
 
         ModelVolumePtrs volumes;
         for (ModelVolume* src_volume : src_object->volumes)
         {
             ModelVolume* dst_volume = dst_object->add_volume(*src_volume);
             dst_volume->set_new_unique_id();
-            if (from_same_object)
-            {
-//                // if the volume comes from the same object, apply the offset in world system
-//                double offset = wxGetApp().plater()->canvas3D()->get_size_proportional_to_max_bed_size(0.05);
-//                dst_volume->translate(dst_matrix.inverse() * Vec3d(offset, offset, 0.0));
-            }
-            else
-            {
-                // if the volume comes from another object, apply the offset as done when adding modifiers
-                // see ObjectList::load_generic_subobject()
-                total_bb.merge(dst_volume->mesh().bounding_box().transformed(src_volume->get_matrix()));
-            }
 
             volumes.push_back(dst_volume);
 #ifdef _DEBUG
@@ -3301,12 +3286,7 @@ void Selection::paste_volumes_from_clipboard()
 
         // keeps relative position of multivolume selections
         if (!from_same_object)
-        {
-            for (ModelVolume* v : volumes)
-            {
-                v->set_offset((v->get_offset() - total_bb.center()) + dst_matrix.inverse() * (Vec3d(dst_instance_bb.max(0), dst_instance_bb.min(1), dst_instance_bb.min(2)) + 0.5 * total_bb.size() - dst_instance->get_transformation().get_offset()));
-            }
-        }
+            remap_pasted_volumes_offset(*dst_object, dst_inst_idx, src_object->volumes, volumes);
 
         wxGetApp().obj_list()->paste_volumes_into_list(dst_obj_idx, volumes);
     }

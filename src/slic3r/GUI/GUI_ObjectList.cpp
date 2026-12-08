@@ -18,6 +18,7 @@
 #include "Tab.hpp"
 #include "wxExtensions.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/ObjectVolumeTransfer.hpp"
 #include "GLCanvas3D.hpp"
 #include "Selection.hpp"
 #include "PartPlate.hpp"
@@ -1979,12 +1980,15 @@ void ObjectList::OnBeginDrag(wxDataViewEvent &event)
 
 bool ObjectList::can_drop(const wxDataViewItem& item, int& src_obj_id, int& src_plate, int& dest_obj_id, int& dest_plate) const
 {
-    if (!item.IsOk()
-        || (m_objects_model->GetItemType(item) != m_dragged_data.type())
-        || !(m_dragged_data.type() & (itVolume|itObject)))
+    src_obj_id = dest_obj_id = src_plate = dest_plate = -1;
+    if (!item.IsOk() || !(m_dragged_data.type() & (itVolume | itObject)))
         return false;
 
-    if (m_dragged_data.type() & itObject){
+    const ItemType dest_type = m_objects_model->GetItemType(item);
+
+    if (m_dragged_data.type() & itObject) {
+        if (dest_type != itObject)
+            return false;
         int from_obj_id = m_dragged_data.obj_idx();
         int to_obj_id   = m_objects_model->GetIdByItem(item);
         PartPlateList& partplate_list = wxGetApp().plater()->get_partplate_list();
@@ -2000,19 +2004,40 @@ bool ObjectList::can_drop(const wxDataViewItem& item, int& src_obj_id, int& src_
         dest_obj_id = to_obj_id;
         src_plate = from_plate;
         dest_plate = to_plate;
-
-        // move instance(s) or object on "empty place" of ObjectList
-        // if ( (m_dragged_data.type() & (itInstance | itObject)) && !item.IsOk() )
-        //    return true;
+        return true;
     }
-    else if (m_dragged_data.type() & itVolume) {  // move volumes inside one object only
-        if (m_dragged_data.obj_idx() != m_objects_model->GetObjectIdByItem(item))
+    else if (m_dragged_data.type() & itVolume) {
+        const int from_obj_id = m_dragged_data.obj_idx();
+        if (from_obj_id < 0 || size_t(from_obj_id) >= m_objects->size())
             return false;
-        wxDataViewItem dragged_item = m_objects_model->GetItemByVolumeId(m_dragged_data.obj_idx(), m_dragged_data.sub_obj_idx());
+        wxDataViewItem dragged_item = m_objects_model->GetItemByVolumeId(from_obj_id, m_dragged_data.sub_obj_idx());
         if (!dragged_item)
             return false;
+        const ModelVolumeType dragged_item_v_type = m_objects_model->GetVolumeType(dragged_item);
+
+        if (dest_type & itPlate)
+            return false;
+
+        const int to_obj_id = m_objects_model->GetObjectIdByItem(item);
+        if (to_obj_id < 0 || size_t(to_obj_id) >= m_objects->size())
+            return false;
+
+        src_obj_id  = from_obj_id;
+        dest_obj_id = to_obj_id;
+
+        // Cross-object drop copies modifier / negative / support volumes onto the target object.
+        if (from_obj_id != to_obj_id) {
+            if (!is_cross_object_copyable_volume_type(dragged_item_v_type))
+                return false;
+            if ((*m_objects)[to_obj_id]->instances.empty())
+                return false;
+            return (dest_type & (itObject | itVolume | itSettings | itLayerRoot | itLayer | itInstance | itInstanceRoot | itInfo)) != 0;
+        }
+
+        // Same-object drop keeps existing reorder semantics (must target a volume).
+        if (dest_type != itVolume)
+            return false;
         ModelVolumeType item_v_type = m_objects_model->GetVolumeType(item);
-        ModelVolumeType dragged_item_v_type = m_objects_model->GetVolumeType(dragged_item);
 
         if (dragged_item_v_type == item_v_type && dragged_item_v_type != ModelVolumeType::MODEL_PART)
             return true;
@@ -2070,6 +2095,9 @@ void ObjectList::OnDropPossible(wxDataViewEvent &event)
         m_last_drag_hover_dest_id = dest_obj_id;
         validate_sequential_print_order(src_obj_id, dest_obj_id);
     }
+    else if ((m_dragged_data.type() & itVolume) && src_obj_id >= 0 && dest_obj_id >= 0 && src_obj_id != dest_obj_id) {
+        event.SetDropEffect(wxDragCopy);
+    }
 }
 
 void ObjectList::OnDrop(wxDataViewEvent &event)
@@ -2081,15 +2109,14 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
     {
         event.Veto();
         m_dragged_data.clear();
+        m_prevent_list_events = false;
         m_last_drag_hover_dest_id = -1;
         validate_sequential_print_order();
         return;
     }
 
-//#if 1
-    take_snapshot(_u8L("Object order changed"));
-
-    if(m_dragged_data.type() & itObject){
+    if (m_dragged_data.type() & itObject) {
+        take_snapshot(_u8L("Object order changed"));
         int delta = dest_obj_id < src_obj_id ? -1 : 1;
         PartPlateList& partplate_list = wxGetApp().plater()->get_partplate_list();
         /*int cnt = 0, cur_id = src_obj_id, next_id, total = abs(src_obj_id - dest_obj_id);
@@ -2121,17 +2148,46 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
         validate_sequential_print_order();
     }
     else if (m_dragged_data.type() & itVolume) {
+        const int obj_idx = m_dragged_data.obj_idx();
+        // Cross-object drop: copy modifier/negative/support volume into destination object.
+        if (dest_obj_id >= 0 && dest_obj_id != obj_idx) {
+            const int real_vol_idx = m_objects_model->get_real_volume_index_in_3d(obj_idx, m_dragged_data.sub_obj_idx());
+            if (obj_idx < 0 || size_t(obj_idx) >= m_objects->size() ||
+                size_t(dest_obj_id) >= m_objects->size() ||
+                real_vol_idx < 0 || size_t(real_vol_idx) >= (*m_objects)[obj_idx]->volumes.size() ||
+                (*m_objects)[dest_obj_id]->instances.empty()) {
+                event.Veto();
+                m_dragged_data.clear();
+                m_prevent_list_events = false;
+                return;
+            }
+
+            const ModelVolume* src_vol = (*m_objects)[obj_idx]->volumes[real_vol_idx];
+            take_snapshot(src_vol->type() == ModelVolumeType::PARAMETER_MODIFIER ? _u8L("Copy modifier") : _u8L("Copy volume"));
+
+            ModelVolume* dst_vol = copy_volume_to_object(*(*m_objects)[obj_idx], size_t(real_vol_idx), *(*m_objects)[dest_obj_id], 0);
+            if (dst_vol != nullptr)
+                paste_volumes_into_list(dest_obj_id, { dst_vol });
+            else
+                m_prevent_list_events = false;
+
+            m_dragged_data.clear();
+            wxGetApp().plater()->set_current_canvas_as_dirty();
+            return;
+        }
+
         int from_volume_id = m_dragged_data.sub_obj_idx();
         int to_volume_id   = m_objects_model->GetVolumeIdByItem(item);
         int delta          = to_volume_id < from_volume_id ? -1 : 1;
 
-        const int obj_idx = m_dragged_data.obj_idx();
         // Object-indexed UI maps may be stale after another object is removed or reordered.
         if (obj_idx < 0 || size_t(obj_idx) >= m_objects->size()) {
             event.Veto();
             m_dragged_data.clear();
+            m_prevent_list_events = false;
             return;
         }
+        take_snapshot(_u8L("Object order changed"));
         const ModelObject *object = (*m_objects)[obj_idx];
         auto &volumes = (*m_objects)[obj_idx]->volumes;
         std::vector<size_t> visible_volume_indices;
