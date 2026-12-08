@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <set>
 #include <utility>
@@ -23,6 +24,7 @@
 namespace Slic3r {
 class Model;
 class ModelObject;
+class PlateModifierHost;
 struct ConfigSubstitutionContext;
 class DynamicPrintConfig;
 class Preset;
@@ -154,6 +156,8 @@ struct PlateData
         return gcode_weight;
     }
     bool locked;
+    // Plate-level modifiers, height ranges, and settings overrides (null/empty for stock 3MFs).
+    std::shared_ptr<PlateModifierHost> plate_host;
 };
 
 // BBS: encrypt

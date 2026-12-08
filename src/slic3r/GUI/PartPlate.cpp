@@ -1169,6 +1169,57 @@ void PartPlate::update_imex_ghost_colors()
     }
 }
 
+const std::vector<std::unique_ptr<GLVolume>>& PartPlate::ensure_plate_modifier_gl_volumes()
+{
+    const std::string key = m_plate_host.volumes_fingerprint(m_origin, m_selected_plate_modifier_idx);
+    if (key == m_plate_modifier_gl_cache_key)
+        return m_plate_modifier_gl_volumes;
+
+    m_plate_modifier_gl_cache_key = key;
+    m_plate_modifier_gl_volumes.clear();
+
+    const ModelVolumePtrs &vols = m_plate_host.volumes();
+    if (vols.empty())
+        return m_plate_modifier_gl_volumes;
+
+    const Transform3d plate_translate = Geometry::translation_transform(m_origin);
+    m_plate_modifier_gl_volumes.reserve(vols.size());
+    for (size_t i = 0; i < vols.size(); ++i) {
+        const ModelVolume *vol = vols[i];
+        if (vol == nullptr || vol->mesh().empty())
+            continue;
+        auto gl_vol = std::make_unique<GLVolume>();
+        gl_vol->set_instance_transformation(plate_translate * vol->get_matrix());
+        gl_vol->force_transparent  = 1;
+        gl_vol->force_native_color = 1;
+        gl_vol->is_modifier        = true;
+        gl_vol->disabled           = 1;
+        gl_vol->zoom_to_volumes    = 0;
+        gl_vol->shader_outside_printer_detection_enabled = 0;
+
+        const bool is_selected = (static_cast<int>(i) == m_selected_plate_modifier_idx);
+        const float alpha      = is_selected ? 0.58f : 0.34f;
+        switch (vol->type()) {
+        case ModelVolumeType::NEGATIVE_VOLUME:
+            gl_vol->color = is_selected ? ColorRGBA(0.95f, 0.25f, 0.25f, alpha) : ColorRGBA(0.85f, 0.20f, 0.20f, alpha);
+            break;
+        case ModelVolumeType::SUPPORT_BLOCKER:
+            gl_vol->color = is_selected ? ColorRGBA(0.95f, 0.45f, 0.15f, alpha) : ColorRGBA(0.85f, 0.35f, 0.10f, alpha);
+            break;
+        case ModelVolumeType::SUPPORT_ENFORCER:
+            gl_vol->color = is_selected ? ColorRGBA(0.25f, 0.90f, 0.35f, alpha) : ColorRGBA(0.20f, 0.78f, 0.30f, alpha);
+            break;
+        case ModelVolumeType::PARAMETER_MODIFIER:
+        default:
+            gl_vol->color = is_selected ? ColorRGBA(1.00f, 0.88f, 0.15f, alpha) : ColorRGBA(0.95f, 0.78f, 0.10f, alpha);
+            break;
+        }
+        gl_vol->model.init_from(vol->mesh().its);
+        m_plate_modifier_gl_volumes.push_back(std::move(gl_vol));
+    }
+    return m_plate_modifier_gl_volumes;
+}
+
 // True if `hull` (scaled, plate-list coordinates) overlaps a secondary zone or a
 // carriage danger strip. Shared by the object and prime-tower checks so both use one
 // definition of "overlap" — see imex_hull_violates_zones() for those semantics.
@@ -5521,8 +5572,16 @@ int PartPlate::load_gcode_from_file(const std::string& filename)
 		f_volume_maps = preset_bundle->get_default_nozzle_volume_types_for_filaments(filament_maps);
 	}
 	DynamicPrintConfig full_config   = preset_bundle->full_config(false, filament_maps, f_volume_maps);
+	if (!m_plate_host.config().empty())
+		full_config.apply(m_plate_host.config().get(), true);
 	full_config.apply(m_config, true);
-	m_print->apply(*m_model, full_config, false);
+	if (m_plate_host.has_geometry_or_layers()) {
+		std::unique_ptr<Model> augmented = build_plate_augmented_model(
+			*m_model, m_plate_host, m_origin, obj_to_instance_set);
+		m_print->apply(augmented ? *augmented : *m_model, full_config, false);
+	} else {
+		m_print->apply(*m_model, full_config, false);
+	}
 
 	// BBS: use backup path to save temp gcode
     // auto path = get_tmp_gcode_path();
@@ -8443,6 +8502,8 @@ int PartPlateList::store_to_3mf_structure(PlateDataPtrs& plate_data_list, bool w
 		BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(": plate %1% after load, width %2%, height %3%, size %4%!")
 			%(i+1) %plate_data_item->plate_thumbnail.width %plate_data_item->plate_thumbnail.height %plate_data_item->plate_thumbnail.pixels.size();
 		plate_data_item->config.apply(*m_plate_list[i]->config());
+		if (!m_plate_list[i]->plate_host().is_empty())
+			plate_data_item->plate_host = std::make_shared<PlateModifierHost>(m_plate_list[i]->plate_host());
 
 		if (m_plate_list[i]->no_light_thumbnail_data.is_valid())
 			plate_data_item->no_light_thumbnail_file = "valid_no_light";
@@ -8554,6 +8615,11 @@ int PartPlateList::load_from_3mf_structure(PlateDataPtrs& plate_data_list, int f
 		int index = create_plate(false);
 		m_plate_list[index]->m_locked = plate_data_list[i]->locked;
 		m_plate_list[index]->config()->apply(plate_data_list[i]->config);
+		if (plate_data_list[i]->plate_host)
+			m_plate_list[index]->plate_host() = *plate_data_list[i]->plate_host;
+		else
+			m_plate_list[index]->plate_host().clear();
+		m_plate_list[index]->invalidate_plate_modifier_gl_volumes();
 		m_plate_list[index]->set_plate_name(plate_data_list[i]->plate_name);
 		if (plate_data_list[i]->plate_index != index)
 		{

@@ -19,6 +19,7 @@
 #include "wxExtensions.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/ObjectVolumeTransfer.hpp"
+#include "libslic3r/PlateModifierHost.hpp"
 #include "GLCanvas3D.hpp"
 #include "Selection.hpp"
 #include "PartPlate.hpp"
@@ -754,8 +755,31 @@ ModelConfig& ObjectList::get_item_config(const wxDataViewItem& item) const
     assert(item);
     const ItemType type = m_objects_model->GetItemType(item);
 
-    if (type & itPlate)
+    if (type & itPlate) {
+        const int plate_idx = m_objects_model->GetPlateIdByItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx >= 0 && plate_idx < ppl.get_plate_count())
+            return ppl.get_plate(plate_idx)->plate_host().config();
         return s_empty_config;
+    }
+
+    if (m_objects_model->IsPlateChild(item)) {
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return s_empty_config;
+        PartPlate* plate = ppl.get_plate(plate_idx);
+        if (type & itVolume) {
+            const int vol_idx = m_objects_model->GetVolumeIdByItem(item);
+            ModelVolumePtrs& vols = plate->plate_host().volumes();
+            if (vol_idx >= 0 && static_cast<size_t>(vol_idx) < vols.size())
+                return vols[vol_idx]->config;
+            return s_empty_config;
+        }
+        if (type & itLayer)
+            return plate->plate_host().layer_config_ranges()[m_objects_model->GetLayerRangeByItem(item)];
+        return plate->plate_host().config();
+    }
 
     const int obj_idx = m_objects_model->GetObjectIdByItem(item);
     const int vol_idx = type & itVolume ? m_objects_model->GetVolumeIdByItem(item) : -1;
@@ -1691,6 +1715,26 @@ void ObjectList::show_context_menu(const bool evt_context_menu)
         if (item)
         {
             const ItemType type = m_objects_model->GetItemType(item);
+            if (m_objects_model->IsPlateChild(item)) {
+                const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+                wxMenu plate_child_menu;
+                if (type & itVolume) {
+                    const int vol_idx = m_objects_model->GetVolumeIdByItem(item);
+                    auto* transform_item = plate_child_menu.Append(wxID_ANY, _L("Transform Plate Modifier..."));
+                    plate_child_menu.Bind(wxEVT_MENU, [this, plate_idx, vol_idx](wxCommandEvent&) {
+                        show_plate_volume_transform_dialog(plate_idx, vol_idx);
+                    }, transform_item->GetId());
+                    plate_child_menu.AppendSeparator();
+                }
+                if (type & (itVolume | itLayerRoot | itLayer)) {
+                    auto* del_item = plate_child_menu.Append(wxID_ANY, _L("Delete"));
+                    plate_child_menu.Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+                        remove();
+                    }, del_item->GetId());
+                    plater->PopupMenu(&plate_child_menu);
+                }
+                return;
+            }
             if (!(type & (itPlate | itObject | itVolume | itInstance)))
                 return;
             if (type & itVolume) {
@@ -2015,8 +2059,18 @@ bool ObjectList::can_drop(const wxDataViewItem& item, int& src_obj_id, int& src_
             return false;
         const ModelVolumeType dragged_item_v_type = m_objects_model->GetVolumeType(dragged_item);
 
-        if (dest_type & itPlate)
-            return false;
+        if (dest_type & itPlate) {
+            if (!is_cross_object_copyable_volume_type(dragged_item_v_type))
+                return false;
+            const int to_plate = m_objects_model->GetPlateIdByItem(item);
+            PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+            if (to_plate < 0 || to_plate >= ppl.get_plate_count())
+                return false;
+            src_obj_id  = from_obj_id;
+            dest_obj_id = -1;
+            dest_plate  = to_plate;
+            return true;
+        }
 
         const int to_obj_id = m_objects_model->GetObjectIdByItem(item);
         if (to_obj_id < 0 || size_t(to_obj_id) >= m_objects->size())
@@ -2095,7 +2149,7 @@ void ObjectList::OnDropPossible(wxDataViewEvent &event)
         m_last_drag_hover_dest_id = dest_obj_id;
         validate_sequential_print_order(src_obj_id, dest_obj_id);
     }
-    else if ((m_dragged_data.type() & itVolume) && src_obj_id >= 0 && dest_obj_id >= 0 && src_obj_id != dest_obj_id) {
+    else if ((m_dragged_data.type() & itVolume) && src_obj_id >= 0 && ((dest_obj_id >= 0 && src_obj_id != dest_obj_id) || dest_plate >= 0)) {
         event.SetDropEffect(wxDragCopy);
     }
 }
@@ -2149,6 +2203,45 @@ void ObjectList::OnDrop(wxDataViewEvent &event)
     }
     else if (m_dragged_data.type() & itVolume) {
         const int obj_idx = m_dragged_data.obj_idx();
+        // Drop onto a plate node: copy modifier/negative/support volume into that plate's PlateModifierHost.
+        if (dest_obj_id < 0 && dest_plate >= 0) {
+            const int real_vol_idx = m_objects_model->get_real_volume_index_in_3d(obj_idx, m_dragged_data.sub_obj_idx());
+            PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+            if (obj_idx < 0 || size_t(obj_idx) >= m_objects->size() ||
+                real_vol_idx < 0 || size_t(real_vol_idx) >= (*m_objects)[obj_idx]->volumes.size() ||
+                (*m_objects)[obj_idx]->instances.empty() ||
+                dest_plate >= ppl.get_plate_count()) {
+                event.Veto();
+                m_dragged_data.clear();
+                m_prevent_list_events = false;
+                return;
+            }
+            PartPlate* target_plate = ppl.get_plate(dest_plate);
+            const ModelObject* src_obj = (*m_objects)[obj_idx];
+            const ModelVolume* src_vol = src_obj->volumes[real_vol_idx];
+            take_snapshot(_u8L("Copy modifier to plate"));
+
+            ModelVolume* plate_vol = target_plate->plate_host().add_volume(*src_vol);
+            // Convert source volume's world transform into target plate-local coordinates.
+            const Transform3d world_mat = src_obj->instances.front()->get_matrix() * src_vol->get_matrix();
+            const Transform3d plate_local = Transform3d(Eigen::Translation3d(-target_plate->get_origin())) * world_mat;
+            plate_vol->set_transformation(plate_local);
+
+            const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(dest_plate);
+            const int extruder = plate_vol->config.has("extruder") ? plate_vol->config.opt_int("extruder") : 0;
+            wxDataViewItem new_item = m_objects_model->AddVolumeChild(
+                plate_item, from_u8(plate_vol->name), plate_vol->type(), false, false, "", extruder, false);
+            Expand(plate_item);
+            target_plate->invalidate_plate_modifier_gl_volumes();
+            target_plate->update_slice_result_valid_state(false);
+            m_dragged_data.clear();
+            m_prevent_list_events = false;
+            if (new_item.IsOk())
+                select_item(new_item);
+            wxGetApp().plater()->set_current_canvas_as_dirty();
+            return;
+        }
+
         // Cross-object drop: copy modifier/negative/support volume into destination object.
         if (dest_obj_id >= 0 && dest_obj_id != obj_idx) {
             const int real_vol_idx = m_objects_model->get_real_volume_index_in_3d(obj_idx, m_dragged_data.sub_obj_idx());
@@ -2639,8 +2732,54 @@ bool ObjectList::is_instance_or_object_selected()
 void ObjectList::load_subobject(ModelVolumeType type, bool from_galery/* = false*/)
 {
     wxDataViewItem item = GetSelection();
+    if (!item)
+        return;
+
+    // Plate-level modifier / negative / support volume import.
+    const ItemType item_type = m_objects_model->GetItemType(item);
+    if ((item_type & itPlate) || m_objects_model->IsPlateChild(item)) {
+        if (!PlateModifierHost::is_supported_plate_volume_type(type))
+            return;
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return;
+        wxArrayString input_files;
+        wxGetApp().import_model(wxGetApp().tab_panel()->GetPage(0), input_files);
+        if (input_files.IsEmpty())
+            return;
+
+        take_snapshot(_u8L("Load Plate Modifier"));
+        PartPlate* plate = ppl.get_plate(plate_idx);
+        ModelObject* host_obj = plate->plate_host().ensure_host();
+        std::vector<ModelVolume*> added;
+        load_modifier(input_files, *host_obj, added, type, from_galery);
+        if (added.empty())
+            return;
+
+        const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(plate_idx);
+        wxDataViewItem last_item;
+        for (ModelVolume* vol : added) {
+            vol->set_new_unique_id();
+            const BoundingBoxf3 bb = vol->mesh().bounding_box();
+            const Vec2d psize = plate->get_size();
+            vol->set_offset(Vec3d(0.5 * psize.x(), 0.5 * psize.y(), 0.5 * bb.size().z()));
+            const int extruder = vol->config.has("extruder") ? vol->config.opt_int("extruder") : 0;
+            last_item = m_objects_model->AddVolumeChild(
+                plate_item, from_u8(vol->name), vol->type(), false, false, "", extruder, false);
+        }
+        Expand(plate_item);
+        plate->invalidate_plate_modifier_gl_volumes();
+        plate->update_slice_result_valid_state(false);
+        if (last_item.IsOk())
+            select_item(last_item);
+        selection_changed();
+        wxGetApp().plater()->set_current_canvas_as_dirty();
+        return;
+    }
+
     // we can add volumes for Object or Instance
-    if (!item || !(m_objects_model->GetItemType(item)&(itObject|itInstance)))
+    if (!(item_type & (itObject | itInstance)))
         return;
     const int obj_idx = m_objects_model->GetObjectIdByItem(item);
 
@@ -3005,6 +3144,45 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
         return;
     }
 
+    // Plate-level generic primitive modifier / negative / support volume.
+    const wxDataViewItem sel_item_check = GetSelection();
+    if (sel_item_check.IsOk() &&
+        ((m_objects_model->GetItemType(sel_item_check) & itPlate) || m_objects_model->IsPlateChild(sel_item_check))) {
+        if (!PlateModifierHost::is_supported_plate_volume_type(type))
+            return;
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(sel_item_check);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return;
+        PartPlate* plate = ppl.get_plate(plate_idx);
+        const std::optional<std::vector<double>> size = primitive_size(type_name, interactive);
+        if (!size)
+            return;
+
+        take_snapshot(_u8L("Add Plate Modifier"));
+        const Vec2d psize = plate->get_size();
+        const BoundingBoxf3 plate_bb(Vec3d(0., 0., 0.), Vec3d(psize.x(), psize.y(), 20.0));
+        TriangleMesh mesh = create_mesh(type_name, *size, plate_bb);
+        const wxString name = _L("Plate") + "-" + _(type_name);
+        ModelVolume* new_vol = plate->plate_host().add_volume(std::move(mesh), type, into_u8(name));
+        const BoundingBoxf3 mesh_bb = new_vol->mesh().bounding_box();
+        new_vol->set_offset(Vec3d(0.5 * psize.x(), 0.5 * psize.y(), 0.5 * mesh_bb.size().z()));
+        new_vol->config.set_key_value("extruder", new ConfigOptionInt(0));
+        new_vol->source.is_from_builtin_objects = true;
+
+        const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(plate_idx);
+        wxDataViewItem new_item = m_objects_model->AddVolumeChild(
+            plate_item, name, type, false, false, "", 0, false);
+        Expand(plate_item);
+        plate->invalidate_plate_modifier_gl_volumes();
+        plate->update_slice_result_valid_state(false);
+        if (new_item.IsOk())
+            select_item(new_item);
+        selection_changed();
+        wxGetApp().plater()->set_current_canvas_as_dirty();
+        return;
+    }
+
     const int obj_idx = get_selected_obj_idx();
     if (obj_idx < 0)
         return;
@@ -3210,6 +3388,47 @@ bool ObjectList::del_object(const int obj_idx, bool refresh_immediately)
 void ObjectList::del_subobject_item(wxDataViewItem& item)
 {
     if (!item) return;
+
+    // Plate-scoped children (plate modifiers / plate height ranges).
+    if (m_objects_model->IsPlateChild(item)) {
+        const ItemType ptype = m_objects_model->GetItemType(item);
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return;
+        PartPlate* plate = ppl.get_plate(plate_idx);
+        if (ptype & itVolume) {
+            const int vol_idx = m_objects_model->GetVolumeIdByItem(item);
+            if (vol_idx < 0 || static_cast<size_t>(vol_idx) >= plate->plate_host().volumes().size())
+                return;
+            take_snapshot(_u8L("Delete Plate Modifier"));
+            plate->plate_host().delete_volume(static_cast<size_t>(vol_idx));
+            plate->set_selected_plate_modifier_idx(-1);
+            plate->invalidate_plate_modifier_gl_volumes();
+            plate->update_slice_result_valid_state(false);
+            m_objects_model->Delete(item);
+            wxGetApp().plater()->set_current_canvas_as_dirty();
+            return;
+        }
+        if (ptype & itLayerRoot) {
+            take_snapshot(_u8L("Delete Plate Height Ranges"));
+            plate->plate_host().layer_config_ranges().clear();
+            plate->update_slice_result_valid_state(false);
+            m_objects_model->Delete(item);
+            wxGetApp().plater()->set_current_canvas_as_dirty();
+            return;
+        }
+        if (ptype & itLayer) {
+            const t_layer_height_range range = m_objects_model->GetLayerRangeByItem(item);
+            take_snapshot(_u8L("Delete Plate Height Range"));
+            plate->plate_host().layer_config_ranges().erase(range);
+            plate->update_slice_result_valid_state(false);
+            m_objects_model->Delete(item);
+            wxGetApp().plater()->set_current_canvas_as_dirty();
+            return;
+        }
+        return;
+    }
 
     int obj_idx, idx;
     ItemType type;
@@ -3815,6 +4034,40 @@ void ObjectList::layers_editing()
     if (!item)
         return;
 
+    // Plate-level height-range modifiers.
+    if ((m_objects_model->GetItemType(item) & itPlate) || m_objects_model->IsPlateChild(item)) {
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return;
+        PartPlate* plate = ppl.get_plate(plate_idx);
+        const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(plate_idx);
+        wxDataViewItem layers_item = m_objects_model->GetLayerRootItem(plate_item);
+        if (!layers_item.IsOk()) {
+            t_layer_config_ranges& ranges = plate->plate_host().layer_config_ranges();
+            if (ranges.empty()) {
+                take_snapshot(_u8L("Add Plate Height Range"));
+                DynamicPrintConfig def_cfg;
+                const coordf_t lh = plate->plate_host().config().has("layer_height")
+                    ? plate->plate_host().config().opt_float("layer_height")
+                    : wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_float("layer_height");
+                def_cfg.set_key_value("layer_height", new ConfigOptionFloat(lh));
+                def_cfg.set_key_value("extruder", new ConfigOptionInt(0));
+                ranges[{ 0.0f, 2.0f }].assign_config(def_cfg);
+                plate->update_slice_result_valid_state(false);
+            }
+            layers_item = add_layer_root_item(plate_item);
+        }
+        if (!layers_item.IsOk())
+            return;
+        wxGetApp().obj_layers()->reset_selection();
+        wxGetApp().plater()->canvas3D()->handle_sidebar_focus_event("", false);
+        Expand(plate_item);
+        select_item(layers_item);
+        Expand(layers_item);
+        return;
+    }
+
     const wxDataViewItem obj_item = m_objects_model->GetObject(item);
     wxDataViewItem layers_item = m_objects_model->GetLayerRootItem(obj_item);
 
@@ -3926,10 +4179,27 @@ void ObjectList::boolean()
 
 wxDataViewItem ObjectList::add_layer_root_item(const wxDataViewItem obj_item)
 {
+    if (printer_technology() == ptSLA)
+        return wxDataViewItem(nullptr);
+
+    if (m_objects_model->GetItemType(obj_item) & itPlate) {
+        const int plate_idx = m_objects_model->GetPlateIdByItem(obj_item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return wxDataViewItem(nullptr);
+        const t_layer_config_ranges& ranges = ppl.get_plate(plate_idx)->plate_host().layer_config_ranges();
+        if (ranges.empty())
+            return wxDataViewItem(nullptr);
+        wxDataViewItem layers_item = m_objects_model->AddLayersRoot(obj_item);
+        for (const auto& range : ranges)
+            add_layer_item(range.first, layers_item);
+        Expand(layers_item);
+        return layers_item;
+    }
+
     const int obj_idx = m_objects_model->GetIdByItem(obj_item);
     if (obj_idx < 0 ||
-        object(obj_idx)->layer_config_ranges.empty() ||
-        printer_technology() == ptSLA)
+        object(obj_idx)->layer_config_ranges.empty())
         return wxDataViewItem(nullptr);
 
     // create LayerRoot item
@@ -4193,6 +4463,19 @@ void ObjectList::part_selection_changed()
     bool disable_ununiform_scale{false};
 
     const auto item = GetSelection();
+    {
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        for (int p = 0; p < ppl.get_plate_count(); ++p) {
+            if (PartPlate* pp = ppl.get_plate(p)) {
+                if (pp->get_selected_plate_modifier_idx() != -1) {
+                    pp->set_selected_plate_modifier_idx(-1);
+                    pp->invalidate_plate_modifier_gl_volumes();
+                }
+            }
+        }
+    }
+    m_selected_plate_host_id = -1;
+
     if (item && m_objects_model->GetItemType(item) == itInfo && m_objects_model->GetInfoItemType(item) == InfoItemType::CutConnectors) {
         og_name = _L("Cut Connectors information");
 
@@ -4201,8 +4484,42 @@ void ObjectList::part_selection_changed()
         disable_ununiform_scale       = true;
     }
     else if (item && (m_objects_model->GetItemType(item) & itPlate)) {
-        // BBS
-        // TODO: og for plate
+        const int plate_idx = m_objects_model->GetPlateIdByItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx >= 0 && plate_idx < ppl.get_plate_count()) {
+            m_selected_plate_host_id = plate_idx;
+            m_config = &ppl.get_plate(plate_idx)->plate_host().config();
+            update_and_show_settings = true;
+        }
+    }
+    else if (item && m_objects_model->IsPlateChild(item)) {
+        const ItemType ptype = m_objects_model->GetItemType(item);
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx >= 0 && plate_idx < ppl.get_plate_count()) {
+            m_selected_plate_host_id = plate_idx;
+            PartPlate* plate = ppl.get_plate(plate_idx);
+            if (ptype & itVolume) {
+                const int vol_idx = m_objects_model->GetVolumeIdByItem(item);
+                plate->set_selected_plate_modifier_idx(vol_idx);
+                plate->invalidate_plate_modifier_gl_volumes();
+                m_config = &get_item_config(item);
+                update_and_show_settings = true;
+                wxGetApp().plater()->set_current_canvas_as_dirty();
+            }
+            else if (ptype & itLayerRoot) {
+                update_and_show_layers = true;
+            }
+            else if (ptype & itLayer) {
+                m_config = &get_item_config(item);
+                update_and_show_settings = true;
+                update_and_show_layers = true;
+            }
+            else if (ptype & itSettings) {
+                m_config = &get_item_config(item);
+                update_and_show_settings = true;
+            }
+        }
     }
     else if ( multiple_selection() || (item && m_objects_model->GetItemType(item) == itInstanceRoot )) {
         const Selection& selection = scene_selection();
@@ -5043,10 +5360,10 @@ void ObjectList::remove()
         else {
             if (type & (itLayer | itInstance)) {
                 // In case there is just one layer or two instances and we delete it, del_subobject_item will
-                // also remove the parent item. Selection should therefore pass to the top parent (object).
+                // also remove the parent item. Selection should therefore pass to the top parent (object or plate).
                 wxDataViewItemArray children;
                 if (m_objects_model->GetChildren(parent, children) == (type & itLayer ? 1 : 2))
-                    parent = m_objects_model->GetObject(item);
+                    parent = m_objects_model->IsPlateChild(item) ? m_objects_model->GetTopParent(item) : m_objects_model->GetObject(item);
             }
 
             del_subobject_item(item);
@@ -5086,18 +5403,32 @@ void ObjectList::remove()
 
 void ObjectList::del_layer_range(const t_layer_height_range& range)
 {
-    const int obj_idx = get_selected_obj_idx();
-    if (obj_idx < 0) return;
+    int plate_idx = -1;
+    ModelObject* host = get_selected_layer_host_object(&plate_idx);
+    if (!host) return;
 
-    t_layer_config_ranges& ranges = object(obj_idx)->layer_config_ranges;
-
+    t_layer_config_ranges& ranges = host->layer_config_ranges;
     wxDataViewItem selectable_item = GetSelection();
-
     if (ranges.size() == 1)
         selectable_item = m_objects_model->GetParent(selectable_item);
 
-    wxDataViewItem layer_item = m_objects_model->GetItemByLayerRange(obj_idx, range);
-    del_subobject_item(layer_item);
+    wxDataViewItem layer_item;
+    if (plate_idx >= 0) {
+        const wxDataViewItem root = m_objects_model->GetLayerRootItem(m_objects_model->GetItemByPlateId(plate_idx));
+        wxDataViewItemArray children;
+        m_objects_model->GetChildren(root, children);
+        for (const wxDataViewItem& ch : children) {
+            if (m_objects_model->GetLayerRangeByItem(ch) == range) {
+                layer_item = ch;
+                break;
+            }
+        }
+    } else {
+        layer_item = m_objects_model->GetItemByLayerRange(get_selected_obj_idx(), range);
+    }
+
+    if (layer_item.IsOk())
+        del_subobject_item(layer_item);
 
     select_item(selectable_item);
 }
@@ -5124,93 +5455,115 @@ static double get_max_layer_height(const int extruder_idx)
 // When editing this function, please synchronize the conditions with can_add_new_range_after_current().
 void ObjectList::add_layer_range_after_current(const t_layer_height_range current_range)
 {
-    const int obj_idx = get_selected_obj_idx();
-    assert(obj_idx >= 0);
-    if (obj_idx < 0)
-        // This should not happen.
+    int plate_idx = -1;
+    ModelObject* host = get_selected_layer_host_object(&plate_idx);
+    if (!host)
         return;
 
-    const wxDataViewItem layers_item = GetSelection();
+    const int obj_idx = plate_idx >= 0 ? -1 : get_selected_obj_idx();
+    wxDataViewItem parent_item = plate_idx >= 0
+        ? m_objects_model->GetItemByPlateId(plate_idx)
+        : m_objects_model->GetItemById(obj_idx);
+    wxDataViewItem layers_item = m_objects_model->GetLayerRootItem(parent_item);
+    if (!layers_item.IsOk())
+        return;
 
-    auto& ranges = object(obj_idx)->layer_config_ranges;
+    auto make_default_cfg = [&]() -> DynamicPrintConfig {
+        if (obj_idx >= 0)
+            return get_default_layer_config(obj_idx);
+        DynamicPrintConfig cfg;
+        const coordf_t lh = host->config.has("layer_height")
+            ? host->config.opt_float("layer_height")
+            : wxGetApp().preset_bundle->prints.get_edited_preset().config.opt_float("layer_height");
+        cfg.set_key_value("layer_height", new ConfigOptionFloat(lh));
+        cfg.set_key_value("extruder", new ConfigOptionInt(0));
+        return cfg;
+    };
+
+    auto find_layer_child = [&](const t_layer_height_range& r, int& out_idx) -> wxDataViewItem {
+        out_idx = -1;
+        wxDataViewItemArray children;
+        m_objects_model->GetChildren(layers_item, children);
+        for (size_t i = 0; i < children.GetCount(); ++i) {
+            if (m_objects_model->GetLayerRangeByItem(children[i]) == r) {
+                out_idx = static_cast<int>(i);
+                return children[i];
+            }
+        }
+        return wxDataViewItem(nullptr);
+    };
+
+    auto& ranges = host->layer_config_ranges;
     auto it_range = ranges.find(current_range);
     assert(it_range != ranges.end());
     if (it_range == ranges.end())
-        // This shoudl not happen.
         return;
 
     auto it_next_range = it_range;
     bool changed = false;
     if (++ it_next_range == ranges.end())
     {
-        // Adding a new layer height range after the last one.
-        // BBS: remove snapshot name "Add Height Range"
         take_snapshot("");
         changed = true;
 
         const t_layer_height_range new_range = { current_range.second, current_range.second + 2. };
-        ranges[new_range].assign_config(get_default_layer_config(obj_idx));
+        ranges[new_range].assign_config(make_default_cfg());
         add_layer_item(new_range, layers_item);
     }
     else if (const std::pair<coordf_t, coordf_t> &next_range = it_next_range->first; current_range.second <= next_range.first)
     {
-        const int layer_idx = m_objects_model->GetItemIdByLayerRange(obj_idx, next_range);
+        int layer_idx = -1;
+        wxDataViewItem next_layer_item = find_layer_child(next_range, layer_idx);
         assert(layer_idx >= 0);
         if (layer_idx >= 0)
         {
             if (current_range.second == next_range.first)
             {
-                // Splitting the next layer height range to two.
                 const auto old_config = ranges.at(next_range);
                 const coordf_t delta = next_range.second - next_range.first;
-                // Layer height of the current layer.
                 const coordf_t old_min_layer_height = get_min_layer_height(old_config.opt_int("extruder"));
-                // Layer height of the layer to be inserted.
                 const coordf_t new_min_layer_height = get_min_layer_height(0);
                 if (delta >= old_min_layer_height + new_min_layer_height - EPSILON) {
                     const coordf_t middle_layer_z = (new_min_layer_height > 0.5 * delta) ?
-	                    next_range.second - new_min_layer_height :
-                    	next_range.first + std::max(old_min_layer_height, 0.5 * delta);
+                        next_range.second - new_min_layer_height :
+                        next_range.first + std::max(old_min_layer_height, 0.5 * delta);
                     t_layer_height_range new_range = { middle_layer_z, next_range.second };
 
-                    // BBS: remove snapshot name "Add Height Range"
                     Plater::TakeSnapshot snapshot(wxGetApp().plater(), "");
                     changed = true;
 
-                    // create new 2 layers instead of deleted one
-                    // delete old layer
-
-                    wxDataViewItem layer_item = m_objects_model->GetItemByLayerRange(obj_idx, next_range);
-                    del_subobject_item(layer_item);
+                    del_subobject_item(next_layer_item);
 
                     ranges[new_range] = old_config;
                     add_layer_item(new_range, layers_item, layer_idx);
 
                     new_range = { current_range.second, middle_layer_z };
-                    ranges[new_range].assign_config(get_default_layer_config(obj_idx));
+                    ranges[new_range].assign_config(make_default_cfg());
                     add_layer_item(new_range, layers_item, layer_idx);
                 }
             }
             else if (next_range.first - current_range.second >= get_min_layer_height(0) - EPSILON)
             {
-                // Filling in a gap between the current and a new layer height range with a new one.
-                // BBS: remove snapshot name "Add Height Range"
                 take_snapshot("");
                 changed = true;
 
                 const t_layer_height_range new_range = { current_range.second, next_range.first };
-                ranges[new_range].assign_config(get_default_layer_config(obj_idx));
+                ranges[new_range].assign_config(make_default_cfg());
                 add_layer_item(new_range, layers_item, layer_idx);
             }
         }
     }
 
-    if (changed)
-        changed_object(obj_idx);
+    if (changed) {
+        if (obj_idx >= 0)
+            changed_object(obj_idx);
+        else if (plate_idx >= 0) {
+            PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+            if (plate_idx < ppl.get_plate_count())
+                ppl.get_plate(plate_idx)->update_slice_result_valid_state(false);
+        }
+    }
 
-    // The layer range panel is updated even if this function does not change the layer ranges, as the panel update
-    // may have been postponed from the "kill focus" event of a text field, if the focus was lost for the "add layer" button.
-    // select item to update layers sizer
     select_item(layers_item);
 }
 
@@ -5219,58 +5572,65 @@ void ObjectList::add_layer_range_after_current(const t_layer_height_range curren
 // When editing this function, please synchronize the conditions with add_layer_range_after_current().
 wxString ObjectList::can_add_new_range_after_current(const t_layer_height_range current_range)
 {
-    const int obj_idx = get_selected_obj_idx();
-    assert(obj_idx >= 0);
-    if (obj_idx < 0)
-        // This should not happen.
+    ModelObject* host = get_selected_layer_host_object();
+    if (!host)
         return "ObjectList assert";
 
-    auto& ranges = object(obj_idx)->layer_config_ranges;
+    auto& ranges = host->layer_config_ranges;
     auto it_range = ranges.find(current_range);
     assert(it_range != ranges.end());
     if (it_range == ranges.end())
-        // This shoudl not happen.
         return "ObjectList assert";
 
     auto it_next_range = it_range;
     if (++ it_next_range == ranges.end())
-    	// Adding a layer after the last layer is always possible.
         return "";
 
-    // BBS: remove all layer range message
-
-	// All right, new layer height range could be inserted.
-	return "";
+    return "";
 }
 
 void ObjectList::add_layer_item(const t_layer_height_range& range,
                                 const wxDataViewItem layers_item,
                                 const int layer_idx /* = -1*/)
 {
-    const int obj_idx = m_objects_model->GetObjectIdByItem(layers_item);
-    if (obj_idx < 0) return;
+    const DynamicPrintConfig* config_ptr = nullptr;
+    if (m_objects_model->IsPlateChild(layers_item)) {
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(layers_item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+            return;
+        config_ptr = &ppl.get_plate(plate_idx)->plate_host().layer_config_ranges()[range].get();
+    } else {
+        const int obj_idx = m_objects_model->GetObjectIdByItem(layers_item);
+        if (obj_idx < 0) return;
+        config_ptr = &object(obj_idx)->layer_config_ranges[range].get();
+    }
 
-    const DynamicPrintConfig& config = object(obj_idx)->layer_config_ranges[range].get();
-    if (!config.has("extruder"))
-        return;
+    const DynamicPrintConfig& config = *config_ptr;
+    const int extruder = config.has("extruder") ? config.opt_int("extruder") : 0;
 
     const auto layer_item = m_objects_model->AddLayersChild(layers_item,
                                                             range,
-                                                            config.opt_int("extruder"),
+                                                            extruder,
                                                             layer_idx);
     add_settings_item(layer_item, &config);
 }
 
 bool ObjectList::edit_layer_range(const t_layer_height_range& range, coordf_t layer_height)
 {
-    // Use m_selected_object_id instead of get_selected_obj_idx()
-    // because of get_selected_obj_idx() return obj_idx for currently selected item.
-    // But edit_layer_range(...) function can be called, when Selection in ObjectList could be changed
-    const int obj_idx = m_selected_object_id ;
-    if (obj_idx < 0)
+    ModelConfig* config = nullptr;
+    const int obj_idx = m_selected_object_id;
+    const int plate_idx = m_selected_plate_host_id;
+    if (obj_idx >= 0) {
+        config = &object(obj_idx)->layer_config_ranges[range];
+    } else if (plate_idx >= 0) {
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < ppl.get_plate_count())
+            config = &ppl.get_plate(plate_idx)->plate_host().layer_config_ranges()[range];
+    }
+    if (!config)
         return false;
 
-    ModelConfig* config = &object(obj_idx)->layer_config_ranges[range];
     if (fabs(layer_height - config->opt_float("layer_height")) < EPSILON)
         return false;
 
@@ -5280,7 +5640,13 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, coordf_t la
         layer_height <= get_max_layer_height(extruder_idx))
     {
         config->set_key_value("layer_height", new ConfigOptionFloat(layer_height));
-        changed_object(obj_idx);
+        if (obj_idx >= 0)
+            changed_object(obj_idx);
+        else if (plate_idx >= 0) {
+            PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+            if (plate_idx < ppl.get_plate_count())
+                ppl.get_plate(plate_idx)->update_slice_result_valid_state(false);
+        }
         return true;
     }
 
@@ -5289,18 +5655,28 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, coordf_t la
 
 bool ObjectList::edit_layer_range(const t_layer_height_range& range, const t_layer_height_range& new_range, bool dont_update_ui)
 {
-    // Use m_selected_object_id instead of get_selected_obj_idx()
-    // because of get_selected_obj_idx() return obj_idx for currently selected item.
-    // But edit_layer_range(...) function can be called, when Selection in ObjectList could be changed
     const int obj_idx = m_selected_object_id;
-    if (obj_idx < 0) return false;
+    const int plate_idx = m_selected_plate_host_id;
+    t_layer_config_ranges* ranges_ptr = nullptr;
+    wxDataViewItem root_item;
+    if (obj_idx >= 0) {
+        ranges_ptr = &object(obj_idx)->layer_config_ranges;
+        root_item = m_objects_model->GetLayerRootItem(m_objects_model->GetItemById(obj_idx));
+    } else if (plate_idx >= 0) {
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < ppl.get_plate_count()) {
+            ranges_ptr = &ppl.get_plate(plate_idx)->plate_host().layer_config_ranges();
+            root_item = m_objects_model->GetLayerRootItem(m_objects_model->GetItemByPlateId(plate_idx));
+        }
+    }
+    if (!ranges_ptr)
+        return false;
 
-    // BBS: remove snapeshot name "Edit Height Range"
     take_snapshot("");
 
     const ItemType sel_type = m_objects_model->GetItemType(GetSelection());
 
-    auto& ranges = object(obj_idx)->layer_config_ranges;
+    auto& ranges = *ranges_ptr;
 
     {
         ModelConfig config = std::move(ranges[range]);
@@ -5308,23 +5684,33 @@ bool ObjectList::edit_layer_range(const t_layer_height_range& range, const t_lay
         ranges[new_range] = std::move(config);
     }
 
-    changed_object(obj_idx);
+    if (obj_idx >= 0)
+        changed_object(obj_idx);
+    else if (plate_idx >= 0) {
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx < ppl.get_plate_count())
+            ppl.get_plate(plate_idx)->update_slice_result_valid_state(false);
+    }
 
-    wxDataViewItem root_item = m_objects_model->GetLayerRootItem(m_objects_model->GetItemById(obj_idx));
-    // To avoid update selection after deleting of a selected item (under GTK)
-    // set m_prevent_list_events to true
     m_prevent_list_events = true;
     m_objects_model->DeleteChildren(root_item);
 
+    wxDataViewItem new_layer_item;
     if (root_item.IsOk()) {
-        // create Layer item(s) according to the layer_config_ranges
         for (const auto& r : ranges)
             add_layer_item(r.first, root_item);
+        wxDataViewItemArray children;
+        m_objects_model->GetChildren(root_item, children);
+        for (const wxDataViewItem& ch : children) {
+            if (m_objects_model->GetLayerRangeByItem(ch) == new_range) {
+                new_layer_item = ch;
+                break;
+            }
+        }
     }
 
-    // if this function was invoked from wxEVT_CHANGE_SELECTION selected item could be other than itLayer or itLayerRoot
     if (!dont_update_ui && (sel_type & (itLayer | itLayerRoot)))
-        select_item(sel_type&itLayer ? m_objects_model->GetItemByLayerRange(obj_idx, new_range) : root_item);
+        select_item((sel_type & itLayer) && new_layer_item.IsOk() ? new_layer_item : root_item);
 
     Expand(root_item);
 
@@ -5408,6 +5794,10 @@ void ObjectList::update_selections()
 
     if ( ( m_selection_mode & (smSettings|smLayer|smLayerRoot|smVolume) ) == 0)
         m_selection_mode = smInstance;
+
+    // Keep plate-scoped children selected in ObjectList when canvas object selection is empty.
+    if (GetSelectedItemsCount() == 1 && m_objects_model->IsPlateChild(GetSelection()) && selection.is_empty())
+        return;
 
     // We doesn't update selection if itSettings | itLayerRoot | itLayer Item for the current object/part is selected
     if (GetSelectedItemsCount() == 1 && m_objects_model->GetItemType(GetSelection()) & (itSettings | itLayerRoot | itLayer))
@@ -5622,6 +6012,8 @@ void ObjectList::update_selections_on_canvas()
     {
         const ItemType& type = m_objects_model->GetItemType(item);
         const int obj_idx = m_objects_model->GetObjectIdByItem(item);
+        if (obj_idx < 0)
+            return;
 
         if (type == itVolume) {
             int vol_idx = m_objects_model->GetVolumeIdByItem(item);
@@ -7356,6 +7748,132 @@ void ObjectList::set_extruder_for_selected_items(const int extruder)
 void ObjectList::on_plate_added(PartPlate* part_plate)
 {
     wxDataViewItem plate_item = m_objects_model->AddPlate(part_plate);
+    if (part_plate && !part_plate->plate_host().is_empty())
+        add_plate_host_children_to_list(part_plate->get_index());
+}
+
+void ObjectList::add_plate_host_children_to_list(int plate_idx)
+{
+    PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+    if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+        return;
+    PartPlate* plate = ppl.get_plate(plate_idx);
+    if (!plate || plate->plate_host().is_empty())
+        return;
+    const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(plate_idx);
+    if (!plate_item.IsOk())
+        return;
+
+    for (const ModelVolume* vol : plate->plate_host().volumes()) {
+        if (!vol)
+            continue;
+        const int extruder = vol->config.has("extruder") ? vol->config.opt_int("extruder") : 0;
+        m_objects_model->AddVolumeChild(
+            plate_item, from_u8(vol->name), vol->type(), false, false, "", extruder, false);
+    }
+    if (!plate->plate_host().layer_config_ranges().empty())
+        add_layer_root_item(plate_item);
+    Expand(plate_item);
+}
+
+ModelObject* ObjectList::get_selected_layer_host_object(int* out_plate_idx) const
+{
+    if (out_plate_idx)
+        *out_plate_idx = -1;
+    const wxDataViewItem item = GetSelection();
+    if (!item.IsOk())
+        return nullptr;
+    if ((m_objects_model->GetItemType(item) & itPlate) || m_objects_model->IsPlateChild(item)) {
+        const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
+        PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+        if (plate_idx >= 0 && plate_idx < ppl.get_plate_count()) {
+            if (out_plate_idx)
+                *out_plate_idx = plate_idx;
+            return ppl.get_plate(plate_idx)->plate_host().host_object();
+        }
+        return nullptr;
+    }
+    const int obj_idx = get_selected_obj_idx();
+    return obj_idx >= 0 ? object(obj_idx) : nullptr;
+}
+
+void ObjectList::show_plate_volume_transform_dialog(int plate_idx, int vol_idx)
+{
+    PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+    if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
+        return;
+    PartPlate* plate = ppl.get_plate(plate_idx);
+    ModelVolumePtrs& vols = plate->plate_host().volumes();
+    if (vol_idx < 0 || static_cast<size_t>(vol_idx) >= vols.size() || !vols[vol_idx])
+        return;
+
+    ModelVolume* vol = vols[vol_idx];
+    const Vec3d pos   = vol->get_offset();
+    const Vec3d scale = vol->get_scaling_factor();
+    const Vec3d rot   = vol->get_rotation() * (180.0 / M_PI);
+    const Vec3d raw_sz = vol->mesh().bounding_box().size();
+    const Vec3d cur_sz(raw_sz.x() * scale.x(), raw_sz.y() * scale.y(), raw_sz.z() * scale.z());
+
+    wxDialog dlg(wxGetApp().plater(), wxID_ANY, _L("Transform Plate Modifier"), wxDefaultPosition, wxDefaultSize,
+                 wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+    auto* top_sizer = new wxBoxSizer(wxVERTICAL);
+    auto* grid = new wxFlexGridSizer(4, 6, 8);
+    grid->AddGrowableCol(1, 1);
+    grid->AddGrowableCol(2, 1);
+    grid->AddGrowableCol(3, 1);
+
+    auto add_row = [&](const wxString& label, double x, double y, double z, wxTextCtrl*& cx, wxTextCtrl*& cy, wxTextCtrl*& cz) {
+        grid->Add(new wxStaticText(&dlg, wxID_ANY, label), 0, wxALIGN_CENTER_VERTICAL);
+        cx = new wxTextCtrl(&dlg, wxID_ANY, wxString::Format("%.3f", x));
+        cy = new wxTextCtrl(&dlg, wxID_ANY, wxString::Format("%.3f", y));
+        cz = new wxTextCtrl(&dlg, wxID_ANY, wxString::Format("%.3f", z));
+        grid->Add(cx, 1, wxEXPAND);
+        grid->Add(cy, 1, wxEXPAND);
+        grid->Add(cz, 1, wxEXPAND);
+    };
+
+    grid->AddSpacer(0);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "X"), 0, wxALIGN_CENTER);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Y"), 0, wxALIGN_CENTER);
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, "Z"), 0, wxALIGN_CENTER);
+
+    wxTextCtrl *px, *py, *pz, *sx, *sy, *sz, *rx, *ry, *rz;
+    add_row(_L("Position (mm):"), pos.x(), pos.y(), pos.z(), px, py, pz);
+    add_row(_L("Size (mm):"), cur_sz.x(), cur_sz.y(), cur_sz.z(), sx, sy, sz);
+    add_row(_L("Rotation (deg):"), rot.x(), rot.y(), rot.z(), rx, ry, rz);
+
+    top_sizer->Add(grid, 1, wxEXPAND | wxALL, 12);
+    top_sizer->Add(dlg.CreateButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    dlg.SetSizerAndFit(top_sizer);
+    dlg.CentreOnParent();
+
+    if (dlg.ShowModal() != wxID_OK)
+        return;
+
+    auto parse_d = [](wxTextCtrl* ctrl, double fallback) {
+        double v = fallback;
+        ctrl->GetValue().ToDouble(&v);
+        return v;
+    };
+
+    const Vec3d new_pos(parse_d(px, pos.x()), parse_d(py, pos.y()), parse_d(pz, pos.z()));
+    const Vec3d new_sz(std::max(0.1, parse_d(sx, cur_sz.x())),
+                       std::max(0.1, parse_d(sy, cur_sz.y())),
+                       std::max(0.1, parse_d(sz, cur_sz.z())));
+    const Vec3d new_rot_rad(parse_d(rx, rot.x()) * (M_PI / 180.0),
+                            parse_d(ry, rot.y()) * (M_PI / 180.0),
+                            parse_d(rz, rot.z()) * (M_PI / 180.0));
+
+    take_snapshot(_u8L("Transform Plate Modifier"));
+    vol->set_offset(new_pos);
+    vol->set_rotation(new_rot_rad);
+    vol->set_scaling_factor(Vec3d(
+        raw_sz.x() > EPSILON ? new_sz.x() / raw_sz.x() : scale.x(),
+        raw_sz.y() > EPSILON ? new_sz.y() / raw_sz.y() : scale.y(),
+        raw_sz.z() > EPSILON ? new_sz.z() / raw_sz.z() : scale.z()));
+    plate->invalidate_plate_modifier_gl_volumes();
+    plate->update_slice_result_valid_state(false);
+    wxGetApp().plater()->set_current_canvas_as_dirty();
 }
 
 void ObjectList::on_plate_deleted(int plate_idx)
@@ -7388,6 +7906,8 @@ void ObjectList::reload_all_plates(bool notify_partplate)
     for (int i = 0; i < ppl.get_plate_count(); i++) {
         PartPlate* pp = ppl.get_plate(i);
         m_objects_model->AddPlate(pp, wxEmptyString);
+        if (pp && !pp->plate_host().is_empty())
+            add_plate_host_children_to_list(i);
     }
 
     size_t obj_idx = 0;

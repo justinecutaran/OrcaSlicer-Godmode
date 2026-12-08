@@ -116,6 +116,298 @@ namespace pt = boost::property_tree;
 
 #include <fast_float/fast_float.h>
 #include "libslic3r/ProjectTask.hpp"
+#include "libslic3r/PlateModifierHost.hpp"
+
+namespace {
+
+std::string serialize_mesh_to_binary_stl(const Slic3r::TriangleMesh &mesh)
+{
+    const auto &its = mesh.its;
+    const uint32_t tri_count = static_cast<uint32_t>(its.indices.size());
+    std::string out(84 + static_cast<size_t>(tri_count) * 50, '\0');
+    const char *hdr = "OrcaSlicer PlateHost Binary STL";
+    std::memcpy(out.data(), hdr, std::strlen(hdr));
+    std::memcpy(out.data() + 80, &tri_count, sizeof(uint32_t));
+    char *ptr = out.data() + 84;
+    for (uint32_t i = 0; i < tri_count; ++i) {
+        const auto &tri = its.indices[i];
+        const auto &v0  = its.vertices[tri(0)];
+        const auto &v1  = its.vertices[tri(1)];
+        const auto &v2  = its.vertices[tri(2)];
+        const float normal[3] = {0.f, 0.f, 0.f};
+        const float pts[9]    = {v0.x(), v0.y(), v0.z(), v1.x(), v1.y(), v1.z(), v2.x(), v2.y(), v2.z()};
+        const uint16_t attr   = 0;
+        std::memcpy(ptr,      normal, 12);
+        std::memcpy(ptr + 12, pts,    36);
+        std::memcpy(ptr + 48, &attr,   2);
+        ptr += 50;
+    }
+    return out;
+}
+
+Slic3r::TriangleMesh deserialize_binary_stl_to_mesh(const char *data, size_t size)
+{
+    if (data == nullptr || size < 84)
+        return {};
+    uint32_t tri_count = 0;
+    std::memcpy(&tri_count, data + 80, sizeof(uint32_t));
+    if (static_cast<uint64_t>(84) + static_cast<uint64_t>(tri_count) * 50 > size)
+        return {};
+    indexed_triangle_set its;
+    its.vertices.reserve(static_cast<size_t>(tri_count) * 3);
+    its.indices.reserve(tri_count);
+    const char *ptr = data + 84;
+    for (uint32_t i = 0; i < tri_count; ++i) {
+        float pts[9];
+        std::memcpy(pts, ptr + 12, 36);
+        ptr += 50;
+        const int base = static_cast<int>(its.vertices.size());
+        its.vertices.emplace_back(pts[0], pts[1], pts[2]);
+        its.vertices.emplace_back(pts[3], pts[4], pts[5]);
+        its.vertices.emplace_back(pts[6], pts[7], pts[8]);
+        its.indices.emplace_back(base, base + 1, base + 2);
+    }
+    Slic3r::its_merge_vertices(its);
+    return Slic3r::TriangleMesh(std::move(its));
+}
+
+bool save_plate_hosts_to_3mf_archive(mz_zip_archive &archive, const Slic3r::PlateDataPtrs &plate_data_list)
+{
+    using namespace Slic3r;
+    for (size_t idx = 0; idx < plate_data_list.size(); ++idx) {
+        const PlateData *plate_data = plate_data_list[idx];
+        if (plate_data == nullptr || !plate_data->plate_host || plate_data->plate_host->is_empty())
+            continue;
+
+        const PlateModifierHost &host = *plate_data->plate_host;
+        const int plate_num = plate_data->plate_index >= 0 ? (plate_data->plate_index + 1) : static_cast<int>(idx + 1);
+
+        pt::ptree root;
+        pt::ptree host_node;
+        host_node.put("<xmlattr>.version", 1);
+
+        // Plate host config overrides
+        const DynamicPrintConfig &cfg = host.config().get();
+        if (!cfg.empty()) {
+            pt::ptree cfg_node;
+            for (const std::string &key : cfg.keys()) {
+                const ConfigOption *opt = cfg.option(key);
+                if (opt == nullptr)
+                    continue;
+                pt::ptree meta;
+                meta.put("<xmlattr>.key", key);
+                meta.put("<xmlattr>.value", opt->serialize());
+                cfg_node.add_child("metadata", meta);
+            }
+            host_node.add_child("config", cfg_node);
+        }
+
+        // Plate height-range modifiers
+        const t_layer_config_ranges &ranges = host.layer_config_ranges();
+        if (!ranges.empty()) {
+            pt::ptree ranges_node;
+            for (const auto &[z_range, r_cfg] : ranges) {
+                pt::ptree r_node;
+                std::ostringstream oss_min, oss_max;
+                oss_min.imbue(std::locale::classic());
+                oss_max.imbue(std::locale::classic());
+                oss_min << std::setprecision(10) << z_range.first;
+                oss_max << std::setprecision(10) << z_range.second;
+                r_node.put("<xmlattr>.min_z", oss_min.str());
+                r_node.put("<xmlattr>.max_z", oss_max.str());
+                for (const std::string &key : r_cfg.keys()) {
+                    const ConfigOption *opt = r_cfg.option(key);
+                    if (opt == nullptr)
+                        continue;
+                    pt::ptree meta;
+                    meta.put("<xmlattr>.key", key);
+                    meta.put("<xmlattr>.value", opt->serialize());
+                    r_node.add_child("metadata", meta);
+                }
+                ranges_node.add_child("range", r_node);
+            }
+            host_node.add_child("layer_ranges", ranges_node);
+        }
+
+        // Plate modifier / negative / support volumes
+        const ModelVolumePtrs &vols = host.volumes();
+        if (!vols.empty()) {
+            pt::ptree vols_node;
+            for (size_t j = 0; j < vols.size(); ++j) {
+                const ModelVolume *vol = vols[j];
+                if (vol == nullptr)
+                    continue;
+                const std::string stl_path = "Metadata/plate_" + std::to_string(plate_num) + "_vol_" + std::to_string(j) + ".stl";
+                const std::string stl_bytes = serialize_mesh_to_binary_stl(vol->mesh());
+                if (!mz_zip_writer_add_mem(&archive, stl_path.c_str(), stl_bytes.data(), stl_bytes.size(), MZ_DEFAULT_COMPRESSION))
+                    return false;
+
+                pt::ptree v_node;
+                v_node.put("<xmlattr>.name", vol->name);
+                v_node.put("<xmlattr>.type", static_cast<int>(vol->type()));
+                v_node.put("<xmlattr>.mesh_file", stl_path);
+
+                std::ostringstream oss_mat;
+                oss_mat.imbue(std::locale::classic());
+                oss_mat << std::setprecision(17);
+                const Eigen::Matrix4d m = vol->get_matrix().matrix();
+                for (int r = 0; r < 4; ++r)
+                    for (int c = 0; c < 4; ++c)
+                        oss_mat << (r == 0 && c == 0 ? "" : " ") << m(r, c);
+                v_node.put("<xmlattr>.matrix", oss_mat.str());
+
+                const DynamicPrintConfig &v_cfg = vol->config.get();
+                for (const std::string &key : v_cfg.keys()) {
+                    const ConfigOption *opt = v_cfg.option(key);
+                    if (opt == nullptr)
+                        continue;
+                    pt::ptree meta;
+                    meta.put("<xmlattr>.key", key);
+                    meta.put("<xmlattr>.value", opt->serialize());
+                    v_node.add_child("metadata", meta);
+                }
+                vols_node.add_child("volume", v_node);
+            }
+            host_node.add_child("volumes", vols_node);
+        }
+
+        root.add_child("plate_host", host_node);
+        std::ostringstream xml_oss;
+        pt::write_xml(xml_oss, root);
+        const std::string xml_str  = xml_oss.str();
+        const std::string xml_path = "Metadata/plate_" + std::to_string(plate_num) + "_host.xml";
+        if (!mz_zip_writer_add_mem(&archive, xml_path.c_str(), xml_str.data(), xml_str.size(), MZ_DEFAULT_COMPRESSION))
+            return false;
+    }
+    return true;
+}
+
+void load_plate_hosts_from_3mf_files(const std::map<std::string, std::string> &files, Slic3r::PlateDataPtrs &plate_data_list, Slic3r::ConfigSubstitutionContext &config_substitutions)
+{
+    using namespace Slic3r;
+    if (files.empty())
+        return;
+
+    auto read_archive_entry = [&files](const std::string &path, std::string &out) -> bool {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        out = it->second;
+        return !out.empty();
+    };
+
+    for (size_t idx = 0; idx < plate_data_list.size(); ++idx) {
+        PlateData *plate_data = plate_data_list[idx];
+        if (plate_data == nullptr)
+            continue;
+        const int plate_num = plate_data->plate_index >= 0 ? (plate_data->plate_index + 1) : static_cast<int>(idx + 1);
+        const std::string xml_path = "Metadata/plate_" + std::to_string(plate_num) + "_host.xml";
+        std::string xml_buf;
+        if (!read_archive_entry(xml_path, xml_buf))
+            continue;
+
+        try {
+            std::istringstream iss(xml_buf);
+            pt::ptree root;
+            pt::read_xml(iss, root);
+            const auto host_opt = root.get_child_optional("plate_host");
+            if (!host_opt)
+                continue;
+
+            if (!plate_data->plate_host)
+                plate_data->plate_host = std::make_shared<PlateModifierHost>();
+            PlateModifierHost &host = *plate_data->plate_host;
+            host.clear();
+
+            if (const auto cfg_opt = host_opt->get_child_optional("config"); cfg_opt) {
+                DynamicPrintConfig loaded_cfg;
+                for (const auto &[tag, node] : *cfg_opt) {
+                    if (tag != "metadata")
+                        continue;
+                    const std::string key = node.get<std::string>("<xmlattr>.key", "");
+                    const std::string val = node.get<std::string>("<xmlattr>.value", "");
+                    if (!key.empty())
+                        loaded_cfg.set_deserialize(key, val, config_substitutions);
+                }
+                if (!loaded_cfg.empty())
+                    host.config().apply(loaded_cfg);
+            }
+
+            if (const auto ranges_opt = host_opt->get_child_optional("layer_ranges"); ranges_opt) {
+                for (const auto &[tag, node] : *ranges_opt) {
+                    if (tag != "range")
+                        continue;
+                    const coordf_t min_z = node.get<coordf_t>("<xmlattr>.min_z", 0.0);
+                    const coordf_t max_z = node.get<coordf_t>("<xmlattr>.max_z", 0.0);
+                    if (max_z <= min_z)
+                        continue;
+                    DynamicPrintConfig r_dyn;
+                    for (const auto &[mtag, mnode] : node) {
+                        if (mtag != "metadata")
+                            continue;
+                        const std::string key = mnode.get<std::string>("<xmlattr>.key", "");
+                        const std::string val = mnode.get<std::string>("<xmlattr>.value", "");
+                        if (!key.empty())
+                            r_dyn.set_deserialize(key, val, config_substitutions);
+                    }
+                    ModelConfig r_cfg;
+                    r_cfg.apply(r_dyn);
+                    host.layer_config_ranges().emplace(t_layer_height_range(min_z, max_z), std::move(r_cfg));
+                }
+            }
+
+            if (const auto vols_opt = host_opt->get_child_optional("volumes"); vols_opt) {
+                for (const auto &[tag, node] : *vols_opt) {
+                    if (tag != "volume")
+                        continue;
+                    const std::string vname     = node.get<std::string>("<xmlattr>.name", "Plate Modifier");
+                    const int         vtype_int = node.get<int>("<xmlattr>.type", static_cast<int>(ModelVolumeType::PARAMETER_MODIFIER));
+                    const std::string mesh_file = node.get<std::string>("<xmlattr>.mesh_file", "");
+                    const std::string mat_str   = node.get<std::string>("<xmlattr>.matrix", "");
+                    if (mesh_file.empty())
+                        continue;
+                    std::string stl_buf;
+                    if (!read_archive_entry(mesh_file, stl_buf))
+                        continue;
+                    TriangleMesh mesh = deserialize_binary_stl_to_mesh(stl_buf.data(), stl_buf.size());
+                    if (mesh.empty())
+                        continue;
+                    const auto vtype = static_cast<ModelVolumeType>(vtype_int);
+                    if (!PlateModifierHost::is_supported_plate_volume_type(vtype))
+                        continue;
+                    ModelVolume *vol = host.add_volume(std::move(mesh), vtype, vname);
+                    if (!mat_str.empty()) {
+                        std::istringstream mss(mat_str);
+                        mss.imbue(std::locale::classic());
+                        Eigen::Matrix4d m = Eigen::Matrix4d::Identity();
+                        bool ok = true;
+                        for (int r = 0; r < 4 && ok; ++r)
+                            for (int c = 0; c < 4 && ok; ++c)
+                                if (!(mss >> m(r, c)))
+                                    ok = false;
+                        if (ok)
+                            vol->set_transformation(Transform3d(m));
+                    }
+                    DynamicPrintConfig v_dyn;
+                    for (const auto &[mtag, mnode] : node) {
+                        if (mtag != "metadata")
+                            continue;
+                        const std::string key = mnode.get<std::string>("<xmlattr>.key", "");
+                        const std::string val = mnode.get<std::string>("<xmlattr>.value", "");
+                        if (!key.empty())
+                            v_dyn.set_deserialize(key, val, config_substitutions);
+                    }
+                    if (!v_dyn.empty())
+                        vol->config.apply(v_dyn);
+                }
+            }
+        } catch (const std::exception &e) {
+            BOOST_LOG_TRIVIAL(warning) << "3MF: failed to parse " << xml_path << ": " << e.what();
+        }
+    }
+}
+
+} // namespace
 
 // Slightly faster than sprintf("%.9g"), but there is an issue with the karma floating point formatter,
 // https://github.com/boostorg/spirit/pull/586
@@ -1221,6 +1513,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         // are built only after the whole archive has been walked, so by the time a volume names its JSON
         // every file it could refer to is already in here, whatever order the archive happened to be in.
         std::map<std::string, std::string> m_texture_displacement_files;
+        std::map<std::string, std::string> m_plate_host_files;
         void _apply_texture_displacement(ModelVolume &volume, const std::string &json_path);
         std::string m_curr_metadata_name;
         std::string m_curr_characters;
@@ -2126,6 +2419,16 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     //BBS parsing pattern thumbnail and plate thumbnails
                     _extract_file_from_archive(archive, stat);
                 }
+                else if (boost::algorithm::istarts_with(name, METADATA_DIR) &&
+                         (boost::algorithm::iends_with(name, "_host.xml") ||
+                          (name.find("_vol_") != std::string::npos && boost::algorithm::iends_with(name, ".stl")))) {
+                    constexpr mz_uint64 kMaxPlateHostEntry = mz_uint64(1) << 29;
+                    if (stat.m_uncomp_size > 0 && stat.m_uncomp_size <= kMaxPlateHostEntry) {
+                        std::string contents(static_cast<size_t>(stat.m_uncomp_size), '\0');
+                        if (mz_zip_reader_extract_to_mem(&archive, stat.m_file_index, contents.data(), contents.size(), 0))
+                            m_plate_host_files.emplace(name, std::move(contents));
+                    }
+                }
                 else if (!dont_load_config && boost::algorithm::istarts_with(name, METADATA_DIR) && boost::algorithm::iends_with(name, CALIBRATION_INFO_EXTENSION)) {
                     //BBS parsing pattern config files
                     _extract_file_from_archive(archive, stat);
@@ -2500,6 +2803,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 map_it++;
             }
         }
+
+        // Load optional plate-level modifier hosts (Metadata/plate_<N>_host.xml).
+        load_plate_hosts_from_3mf_files(m_plate_host_files, plate_data_list, config_substitutions);
 
         if ((plate_id > 0) && (plate_id <= m_plater_data.size())) {
             //remove the no need objects
@@ -6846,6 +7152,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
         if (!_add_cut_information_file_to_archive(archive, model)) {
             BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << boost::format(", _add_cut_information_file_to_archive failed\n");
+            return false;
+        }
+
+        if (!save_plate_hosts_to_3mf_archive(archive, plate_data_list)) {
+            BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ":" << __LINE__ << boost::format(", save_plate_hosts_to_3mf_archive failed\n");
             return false;
         }
 

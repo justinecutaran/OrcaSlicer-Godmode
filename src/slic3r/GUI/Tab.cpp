@@ -4085,6 +4085,14 @@ void TabPrintModel::update_model_config()
     m_config->apply(*m_parent_tab->m_config);
     m_prints.get_selected_preset().config.apply(*m_parent_tab->m_config);
     if (m_type != Preset::TYPE_PLATE && wxGetApp().plate_tab) {
+        if (auto* plate_model_tab = dynamic_cast<TabPrintModel*>(wxGetApp().plate_tab);
+            plate_model_tab && !plate_model_tab->m_object_configs.empty()) {
+            const DynamicPrintConfig& plate_host_cfg = plate_model_tab->m_object_configs.begin()->second->get();
+            if (!plate_host_cfg.empty()) {
+                m_config->apply(plate_host_cfg, true);
+                m_prints.get_selected_preset().config.apply(plate_host_cfg, true);
+            }
+        }
         m_config->apply_only(*wxGetApp().plate_tab->get_config(), plate_keys);
         m_prints.get_selected_preset().config.apply_only(*wxGetApp().plate_tab->get_config(), plate_keys);
     }
@@ -4368,9 +4376,30 @@ void TabPrintModel::update_custom_dirty(std::vector<std::string> &dirty_options,
     nonsys_options = concat(nonsys_options, m_all_keys);
 }
 
+static std::vector<std::string> object_process_options()
+{
+    std::vector<std::string> keys;
+    const std::vector<std::string>& all_print_opts = Preset::print_options();
+    keys.reserve(all_print_opts.size());
+    for (const std::string& key : all_print_opts) {
+        if (key == "inherits" || key == "compatible_printers" ||
+            key == "compatible_printers_condition" || key == "plugins")
+            continue;
+        keys.push_back(key);
+    }
+    std::sort(keys.begin(), keys.end());
+    return keys;
+}
+
+static const std::vector<std::string>& standard_object_options()
+{
+    static const std::vector<std::string> keys = concat(PrintObjectConfig().keys(), PrintRegionConfig().keys());
+    return keys;
+}
+
 //BBS: GUI refactor
 TabPrintPlate::TabPrintPlate(ParamsPanel* parent) :
-    TabPrintModel(parent, plate_keys)
+    TabPrintModel(parent, concat(plate_keys, object_process_options()))
 {
     m_parent_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
     m_type = Preset::TYPE_PLATE;
@@ -4379,8 +4408,19 @@ TabPrintPlate::TabPrintPlate(ParamsPanel* parent) :
 
 void TabPrintPlate::build()
 {
-    m_presets = &m_prints;
-    load_initial_data();
+    // Build full object/region process override pages (Quality, Strength, Speed, Support, Others)
+    // so the plate acts as an assembly-like override host for all objects on that plate.
+    TabPrintModel::build();
+
+    const std::vector<std::string>& std_keys = standard_object_options();
+    for (auto& p : m_pages) {
+        for (auto& g : p->m_optgroups) {
+            g->set_option_mode_if([&std_keys](std::string const& key) {
+                return !std::binary_search(std_keys.begin(), std_keys.end(), key) &&
+                       !std::binary_search(plate_keys.begin(), plate_keys.end(), key);
+            }, comGodmode);
+        }
+    }
 
     m_config->option("curr_bed_type", true);
     if (m_preset_bundle->project_config.has("curr_bed_type")) {
@@ -4406,6 +4446,10 @@ void TabPrintPlate::build()
         line.undo_to_sys = true;
     }
     optgroup->have_sys_config = [this] { m_back_to_sys = true; return true; };
+
+    // Keep "Plate Settings" as the first page ahead of Frequent / Quality / Strength / Speed / Support / Others.
+    m_pages.pop_back();
+    m_pages.insert(m_pages.begin(), page);
 }
 
 void TabPrintPlate::reset_model_config()
@@ -4418,12 +4462,16 @@ void TabPrintPlate::reset_model_config()
             plate_item.second->erase(k);
         }
         auto plate = dynamic_cast<PartPlate*>(plate_item.first);
-        plate->reset_bed_type();
-        plate->reset_skirt_start_angle();
-        plate->set_print_seq(PrintSequence::ByDefault);
-        plate->set_first_layer_print_sequence({});
-        plate->set_other_layers_print_sequence({});
-        plate->set_spiral_vase_mode(false, true);
+        if (plate) {
+            plate->plate_host().clear_config();
+            plate->reset_bed_type();
+            plate->reset_skirt_start_angle();
+            plate->set_print_seq(PrintSequence::ByDefault);
+            plate->set_first_layer_print_sequence({});
+            plate->set_other_layers_print_sequence({});
+            plate->set_spiral_vase_mode(false, true);
+            plate->update_slice_result_valid_state(false);
+        }
         notify_changed(plate_item.first);
     }
     update_model_config();
@@ -4533,6 +4581,8 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
     m_back_to_sys = false;
     for (auto plate_item : m_object_configs) {
         plate_item.second->touch();
+        if (auto plate = dynamic_cast<PartPlate*>(plate_item.first))
+            plate->update_slice_result_valid_state(false);
         notify_changed(plate_item.first);
     }
 
@@ -4577,27 +4627,6 @@ void TabPrintPlate::update_custom_dirty(std::vector<std::string> &dirty_options,
             }
         }
     }
-}
-
-static std::vector<std::string> object_process_options()
-{
-    std::vector<std::string> keys;
-    const std::vector<std::string>& all_print_opts = Preset::print_options();
-    keys.reserve(all_print_opts.size());
-    for (const std::string& key : all_print_opts) {
-        if (key == "inherits" || key == "compatible_printers" ||
-            key == "compatible_printers_condition" || key == "plugins")
-            continue;
-        keys.push_back(key);
-    }
-    std::sort(keys.begin(), keys.end());
-    return keys;
-}
-
-static const std::vector<std::string>& standard_object_options()
-{
-    static const std::vector<std::string> keys = concat(PrintObjectConfig().keys(), PrintRegionConfig().keys());
-    return keys;
 }
 
 TabPrintObject::TabPrintObject(ParamsPanel* parent) :

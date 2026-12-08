@@ -1582,6 +1582,7 @@ private:
     void _render_imex_ghosts_xray();
     // IMEX ghost hover tooltip: filament swatch + label drawn as an ImGui overlay.
     void _render_imex_ghost_tooltip();
+    void _render_plate_modifiers();
     void _render_section_view_caps();
     void _render_wireframe_overlay();
     bool _is_below_plate_view_active() const;

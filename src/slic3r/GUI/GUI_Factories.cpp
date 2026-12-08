@@ -2094,6 +2094,24 @@ void MenuFactory::create_plate_menu()
         [](wxCommandEvent&) { plater()->add_file(); }, "menu_add_part", menu,
         []() {return wxGetApp().plater()->can_add_model(); }, m_parent);
 
+    // Plate-level modifiers, negatives, support volumes, and height-range modifiers
+    menu->AppendSeparator();
+    wxMenu* plate_modifier_sub = append_submenu_add_generic(menu, ModelVolumeType::PARAMETER_MODIFIER);
+    append_submenu(menu, plate_modifier_sub, wxID_ANY, _L("Add Modifier"), "", "menu_add_modifier",
+        []() { return true; }, m_parent);
+    wxMenu* plate_negative_sub = append_submenu_add_generic(menu, ModelVolumeType::NEGATIVE_VOLUME);
+    append_submenu(menu, plate_negative_sub, wxID_ANY, _L("Add Negative Part"), "", "menu_add_negative",
+        []() { return true; }, m_parent);
+    wxMenu* plate_blocker_sub = append_submenu_add_generic(menu, ModelVolumeType::SUPPORT_BLOCKER);
+    append_submenu(menu, plate_blocker_sub, wxID_ANY, _L("Add Support Blocker"), "", "menu_add_blocker",
+        []() { return true; }, m_parent);
+    wxMenu* plate_enforcer_sub = append_submenu_add_generic(menu, ModelVolumeType::SUPPORT_ENFORCER);
+    append_submenu(menu, plate_enforcer_sub, wxID_ANY, _L("Add Support Enforcer"), "", "menu_add_enforcer",
+        []() { return true; }, m_parent);
+    append_menu_item(menu, wxID_ANY, _L("Height Range Modifier"), "",
+        [](wxCommandEvent&) { obj_list()->layers_editing(); }, "", nullptr,
+        []() { return true; }, m_parent);
+
     menu->AppendSeparator();
     // reload all objects on current plate
     append_menu_item(

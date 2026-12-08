@@ -227,18 +227,66 @@ bool ObjectSettings::update_settings_list()
         if (type != itPlate && type != itObject && type != itVolume && type != itLayerRoot && type != itLayer) {
             continue;
         }
-        int plate_id = objects_model->GetPlateIdByItem(item);
+        int plate_id = objects_model->GetPlateIdByChildItem(item);
         PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
         if (plate_id < 0 || plate_id >= ppl.get_plate_count()) {
             plate_id = ppl.get_curr_plate_index();
         }
         assert(plate_id >= 0 && plate_id < ppl.get_plate_count());
-        static ModelConfig cfg;
-        cfg.assign_config(*ppl.get_plate(plate_id)->config());
+        PartPlate* plate = ppl.get_plate(plate_id);
+        ModelConfig* plate_cfg_ptr = &plate->plate_host().config();
+        {
+            static const std::vector<std::string> kPlateSyncKeys = {
+                "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence",
+                "first_layer_sequence_choice", "other_layers_print_sequence",
+                "other_layers_sequence_choice", "print_sequence", "spiral_mode"
+            };
+            const DynamicPrintConfig* raw_plate_cfg = plate->config();
+            for (const std::string& pk : kPlateSyncKeys) {
+                if (raw_plate_cfg && raw_plate_cfg->has(pk))
+                    plate_cfg_ptr->set_key_value(pk, raw_plate_cfg->option(pk)->clone());
+                else if (plate_cfg_ptr->has(pk))
+                    plate_cfg_ptr->erase(pk);
+            }
+        }
         if (type == itPlate) {
             is_plate_settings = true;
-            plate_configs.emplace(ppl.get_plate(plate_id), &cfg);
+            plate_configs.emplace(plate, plate_cfg_ptr);
             break;
+        }
+
+        // Plate-scoped children (plate modifiers, plate height ranges) bind to plate->plate_host().
+        if (objects_model->IsPlateChild(item)) {
+            ModelObject* host_obj = plate->plate_host().host_object();
+            if (!host_obj)
+                continue;
+            if (type == itVolume) {
+                is_volume_settings = true;
+                if (parent_object && parent_object != host_obj)
+                    return false;
+                plate_configs.emplace(plate, plate_cfg_ptr);
+                parent_object = host_obj;
+                const int vol_idx = objects_model->GetVolumeIdByItem(item);
+                if (vol_idx < 0 || static_cast<size_t>(vol_idx) >= host_obj->volumes.size())
+                    continue;
+                auto volume = host_obj->volumes[vol_idx];
+                object_configs.emplace(volume, &volume->config);
+            }
+            else if (type == itLayer) {
+                is_layer_range_settings = true;
+                if (parent_object && parent_object != host_obj)
+                    return false;
+                plate_configs.emplace(plate, plate_cfg_ptr);
+                parent_object = host_obj;
+                t_layer_height_range height_range = objects_model->GetLayerRangeByItem(item);
+                auto range_it = host_obj->layer_config_ranges.find(height_range);
+                if (range_it != host_obj->layer_config_ranges.end())
+                    object_configs.emplace((ObjectBase*)(&range_it->second), &range_it->second);
+            }
+            else if (type == itLayerRoot) {
+                is_layer_root = true;
+            }
+            continue;
         }
 
         const int obj_idx = objects_model->GetObjectIdByItem(item);
@@ -246,14 +294,14 @@ bool ObjectSettings::update_settings_list()
         auto object = wxGetApp().model().objects[obj_idx];
         if (type == itObject) {
             is_object_settings = true;
-            plate_configs.emplace(ppl.get_plate(plate_id), &cfg);
+            plate_configs.emplace(plate, plate_cfg_ptr);
             object_configs.emplace(object, &object->config);
         } 
         else if(type == itVolume){
             is_volume_settings = true;
             if (parent_object && parent_object != object)
                 return false;
-            plate_configs.emplace(ppl.get_plate(plate_id), &cfg);
+            plate_configs.emplace(plate, plate_cfg_ptr);
             parent_object = object;
             const int vol_idx = objects_model->GetVolumeIdByItem(item);
             assert(vol_idx >= 0);
@@ -264,7 +312,7 @@ bool ObjectSettings::update_settings_list()
             is_layer_range_settings = true;
             if (parent_object && parent_object != object)
                 return false;
-            plate_configs.emplace(ppl.get_plate(plate_id), &cfg);
+            plate_configs.emplace(plate, plate_cfg_ptr);
             parent_object = object;
 
             t_layer_height_range height_range = objects_model->GetLayerRangeByItem(item);

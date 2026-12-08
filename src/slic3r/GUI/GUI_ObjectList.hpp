@@ -189,6 +189,7 @@ private:
     std::vector<wxBitmap*>      m_bmp_vector;
 
     int			m_selected_object_id = -1;
+    int			m_selected_plate_host_id = -1;
     bool		m_prevent_list_events = false;		// We use this flag to avoid circular event handling Select()
                                                     // happens to fire a wxEVT_LIST_ITEM_SELECTED on OSX, whose event handler
                                                     // calls this method again and again and again
@@ -338,6 +339,9 @@ public:
 
     void                boolean();    // BBS: Boolean Operation of parts
     wxDataViewItem      add_layer_root_item(const wxDataViewItem obj_item);
+    void                add_plate_host_children_to_list(int plate_idx);
+    ModelObject*        get_selected_layer_host_object(int* out_plate_idx = nullptr) const;
+    void                show_plate_volume_transform_dialog(int plate_idx, int vol_idx);
     wxDataViewItem      add_settings_item(wxDataViewItem parent_item, const DynamicPrintConfig* config);
 
     DynamicPrintConfig  get_default_layer_config(const int obj_idx);

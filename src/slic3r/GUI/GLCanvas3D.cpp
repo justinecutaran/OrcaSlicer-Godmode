@@ -8633,6 +8633,42 @@ void GLCanvas3D::_render_imex_ghosts(bool xray_pass)
     }
 }
 
+void GLCanvas3D::_render_plate_modifiers()
+{
+    GLShaderProgram* shader = wxGetApp().get_current_shader();
+    if (shader == nullptr)
+        return;
+
+    const Camera& camera = wxGetApp().plater()->get_camera();
+    const Transform3d& view_matrix = camera.get_view_matrix();
+    shader->set_uniform("projection_matrix", camera.get_projection_matrix());
+    shader->set_uniform("print_volume.type", -1);
+    shader->set_uniform("slope.actived", false);
+
+    PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
+    for (int i = 0; i < ppl.get_plate_count(); ++i) {
+        PartPlate* plate = ppl.get_plate(i);
+        if (!plate || plate->plate_host().volumes().empty())
+            continue;
+        const auto& vols = plate->ensure_plate_modifier_gl_volumes();
+        for (const auto& v : vols) {
+            if (!v || !v->is_active)
+                continue;
+            const Transform3d model_matrix = v->world_matrix();
+            shader->set_uniform("volume_world_matrix", model_matrix);
+            shader->set_uniform("slope.volume_world_normal_matrix",
+                static_cast<Matrix3f>(model_matrix.matrix().block(0, 0, 3, 3).inverse().transpose().cast<float>()));
+            shader->set_uniform("view_model_matrix", view_matrix * model_matrix);
+            const Matrix3d view_normal_matrix = view_matrix.matrix().block(0, 0, 3, 3)
+                * model_matrix.matrix().block(0, 0, 3, 3).inverse().transpose();
+            shader->set_uniform("view_normal_matrix", view_normal_matrix);
+            v->set_render_color();
+            v->model.set_color(v->render_color);
+            v->render();
+        }
+    }
+}
+
 void GLCanvas3D::_render_imex_ghost_tooltip()
 {
     if (m_hover_ghost_head < 0)
@@ -10122,6 +10158,7 @@ void GLCanvas3D::_render_objects(GLVolumeCollection::ERenderType type, bool with
             // IMEX ghosts are transparent and share the same shader/camera state;
             // render them right after the main transparent pass while the shader is still bound.
             _render_imex_ghosts();
+            _render_plate_modifiers();
             break;
         }
         }

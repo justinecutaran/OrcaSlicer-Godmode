@@ -1,0 +1,534 @@
+#pragma once
+
+#include "BoundingBox.hpp"
+#include "Config.hpp"
+#include "Model.hpp"
+#include "Point.hpp"
+#include "PrintConfig.hpp"
+#include "TriangleMesh.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <cereal/access.hpp>
+#include <cereal/types/string.hpp>
+#include <cereal/types/vector.hpp>
+
+namespace Slic3r {
+
+// Plate-scoped host for plate-level settings overrides, modifier/negative/support
+// volumes, and height-range modifiers.
+//
+// Coordinates:
+//   Plate volumes are stored in plate-local coordinates relative to the plate's
+//   origin (PartPlate::get_origin()). When plates shift on the virtual bed, plate
+//   volumes move with their plate automatically.
+//
+// Layering precedence during slicing (Print::apply):
+//   Print defaults
+//     -> Plate host PrintObject / PrintRegion overrides (PlateModifierHost::config())
+//       -> Plate hardware/sequence overrides (PartPlate::m_config)
+//         -> ModelObject config
+//           -> ModelVolume config
+//             -> Layer range config (object layer range wins over plate layer range)
+//
+// When empty (the default), is_empty() is O(1) and stock slicing/3MF paths run
+// without any extra allocations or mutations.
+class PlateModifierHost
+{
+public:
+    PlateModifierHost() = default;
+
+    PlateModifierHost(const PlateModifierHost &other) { copy_from(other); }
+    PlateModifierHost &operator=(const PlateModifierHost &other)
+    {
+        if (this != &other)
+            copy_from(other);
+        return *this;
+    }
+
+    PlateModifierHost(PlateModifierHost &&) noexcept            = default;
+    PlateModifierHost &operator=(PlateModifierHost &&) noexcept = default;
+    ~PlateModifierHost()                                        = default;
+
+    ModelObject *host_object()
+    {
+        return m_model.objects.empty() ? nullptr : m_model.objects.front();
+    }
+
+    const ModelObject *host_object() const
+    {
+        return m_model.objects.empty() ? nullptr : m_model.objects.front();
+    }
+
+    ModelObject *ensure_host()
+    {
+        if (m_model.objects.empty()) {
+            ModelObject *obj = m_model.add_object();
+            obj->name        = "PlateHost";
+            obj->add_instance();
+        }
+        return m_model.objects.front();
+    }
+
+    bool is_empty() const
+    {
+        const ModelObject *obj = host_object();
+        if (obj == nullptr)
+            return true;
+        return obj->config.empty() && obj->volumes.empty() && obj->layer_config_ranges.empty();
+    }
+
+    bool has_geometry_or_layers() const
+    {
+        const ModelObject *obj = host_object();
+        if (obj == nullptr)
+            return false;
+        return !obj->volumes.empty() || !obj->layer_config_ranges.empty();
+    }
+
+    ModelConfig &config() { return ensure_host()->config; }
+
+    const ModelConfig &config() const
+    {
+        if (const ModelObject *obj = host_object(); obj != nullptr)
+            return obj->config;
+        static const ModelConfig empty_cfg;
+        return empty_cfg;
+    }
+
+    ModelVolumePtrs &volumes() { return ensure_host()->volumes; }
+
+    const ModelVolumePtrs &volumes() const
+    {
+        if (const ModelObject *obj = host_object(); obj != nullptr)
+            return obj->volumes;
+        static const ModelVolumePtrs empty_vols;
+        return empty_vols;
+    }
+
+    t_layer_config_ranges &layer_config_ranges() { return ensure_host()->layer_config_ranges; }
+
+    const t_layer_config_ranges &layer_config_ranges() const
+    {
+        if (const ModelObject *obj = host_object(); obj != nullptr)
+            return obj->layer_config_ranges;
+        static const t_layer_config_ranges empty_ranges;
+        return empty_ranges;
+    }
+
+    ModelVolume *add_volume(TriangleMesh &&mesh, ModelVolumeType type, const std::string &name)
+    {
+        ModelObject *obj = ensure_host();
+        ModelVolume *vol = obj->add_volume(std::move(mesh), type);
+        vol->name        = name;
+        vol->set_new_unique_id();
+        return vol;
+    }
+
+    ModelVolume *add_volume(const ModelVolume &other)
+    {
+        ModelObject *obj = ensure_host();
+        ModelVolume *vol = obj->add_volume(other);
+        vol->set_new_unique_id();
+        return vol;
+    }
+
+    void delete_volume(size_t idx)
+    {
+        ModelObject *obj = host_object();
+        if (obj == nullptr || idx >= obj->volumes.size())
+            return;
+        obj->delete_volume(idx);
+    }
+
+    void clear() { m_model.clear_objects(); }
+
+    // Clear only config overrides (keeps volumes and height ranges intact).
+    void clear_config()
+    {
+        if (ModelObject *obj = host_object(); obj != nullptr)
+            obj->config.reset();
+    }
+
+    static bool is_supported_plate_volume_type(ModelVolumeType type)
+    {
+        return type == ModelVolumeType::PARAMETER_MODIFIER ||
+               type == ModelVolumeType::NEGATIVE_VOLUME ||
+               type == ModelVolumeType::SUPPORT_BLOCKER ||
+               type == ModelVolumeType::SUPPORT_ENFORCER;
+    }
+
+    // Build a deterministic fingerprint of volumes + transforms for GL cache invalidation.
+    std::string volumes_fingerprint(const Vec3d &plate_origin, int selected_vol_idx) const
+    {
+        const ModelObject *obj = host_object();
+        if (obj == nullptr || obj->volumes.empty())
+            return {};
+        std::string key = std::to_string(plate_origin.x()) + "," + std::to_string(plate_origin.y()) + "," +
+                          std::to_string(selected_vol_idx) + ";";
+        for (const ModelVolume *vol : obj->volumes) {
+            if (vol == nullptr)
+                continue;
+            key += std::to_string(vol->id().id) + ":" + std::to_string(static_cast<int>(vol->type())) + ":";
+            const Transform3d &m = vol->get_matrix();
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c)
+                    key += std::to_string(m(r, c)) + ",";
+            key += std::to_string(vol->mesh().facets_count()) + ";";
+        }
+        return key;
+    }
+
+private:
+    friend class cereal::access;
+
+    template<class Archive> void save(Archive &ar) const
+    {
+        const bool has_host = !is_empty();
+        ar(has_host);
+        if (!has_host)
+            return;
+
+        const ModelObject *obj = host_object();
+        ar(obj->config.get());
+
+        // Height-range modifiers
+        const size_t range_cnt = obj->layer_config_ranges.size();
+        ar(range_cnt);
+        for (const auto &[z_range, r_cfg] : obj->layer_config_ranges) {
+            ar(z_range.first, z_range.second, r_cfg.get());
+        }
+
+        // Plate modifier / negative / support volumes
+        const size_t vol_cnt = obj->volumes.size();
+        ar(vol_cnt);
+        for (const ModelVolume *vol : obj->volumes) {
+            const std::string vname = vol ? vol->name : std::string();
+            const int vtype = vol ? static_cast<int>(vol->type()) : static_cast<int>(ModelVolumeType::INVALID);
+            ar(vname, vtype);
+            if (!vol)
+                continue;
+            const Eigen::Matrix4d m = vol->get_matrix().matrix();
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    ar(m(r, c));
+            ar(vol->config.get());
+            const auto &its = vol->mesh().its;
+            const size_t v_sz = its.vertices.size();
+            const size_t i_sz = its.indices.size();
+            ar(v_sz, i_sz);
+            for (const auto &v : its.vertices)
+                ar(v.x(), v.y(), v.z());
+            for (const auto &tri : its.indices)
+                ar(tri(0), tri(1), tri(2));
+        }
+    }
+
+    template<class Archive> void load(Archive &ar)
+    {
+        m_model.clear_objects();
+        bool has_host = false;
+        ar(has_host);
+        if (!has_host)
+            return;
+
+        ModelObject *obj = ensure_host();
+        DynamicPrintConfig loaded_cfg;
+        ar(loaded_cfg);
+        if (!loaded_cfg.empty())
+            obj->config.apply(loaded_cfg);
+
+        size_t range_cnt = 0;
+        ar(range_cnt);
+        for (size_t i = 0; i < range_cnt; ++i) {
+            coordf_t min_z = 0.0, max_z = 0.0;
+            DynamicPrintConfig r_dyn;
+            ar(min_z, max_z, r_dyn);
+            ModelConfig r_cfg;
+            r_cfg.apply(r_dyn);
+            obj->layer_config_ranges.emplace(t_layer_height_range(min_z, max_z), std::move(r_cfg));
+        }
+
+        size_t vol_cnt = 0;
+        ar(vol_cnt);
+        for (size_t i = 0; i < vol_cnt; ++i) {
+            std::string vname;
+            int vtype_int = 0;
+            ar(vname, vtype_int);
+            const auto vtype = static_cast<ModelVolumeType>(vtype_int);
+            if (vtype == ModelVolumeType::INVALID)
+                continue;
+            Eigen::Matrix4d m = Eigen::Matrix4d::Identity();
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    ar(m(r, c));
+            DynamicPrintConfig v_dyn;
+            ar(v_dyn);
+            size_t v_sz = 0, i_sz = 0;
+            ar(v_sz, i_sz);
+            indexed_triangle_set its;
+            its.vertices.resize(v_sz);
+            its.indices.resize(i_sz);
+            for (size_t k = 0; k < v_sz; ++k) {
+                float x = 0.f, y = 0.f, z = 0.f;
+                ar(x, y, z);
+                its.vertices[k] = Vec3f(x, y, z);
+            }
+            for (size_t k = 0; k < i_sz; ++k) {
+                int a = 0, b = 0, c = 0;
+                ar(a, b, c);
+                its.indices[k] = stl_triangle_vertex_indices(a, b, c);
+            }
+            ModelVolume *vol = add_volume(TriangleMesh(std::move(its)), vtype, vname);
+            vol->set_transformation(Transform3d(m));
+            if (!v_dyn.empty())
+                vol->config.apply(v_dyn);
+        }
+    }
+
+    void copy_from(const PlateModifierHost &other)
+    {
+        m_model.clear_objects();
+        if (!other.is_empty())
+            m_model = other.m_model;
+    }
+
+    Model m_model;
+};
+
+// Merge plate-level height-range modifiers with object-level height-range modifiers.
+// Precedence: on any overlapping Z interval, keys set by the object range override
+// keys set by the plate range; non-overlapping keys from both apply.
+inline t_layer_config_ranges merge_plate_and_object_layer_ranges(
+    const t_layer_config_ranges &plate_ranges,
+    const t_layer_config_ranges &object_ranges)
+{
+    if (plate_ranges.empty())
+        return object_ranges;
+    if (object_ranges.empty())
+        return plate_ranges;
+
+    std::vector<coordf_t> z_points;
+    z_points.reserve((plate_ranges.size() + object_ranges.size()) * 2);
+    for (const auto &[range, _] : plate_ranges) {
+        z_points.push_back(range.first);
+        z_points.push_back(range.second);
+    }
+    for (const auto &[range, _] : object_ranges) {
+        z_points.push_back(range.first);
+        z_points.push_back(range.second);
+    }
+    std::sort(z_points.begin(), z_points.end());
+    z_points.erase(std::unique(z_points.begin(), z_points.end(),
+                               [](coordf_t a, coordf_t b) { return std::abs(a - b) <= 1e-6; }),
+                   z_points.end());
+
+    auto find_covering = [](const t_layer_config_ranges &ranges, coordf_t mid_z) -> const ModelConfig * {
+        for (const auto &[range, cfg] : ranges) {
+            if (mid_z >= range.first - 1e-6 && mid_z <= range.second + 1e-6)
+                return &cfg;
+        }
+        return nullptr;
+    };
+
+    t_layer_config_ranges merged;
+    for (size_t i = 0; i + 1 < z_points.size(); ++i) {
+        const coordf_t z0 = z_points[i];
+        const coordf_t z1 = z_points[i + 1];
+        if (z1 - z0 <= 1e-6)
+            continue;
+        const coordf_t     mid_z = 0.5 * (z0 + z1);
+        const ModelConfig *p_cfg = find_covering(plate_ranges, mid_z);
+        const ModelConfig *o_cfg = find_covering(object_ranges, mid_z);
+        if (p_cfg == nullptr && o_cfg == nullptr)
+            continue;
+
+        ModelConfig combined;
+        if (p_cfg != nullptr)
+            combined.apply(*p_cfg);
+        if (o_cfg != nullptr)
+            combined.apply(*o_cfg); // object overrides plate on overlap
+
+        // Coalesce with immediately preceding interval if configs are identical.
+        if (!merged.empty()) {
+            auto last = std::prev(merged.end());
+            if (std::abs(last->first.second - z0) <= 1e-6 && last->second.get() == combined.get()) {
+                const coordf_t prev_z0 = last->first.first;
+                ModelConfig    prev_cfg;
+                prev_cfg.assign_config(last->second);
+                merged.erase(last);
+                merged.emplace(t_layer_height_range(prev_z0, z1), std::move(prev_cfg));
+                continue;
+            }
+        }
+        merged.emplace(t_layer_height_range(z0, z1), std::move(combined));
+    }
+    return merged;
+}
+
+// Compute the world-space bounding box of a single ModelObject instance's printable parts.
+inline BoundingBoxf3 compute_instance_parts_world_bbox(const ModelObject &obj, const ModelInstance &inst)
+{
+    BoundingBoxf3     bbox;
+    const Transform3d inst_mat = inst.get_matrix();
+    for (const ModelVolume *vol : obj.volumes) {
+        if (vol == nullptr || !vol->is_model_part())
+            continue;
+        bbox.merge(vol->mesh().transformed_bounding_box(inst_mat * vol->get_matrix()));
+    }
+    return bbox;
+}
+
+// Inject plate-level modifier/negative/support volumes into `dst_object` for a specific
+// `inst` of `src_object`, transforming each overlapping plate volume from plate-local
+// world space into `inst`'s object-local space.
+//
+// `preserve_volume_ids` keeps `plate_vol->id()` on the copied volume (for 1-instance objects)
+// so Print::apply() keeps stable IDs across unchanged frames.
+inline size_t collect_plate_modifier_volumes_for_object(
+    const PlateModifierHost &host,
+    const Vec3d             &plate_origin,
+    const ModelObject       &src_object,
+    const ModelInstance     &inst,
+    ModelObject             &dst_object,
+    bool                     preserve_volume_ids = true)
+{
+    const ModelVolumePtrs &plate_vols = host.volumes();
+    if (plate_vols.empty())
+        return 0;
+
+    const BoundingBoxf3 obj_world_bbox = compute_instance_parts_world_bbox(src_object, inst);
+    if (!obj_world_bbox.defined)
+        return 0;
+
+    const Transform3d inst_inv        = inst.get_matrix().inverse();
+    const Transform3d plate_translate = Transform3d(Eigen::Translation3d(plate_origin));
+
+    size_t injected = 0;
+    for (const ModelVolume *plate_vol : plate_vols) {
+        if (plate_vol == nullptr || !PlateModifierHost::is_supported_plate_volume_type(plate_vol->type()))
+            continue;
+
+        const Transform3d   vol_world_mat  = plate_translate * plate_vol->get_matrix();
+        const BoundingBoxf3 vol_world_bbox = plate_vol->mesh().transformed_bounding_box(vol_world_mat);
+        if (!vol_world_bbox.defined)
+            continue;
+
+        // Overlap culling in world space (support enforcers/blockers may sit below overhangs in Z,
+        // so check XY overlap for them; check 3D overlap with small tolerance for modifiers/negatives).
+        constexpr double kMargin = 1.0;
+        const bool xy_overlap =
+            (vol_world_bbox.max.x() + kMargin >= obj_world_bbox.min.x()) &&
+            (vol_world_bbox.min.x() - kMargin <= obj_world_bbox.max.x()) &&
+            (vol_world_bbox.max.y() + kMargin >= obj_world_bbox.min.y()) &&
+            (vol_world_bbox.min.y() - kMargin <= obj_world_bbox.max.y());
+        if (!xy_overlap)
+            continue;
+
+        if (plate_vol->type() != ModelVolumeType::SUPPORT_ENFORCER &&
+            plate_vol->type() != ModelVolumeType::SUPPORT_BLOCKER) {
+            const bool z_overlap =
+                (vol_world_bbox.max.z() + kMargin >= obj_world_bbox.min.z()) &&
+                (vol_world_bbox.min.z() - kMargin <= obj_world_bbox.max.z());
+            if (!z_overlap)
+                continue;
+        }
+
+        // ModelObject::add_volume(const ModelVolume&) preserves other's ObjectID via copy_id().
+        ModelVolume *dst_vol = dst_object.add_volume(*plate_vol);
+        dst_vol->set_transformation(inst_inv * vol_world_mat);
+        if (!preserve_volume_ids)
+            dst_vol->set_new_unique_id();
+        ++injected;
+    }
+    return injected;
+}
+
+// Build a temporary Model for Print::apply() that injects plate-level modifier/negative/
+// support volumes and height-range modifiers ONLY onto objects belonging to the given plate,
+// without mutating `src_model`.
+//
+// Returns nullptr when `host` has no volumes and no height ranges (caller passes `src_model`
+// directly with zero overhead).
+inline std::unique_ptr<Model> build_plate_augmented_model(
+    const Model                         &src_model,
+    const PlateModifierHost             &host,
+    const Vec3d                         &plate_origin,
+    const std::set<std::pair<int, int>> &plate_obj_instances)
+{
+    if (!host.has_geometry_or_layers())
+        return nullptr;
+
+    // Model copy constructor preserves all ObjectIDs (Model, ModelObject, ModelVolume, ModelInstance).
+    auto dst = std::make_unique<Model>(src_model);
+
+    const bool has_plate_vols   = !host.volumes().empty();
+    const bool has_plate_layers = !host.layer_config_ranges().empty();
+
+    std::vector<ModelObject *> extra_split_objects;
+    std::vector<size_t>        indices_to_erase;
+
+    for (size_t obj_idx = 0; obj_idx < src_model.objects.size(); ++obj_idx) {
+        const ModelObject *src_obj = src_model.objects[obj_idx];
+        ModelObject       *dst_obj = dst->objects[obj_idx];
+        if (src_obj == nullptr || dst_obj == nullptr)
+            continue;
+
+        // Collect printable instance indices of this object that live on this plate.
+        std::vector<size_t> on_plate_insts;
+        for (size_t inst_idx = 0; inst_idx < src_obj->instances.size(); ++inst_idx) {
+            if (plate_obj_instances.count(std::make_pair(static_cast<int>(obj_idx), static_cast<int>(inst_idx))) > 0 &&
+                src_obj->instances[inst_idx] != nullptr && src_obj->instances[inst_idx]->printable) {
+                on_plate_insts.push_back(inst_idx);
+            }
+        }
+
+        if (on_plate_insts.empty())
+            continue; // Not on this plate: leave untouched.
+
+        if (!has_plate_vols || on_plate_insts.size() == 1) {
+            if (has_plate_layers)
+                dst_obj->layer_config_ranges =
+                    merge_plate_and_object_layer_ranges(host.layer_config_ranges(), dst_obj->layer_config_ranges);
+
+            if (has_plate_vols) {
+                const ModelInstance *inst = src_obj->instances[on_plate_insts.front()];
+                collect_plate_modifier_volumes_for_object(host, plate_origin, *src_obj, *inst, *dst_obj, true);
+            }
+            dst_obj->invalidate_bounding_box();
+        } else {
+            // Multiple printable instances of the same ModelObject on this plate with spatial
+            // plate modifiers: split into per-instance temporary ModelObjects so each instance
+            // receives its exact world-space modifier transform.
+            indices_to_erase.push_back(obj_idx);
+            for (size_t inst_idx : on_plate_insts) {
+                ModelObject *split = dst->add_object(*src_obj);
+                split->clear_instances();
+                split->add_instance(*src_obj->instances[inst_idx]);
+
+                if (has_plate_layers)
+                    split->layer_config_ranges =
+                        merge_plate_and_object_layer_ranges(host.layer_config_ranges(), split->layer_config_ranges);
+
+                collect_plate_modifier_volumes_for_object(
+                    host, plate_origin, *src_obj, *src_obj->instances[inst_idx], *split, false);
+                split->invalidate_bounding_box();
+                extra_split_objects.push_back(split);
+            }
+        }
+    }
+
+    // Remove replaced multi-instance originals (iterate in reverse so indices stay valid).
+    for (auto it = indices_to_erase.rbegin(); it != indices_to_erase.rend(); ++it)
+        dst->delete_object(*it);
+
+    return dst;
+}
+
+} // namespace Slic3r

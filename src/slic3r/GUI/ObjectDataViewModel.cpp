@@ -678,6 +678,15 @@ wxDataViewItem ObjectDataViewModel::AddVolumeChild( const wxDataViewItem &parent
     int insert_position = get_root_idx(root, itLayerRoot);
     if (insert_position < 0)
         insert_position = get_root_idx(root, itInstanceRoot);
+    if (root->m_type == itPlate && insert_position < 0) {
+        // Place plate-scoped modifier volumes before plate objects so they stay grouped at top.
+        for (size_t i = 0; i < root->GetChildCount(); ++i) {
+            if (root->GetNthChild(i)->GetType() == itObject) {
+                insert_position = static_cast<int>(i);
+                break;
+            }
+        }
+    }
 
     if (create_frst_child && root->m_volumes_cnt == 0)
     {
@@ -993,6 +1002,12 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
 	wxDataViewItem parent(node_parent);
 
     if (node->m_type & itPlate) {
+        // Delete plate-scoped non-object children (plate modifiers, plate layer ranges, etc.) first.
+        for (int i = int(node->GetChildCount()) - 1; i >= 0; --i) {
+            ObjectDataViewModelNode *child = node->GetNthChild(i);
+            if (!(child->GetType() & itObject))
+                Delete(wxDataViewItem(child));
+        }
         for (auto child : node->GetChildren()) {
             assert((child->GetType() & itObject) != 0);
 
@@ -1059,6 +1074,8 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
     auto children = node_parent->GetChildren();
     for (size_t i = 0; i < node_parent->GetChildCount() && idx >= 0; i++)
     {
+        if (node_parent->m_type == itPlate && children[i]->m_type != node->m_type)
+            continue;
         auto cur_idx = children[i]->GetIdx();
         if (cur_idx > idx)
             children[i]->SetIdx(cur_idx - 1);
@@ -1108,15 +1125,15 @@ wxDataViewItem ObjectDataViewModel::Delete(const wxDataViewItem &item)
         ret_item = wxDataViewItem(obj_node);
 
 #ifndef __WXGTK__
-        if (obj_node->GetChildCount() == 0)
+        if (obj_node->m_type != itPlate && obj_node->GetChildCount() == 0)
             obj_node->m_container = false;
 #endif //__WXGTK__
         ItemDeleted(ret_item, node_parent_item);
         return ret_item;
     }
 
-    // if there is last volume item after deleting, delete this last volume too
-    if (node_parent->GetChildCount() <= 3) // 3??? #ys_FIXME
+    // if there is last volume item after deleting, delete this last volume too (objects only, not plates)
+    if (node_parent->m_type != itPlate && node_parent->GetChildCount() <= 3) // 3??? #ys_FIXME
     {
         int vol_cnt = 0;
         int vol_idx = 0;
@@ -1464,6 +1481,38 @@ int  ObjectDataViewModel::GetPlateIdByItem(const wxDataViewItem& item) const
         return -1;
 
     return it - m_plates.begin();
+}
+
+bool ObjectDataViewModel::IsPlateChild(const wxDataViewItem& item) const
+{
+    if (!item.IsOk())
+        return false;
+    ObjectDataViewModelNode* node = static_cast<ObjectDataViewModelNode*>(item.GetID());
+    if (!node || (node->m_type & (itPlate | itObject)))
+        return false;
+    ObjectDataViewModelNode* parent_node = node->GetParent();
+    while (parent_node != nullptr) {
+        if (parent_node->m_type == itObject)
+            return false;
+        if (parent_node->m_type == itPlate)
+            return true;
+        parent_node = parent_node->GetParent();
+    }
+    return false;
+}
+
+int ObjectDataViewModel::GetPlateIdByChildItem(const wxDataViewItem& item) const
+{
+    if (!item.IsOk())
+        return -1;
+    ObjectDataViewModelNode* node = static_cast<ObjectDataViewModelNode*>(item.GetID());
+    if (!node)
+        return -1;
+    if (node->m_type == itPlate)
+        return GetPlateIdByItem(item);
+    if (!IsPlateChild(item))
+        return -1;
+    return GetPlateIdByItem(GetTopParent(item));
 }
 
 int ObjectDataViewModel::GetIdByItemAndType(const wxDataViewItem& item, const ItemType type) const
@@ -2048,10 +2097,13 @@ wxDataViewItem ObjectDataViewModel::GetObject(const wxDataViewItem& item) const
         return item;
 
     ObjectDataViewModelNode* parent_node = node->GetParent();
-    while (parent_node->m_type != itObject)
+    while (parent_node != nullptr && parent_node->m_type != itObject) {
+        if (parent_node->m_type == itPlate)
+            return wxDataViewItem(0);
         parent_node = parent_node->GetParent();
+    }
 
-    return wxDataViewItem((void*)parent_node);
+    return parent_node ? wxDataViewItem((void*)parent_node) : wxDataViewItem(0);
 }
 
 wxDataViewItem ObjectDataViewModel::GetTopParent(const wxDataViewItem &item) const

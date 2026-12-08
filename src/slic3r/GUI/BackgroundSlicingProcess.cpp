@@ -752,8 +752,22 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     assert(config.opt_enum<PrinterTechnology>("printer_technology") == m_print->technology());
     // TODO: add partplate config
     DynamicPrintConfig new_config = config;
-    new_config.apply(*m_current_plate->config());
-    Print::ApplyStatus invalidated = m_print->apply(model, new_config);
+    // Layering: print defaults -> plate host PrintObject/PrintRegion overrides -> plate hardware config.
+    if (m_current_plate) {
+        if (!m_current_plate->plate_host().config().empty())
+            new_config.apply(m_current_plate->plate_host().config().get(), true);
+        new_config.apply(*m_current_plate->config());
+    }
+
+    Print::ApplyStatus invalidated = PrintBase::APPLY_STATUS_UNCHANGED;
+    if (m_current_plate && m_current_plate->plate_host().has_geometry_or_layers()) {
+        std::unique_ptr<Model> augmented = build_plate_augmented_model(
+            model, m_current_plate->plate_host(), m_current_plate->get_origin(),
+            m_current_plate->get_obj_to_instance_set());
+        invalidated = m_print->apply(augmented ? *augmented : model, new_config);
+    } else {
+        invalidated = m_print->apply(model, new_config);
+    }
 
     // Orca: prevent resetting under gcode viewer mode
     if (invalidated != PrintBase::APPLY_STATUS_UNCHANGED) {

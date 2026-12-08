@@ -427,6 +427,8 @@ public:
     int  GetItemIdByLayerRange(const int obj_idx, const t_layer_height_range& layer_range);
     int  GetIdByItem(const wxDataViewItem& item) const;
     int  GetPlateIdByItem(const wxDataViewItem& item) const;
+    bool IsPlateChild(const wxDataViewItem& item) const;
+    int  GetPlateIdByChildItem(const wxDataViewItem& item) const;
     int  GetIdByItemAndType(const wxDataViewItem& item, const ItemType type) const;
     int  GetObjectIdByItem(const wxDataViewItem& item) const;
     int  GetVolumeIdByItem(const wxDataViewItem& item) const;

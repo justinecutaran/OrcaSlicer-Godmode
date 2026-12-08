@@ -228,13 +228,10 @@ void ObjectLayers::update_layers_list()
     const auto item = objects_ctrl->GetSelection();
     if (!item) return;
 
-    const int obj_idx = objects_ctrl->get_selected_obj_idx();
-    if (obj_idx < 0) return;
-
     const ItemType type = objects_ctrl->GetModel()->GetItemType(item);
     if (!(type & (itLayerRoot | itLayer))) return;
 
-    m_object = objects_ctrl->object(obj_idx);
+    m_object = objects_ctrl->get_selected_layer_host_object();
     if (!m_object || m_object->layer_config_ranges.empty()) return;
 
     auto range = objects_ctrl->GetModel()->GetLayerRangeByItem(item);
