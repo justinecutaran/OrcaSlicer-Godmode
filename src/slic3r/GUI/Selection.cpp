@@ -1109,6 +1109,10 @@ const std::pair<BoundingBoxf3, Transform3d> &Selection::get_bounding_box_in_curr
     static int last_coordinates_type = -1;
 
     assert(!is_empty());
+    if (is_empty()) {
+        static const std::pair<BoundingBoxf3, Transform3d> empty_result{BoundingBoxf3(), Transform3d::Identity()};
+        return empty_result;
+    }
 
     ECoordinatesType coordinates_type = wxGetApp().obj_manipul()->get_coordinates_type();
     if (m_mode == Instance && coordinates_type == ECoordinatesType::Local) coordinates_type = ECoordinatesType::World;
@@ -1125,6 +1129,9 @@ const std::pair<BoundingBoxf3, Transform3d> &Selection::get_bounding_box_in_curr
 
 std::pair<BoundingBoxf3, Transform3d> Selection::get_bounding_box_in_reference_system(ECoordinatesType type) const
 {
+    if (!m_valid || is_empty())
+        return {BoundingBoxf3(), Transform3d::Identity()};
+
     //
     // trafo to current reference system
     //
@@ -1135,11 +1142,17 @@ std::pair<BoundingBoxf3, Transform3d> Selection::get_bounding_box_in_reference_s
         break;
     }
     case ECoordinatesType::Instance: {
-        trafo = get_first_volume()->get_instance_transformation().get_matrix();
+        const GLVolume *first_vol = get_first_volume();
+        if (first_vol == nullptr)
+            return {BoundingBoxf3(), Transform3d::Identity()};
+        trafo = first_vol->get_instance_transformation().get_matrix();
         break;
     }
     case ECoordinatesType::Local: {
-        trafo = get_first_volume()->world_matrix();
+        const GLVolume *first_vol = get_first_volume();
+        if (first_vol == nullptr)
+            return {BoundingBoxf3(), Transform3d::Identity()};
+        trafo = first_vol->world_matrix();
         break;
     }
     }
@@ -1156,16 +1169,21 @@ std::pair<BoundingBoxf3, Transform3d> Selection::get_bounding_box_in_reference_s
     //
     // calculate bounding box aligned to trafo basis
     //
-    Vec3d min = {DBL_MAX, DBL_MAX, DBL_MAX};
-    Vec3d max = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    Vec3d min        = {DBL_MAX, DBL_MAX, DBL_MAX};
+    Vec3d max        = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
+    bool  has_vertex = false;
     for (unsigned int id : m_list) {
-        const GLVolume &    vol            = *get_volume(id);
+        const GLVolume *vol_ptr = get_volume(id);
+        if (vol_ptr == nullptr)
+            continue;
+        const GLVolume &    vol            = *vol_ptr;
         const Transform3d   vol_world_rafo = vol.world_matrix();
         const TriangleMesh *mesh           = vol.convex_hull();
         if (mesh == nullptr)
             mesh = &m_model->objects[vol.object_idx()]->volumes[vol.volume_idx()]->mesh();
         assert(mesh != nullptr);
         for (const stl_vertex &v : mesh->its.vertices) {
+            has_vertex          = true;
             const Vec3d world_v = vol_world_rafo * v.cast<double>();
             for (int i = 0; i < 3; ++i) {
                 const double i_comp = world_v.dot(axes[i]);
@@ -1174,6 +1192,9 @@ std::pair<BoundingBoxf3, Transform3d> Selection::get_bounding_box_in_reference_s
             }
         }
     }
+
+    if (!has_vertex)
+        return {BoundingBoxf3(), Transform3d::Identity()};
 
     const Vec3d              box_size      = max - min;
     Vec3d                    half_box_size = 0.5 * box_size;
@@ -1184,14 +1205,15 @@ std::pair<BoundingBoxf3, Transform3d> Selection::get_bounding_box_in_reference_s
     // by move with calculated center(to volume center) and extend half box size
     // e.g. for right aligned embossed text
     if (m_list.size() == 1 && type == ECoordinatesType::Local) {
-        const GLVolume &  vol             = *get_volume(*m_list.begin());
-        const Transform3d vol_world_trafo = vol.world_matrix();
-        Vec3d             world_zero      = vol_world_trafo * Vec3d::Zero();
-        for (size_t i = 0; i < 3; i++) {
-            // move center to local volume zero
-            center[i] = world_zero.dot(axes[i]);
-            // extend half size to bigger distance from center
-            half_box_size[i] = std::max(abs(center[i] - min[i]), abs(center[i] - max[i]));
+        if (const GLVolume *vol_ptr = get_volume(*m_list.begin()); vol_ptr != nullptr) {
+            const Transform3d vol_world_trafo = vol_ptr->world_matrix();
+            Vec3d             world_zero      = vol_world_trafo * Vec3d::Zero();
+            for (size_t i = 0; i < 3; i++) {
+                // move center to local volume zero
+                center[i] = world_zero.dot(axes[i]);
+                // extend half size to bigger distance from center
+                half_box_size[i] = std::max(abs(center[i] - min[i]), abs(center[i] - max[i]));
+            }
         }
     }
 

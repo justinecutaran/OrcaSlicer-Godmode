@@ -248,6 +248,8 @@ void GLGizmoScale3D::on_dragging(const UpdateData& data)
 void GLGizmoScale3D::update_grabbers_data()
 {
     const Selection &selection = m_parent.get_selection();
+    if (selection.is_empty())
+        return;
     const auto &[box, box_trafo] = selection.get_bounding_box_in_current_reference_system();
     m_bounding_box               = box;
     m_center                     = box_trafo.translation();
@@ -316,6 +318,9 @@ void GLGizmoScale3D::change_cs_by_selection() {
 
 void GLGizmoScale3D::on_render()
 {
+    if (m_parent.get_selection().is_empty())
+        return;
+
     glsafe(::glClear(GL_DEPTH_BUFFER_BIT));
     glsafe(::glEnable(GL_DEPTH_TEST));
 

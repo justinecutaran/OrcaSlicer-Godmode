@@ -314,7 +314,7 @@ public:
 
     const IndicesList& get_volume_idxs() const { return m_list; }
     const GLVolume* get_volume(unsigned int volume_idx) const;
-    const GLVolume* get_first_volume() const { return get_volume(*m_list.begin()); }
+    const GLVolume* get_first_volume() const { return m_list.empty() ? nullptr : get_volume(*m_list.begin()); }
     GLVolume* get_volume(unsigned int volume_idx);
 
     const ObjectIdxsToInstanceIdxsMap& get_content() const { return m_cache.content; }

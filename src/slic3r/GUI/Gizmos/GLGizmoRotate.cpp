@@ -167,6 +167,8 @@ void GLGizmoRotate::on_render()
         return;
 
     const Selection& selection = m_parent.get_selection();
+    if (selection.is_empty())
+        return;
     if (m_hover_id != 0 && !m_grabbers.front().dragging)
         init_data_from_selection(selection);
 
@@ -234,6 +236,8 @@ void GLGizmoRotate::on_render()
 
 void GLGizmoRotate::init_data_from_selection(const Selection& selection)
 {
+    if (selection.is_empty())
+        return;
     const auto [box, box_trafo] = m_force_local_coordinate ?
         selection.get_bounding_box_in_reference_system(ECoordinatesType::Local) : selection.get_bounding_box_in_current_reference_system();
     m_bounding_box = box;
@@ -674,6 +678,9 @@ void GLGizmoRotate3D::on_dragging(const UpdateData &data)
 
 void GLGizmoRotate3D::on_render()
 {
+    if (m_parent.get_selection().is_empty())
+        return;
+
     glsafe(::glClear(GL_DEPTH_BUFFER_BIT));
 
     if (m_hover_id == -1 || m_hover_id == 0)
