@@ -2103,13 +2103,13 @@ void MenuFactory::create_plate_menu()
     append_submenu(menu, plate_negative_sub, wxID_ANY, _L("Add Negative Part"), "", "menu_add_negative",
         []() { return true; }, m_parent);
     wxMenu* plate_blocker_sub = append_submenu_add_generic(menu, ModelVolumeType::SUPPORT_BLOCKER);
-    append_submenu(menu, plate_blocker_sub, wxID_ANY, _L("Add Support Blocker"), "", "menu_add_blocker",
+    append_submenu(menu, plate_blocker_sub, wxID_ANY, _L("Add Support Blocker"), "", "menu_support_blocker",
         []() { return true; }, m_parent);
     wxMenu* plate_enforcer_sub = append_submenu_add_generic(menu, ModelVolumeType::SUPPORT_ENFORCER);
-    append_submenu(menu, plate_enforcer_sub, wxID_ANY, _L("Add Support Enforcer"), "", "menu_add_enforcer",
+    append_submenu(menu, plate_enforcer_sub, wxID_ANY, _L("Add Support Enforcer"), "", "menu_support_enforcer",
         []() { return true; }, m_parent);
     append_menu_item(menu, wxID_ANY, _L("Height Range Modifier"), "",
-        [](wxCommandEvent&) { obj_list()->layers_editing(); }, "", nullptr,
+        [](wxCommandEvent&) { obj_list()->layers_editing(); wxGetApp().params_panel()->switch_to_object(); }, "height_range_modifier", menu,
         []() { return true; }, m_parent);
 
     menu->AppendSeparator();

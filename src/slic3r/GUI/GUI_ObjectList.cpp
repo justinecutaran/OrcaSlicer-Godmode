@@ -2732,6 +2732,11 @@ bool ObjectList::is_instance_or_object_selected()
 void ObjectList::load_subobject(ModelVolumeType type, bool from_galery/* = false*/)
 {
     wxDataViewItem item = GetSelection();
+    if (!item && scene_selection().is_empty()) {
+        const int curr_plate = wxGetApp().plater()->get_partplate_list().get_curr_plate_index();
+        if (curr_plate >= 0)
+            item = m_objects_model->GetItemByPlateId(curr_plate);
+    }
     if (!item)
         return;
 
@@ -3145,7 +3150,12 @@ void ObjectList::load_generic_subobject(const std::string& type_name, const Mode
     }
 
     // Plate-level generic primitive modifier / negative / support volume.
-    const wxDataViewItem sel_item_check = GetSelection();
+    wxDataViewItem sel_item_check = GetSelection();
+    if (!sel_item_check.IsOk() && scene_selection().is_empty()) {
+        const int curr_plate = wxGetApp().plater()->get_partplate_list().get_curr_plate_index();
+        if (curr_plate >= 0)
+            sel_item_check = m_objects_model->GetItemByPlateId(curr_plate);
+    }
     if (sel_item_check.IsOk() &&
         ((m_objects_model->GetItemType(sel_item_check) & itPlate) || m_objects_model->IsPlateChild(sel_item_check))) {
         if (!PlateModifierHost::is_supported_plate_volume_type(type))
@@ -4030,6 +4040,11 @@ void ObjectList::layers_editing()
     wxDataViewItem item = obj_idx >= 0 && GetSelectedItemsCount() > 1 && selection.is_single_full_object() ?
                           m_objects_model->GetItemById(obj_idx) :
                           GetSelection();
+    if (!item && selection.is_empty()) {
+        const int curr_plate = wxGetApp().plater()->get_partplate_list().get_curr_plate_index();
+        if (curr_plate >= 0)
+            item = m_objects_model->GetItemByPlateId(curr_plate);
+    }
 
     if (!item)
         return;
