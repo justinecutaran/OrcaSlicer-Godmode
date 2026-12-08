@@ -131,6 +131,9 @@ inline std::string currency_code_to_symbol(const std::string &code_in)
     std::transform(upper.begin(), upper.end(), upper.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
 
+    // Note: Unicode currency symbols here (U+20A0..U+20CF and U+0E3F) depend on
+    // ranges_currency_symbols / ranges_thai_baht_symbol in ImGuiWrapper.cpp::init_font()
+    // so ImGui renders the glyphs instead of '?' under every UI language.
     static const std::unordered_map<std::string, std::string> kSymbols = {
         { "USD", "$" },
         { "EUR", u8"\u20AC" },

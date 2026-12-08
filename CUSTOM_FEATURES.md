@@ -304,7 +304,8 @@ Counteracts top-edge mushrooming / lateral bulge and hole shrinkage caused by no
 - **Preview Color Scheme → `Customer's Order` (`libvgcode::EViewType::CustomerOrder`):**
   - Selectable directly under `Summary` in the G-code preview dropdown (and configurable as the default preview view in Preferences).
   - Renders formatted currency cost breakdowns across `Summary`, `Line Type`, `All Plates Stats`, and `Customer's Order`, with 1-click **Copy Quote** (to clipboard) and **Customize…** (jumps directly to Preferences → Cost Estimation).
-- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/AppConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Preferences.hpp`, `src/slic3r/GUI/Preferences.cpp`, `src/slic3r/GUI/CostEstimation.hpp`, `src/slic3r/GUI/GCodeViewer.cpp`, `src/libvgcode/include/Types.hpp`, `src/libvgcode/src/ViewerImpl.cpp`.
+  - Always-on ImGui glyph atlas includes Unicode Currency Symbols (`U+20A0..U+20CF`) plus merged Thai Baht (`U+0E3F` from bundled `Sarabun`) so `₱`/`€`/`₩`/`₹`/`฿` render under every UI language (with automatic `ImGuiWrapper::contain_all_glyphs` fallback to `"CODE "` for exotic custom symbols).
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/AppConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Preferences.hpp`, `src/slic3r/GUI/Preferences.cpp`, `src/slic3r/GUI/CostEstimation.hpp`, `src/slic3r/GUI/GCodeViewer.cpp`, `src/slic3r/GUI/ImGuiWrapper.cpp`, `src/libvgcode/include/Types.hpp`, `src/libvgcode/src/ViewerImpl.cpp`.
 - Tests: `tests/slic3rutils/test_start_sequence_studio.cpp` (`[CostEstimation]`).
 
 ---
@@ -426,5 +427,6 @@ Partitions unsupported bridge surfaces along their bridging scanlines into **Sho
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
+- **Box-Select Empty Space Crash With Active Transform Gizmo (`GLCanvas3D.cpp`, `Selection.hpp/.cpp`, `GLGizmoMove/Scale/Rotate.cpp`):** Fixed `ACCESS_VIOLATION` (`0xC0000005` @ `0x28`) by closing active gizmos via `deselect_all()` + `m_dirty = true` in `GLCanvas3D::_update_selection_from_hover()` on empty rectangle selection, guarding `Selection::get_first_volume()` and `Selection::get_bounding_box_in_*reference_system()` against empty/invalid selections, and adding empty-selection guards in Move/Scale/Rotate gizmo render paths.
 
 

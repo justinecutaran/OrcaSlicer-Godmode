@@ -3764,6 +3764,9 @@ void GCodeViewer::render_all_plates_stats(const std::vector<const GCodeProcessor
             const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
             const CostBreakdown cb = compute_cost_breakdown_from_config(
                 total_cost_all_plates, total_time_all_plates, &full_cfg, wxGetApp().app_config);
+            const std::string display_sym = ImGuiWrapper::contain_all_glyphs(ImGui::GetFont(), cb.currency_symbol)
+                ? cb.currency_symbol
+                : ((!cb.currency_code.empty() && cb.currency_code != "Auto") ? (cb.currency_code + " ") : "$");
             auto emit_row = [&](const std::string& label, const std::string& value) {
                 ImGui::Dummy({ window_padding, window_padding });
                 ImGui::SameLine();
@@ -3772,17 +3775,17 @@ void GCodeViewer::render_all_plates_stats(const std::vector<const GCodeProcessor
                 imgui.text(value);
             };
             if (cost_prefs.default_show_filament)
-                emit_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+                emit_row(_u8L("Filament cost"), format_currency_amount(display_sym, cb.filament_cost));
             if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
-                emit_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+                emit_row(_u8L("Electricity cost"), format_currency_amount(display_sym, cb.electricity_cost));
             if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
-                emit_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+                emit_row(_u8L("Machine / overhead"), format_currency_amount(display_sym, cb.wear_cost + cb.failure_buffer));
             if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
-                emit_row(_u8L("Fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+                emit_row(_u8L("Fixed fee"), format_currency_amount(display_sym, cb.fixed_fee));
             if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
-                emit_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+                emit_row(_u8L("Markup"), format_currency_amount(display_sym, cb.markup_cost));
             if (cost_prefs.default_show_total)
-                emit_row(_u8L("Total cost"), format_currency_amount(cb.currency_symbol, cb.total_cost));
+                emit_row(_u8L("Total cost"), format_currency_amount(display_sym, cb.total_cost));
         }
 
     }
@@ -4980,6 +4983,9 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
         const CostBreakdown cb = compute_cost_breakdown_from_config(
             ps.total_cost, time_mode.time, &full_cfg, wxGetApp().app_config);
+        const std::string display_sym = ImGuiWrapper::contain_all_glyphs(ImGui::GetFont(), cb.currency_symbol)
+            ? cb.currency_symbol
+            : ((!cb.currency_code.empty() && cb.currency_code != "Auto") ? (cb.currency_code + " ") : "$");
 
         auto emit_cost_row = [&](const std::string& label, const std::string& val) {
             ImGui::Dummy({window_padding, window_padding});
@@ -4990,17 +4996,17 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         };
 
         if (cost_prefs.default_show_filament)
-            emit_cost_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+            emit_cost_row(_u8L("Filament cost"), format_currency_amount(display_sym, cb.filament_cost));
         if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
-            emit_cost_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+            emit_cost_row(_u8L("Electricity cost"), format_currency_amount(display_sym, cb.electricity_cost));
         if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
-            emit_cost_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+            emit_cost_row(_u8L("Machine / overhead"), format_currency_amount(display_sym, cb.wear_cost + cb.failure_buffer));
         if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
-            emit_cost_row(_u8L("Fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+            emit_cost_row(_u8L("Fixed fee"), format_currency_amount(display_sym, cb.fixed_fee));
         if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
-            emit_cost_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+            emit_cost_row(_u8L("Markup"), format_currency_amount(display_sym, cb.markup_cost));
         if (cost_prefs.default_show_total)
-            emit_cost_row(_u8L("Total cost"), format_currency_amount(cb.currency_symbol, cb.total_cost));
+            emit_cost_row(_u8L("Total cost"), format_currency_amount(display_sym, cb.total_cost));
 
         ImGui::Dummy({window_padding, window_padding});
         ImGui::SameLine();
@@ -5049,26 +5055,30 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
                 imgui.text(val);
         };
 
+        const std::string order_sym = ImGuiWrapper::contain_all_glyphs(ImGui::GetFont(), cb.currency_symbol)
+            ? cb.currency_symbol
+            : ((!cb.currency_code.empty() && cb.currency_code != "Auto") ? (cb.currency_code + " ") : "$");
+
         if (cost_prefs.order_show_filament_usage)
             emit_order_row(_u8L("Material"), usage_buf);
         if (cost_prefs.order_show_print_time)
             emit_order_row(_u8L("Estimated time"), time_text);
         if (cost_prefs.order_show_filament_cost)
-            emit_order_row(_u8L("Filament cost"), format_currency_amount(cb.currency_symbol, cb.filament_cost));
+            emit_order_row(_u8L("Filament cost"), format_currency_amount(order_sym, cb.filament_cost));
         if (cost_prefs.order_show_electricity && cb.electricity_cost > 0.0)
-            emit_order_row(_u8L("Electricity cost"), format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+            emit_order_row(_u8L("Electricity cost"), format_currency_amount(order_sym, cb.electricity_cost));
         if (cost_prefs.order_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
-            emit_order_row(_u8L("Machine / overhead"), format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+            emit_order_row(_u8L("Machine / overhead"), format_currency_amount(order_sym, cb.wear_cost + cb.failure_buffer));
         if (cost_prefs.order_show_fixed_fee && cb.fixed_fee > 0.0)
-            emit_order_row(_u8L("Handling / fixed fee"), format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+            emit_order_row(_u8L("Handling / fixed fee"), format_currency_amount(order_sym, cb.fixed_fee));
         if (cost_prefs.order_show_markup && cb.markup_cost > 0.0)
-            emit_order_row(_u8L("Markup"), format_currency_amount(cb.currency_symbol, cb.markup_cost));
+            emit_order_row(_u8L("Markup"), format_currency_amount(order_sym, cb.markup_cost));
         if (cost_prefs.order_show_total_price) {
             ImGui::Separator();
-            emit_order_row(_u8L("Total price"), format_currency_amount(cb.currency_symbol, cb.total_cost), true);
+            emit_order_row(_u8L("Total price"), format_currency_amount(order_sym, cb.total_cost), true);
         }
         if (cost_prefs.order_show_unit_price && cb.item_count > 1)
-            emit_order_row(format(_u8L("Unit price (%1% pcs)"), cb.item_count), format_currency_amount(cb.currency_symbol, cb.unit_price));
+            emit_order_row(format(_u8L("Unit price (%1% pcs)"), cb.item_count), format_currency_amount(order_sym, cb.unit_price));
 
         ImGui::Spacing();
         ImGui::Dummy({window_padding, window_padding});
@@ -5692,6 +5702,9 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
         const CostDisplayPrefs cost_prefs = load_cost_display_prefs(wxGetApp().app_config);
         const CostBreakdown cb = compute_cost_breakdown_from_config(
             ps.total_cost, time_mode.time, &full_cfg, wxGetApp().app_config);
+        const std::string display_sym = ImGuiWrapper::contain_all_glyphs(ImGui::GetFont(), cb.currency_symbol)
+            ? cb.currency_symbol
+            : ((!cb.currency_code.empty() && cb.currency_code != "Auto") ? (cb.currency_code + " ") : "$");
 
         auto emit_aligned_cost = [&](const std::string& label, const std::string& value) {
             ImGui::Dummy({ window_padding, window_padding });
@@ -5701,17 +5714,17 @@ void GCodeViewer::render_legend(float &legend_height, int canvas_width, int canv
             imgui.text(value);
         };
         if (cost_prefs.default_show_filament)
-            emit_aligned_cost(filament_cost_str, format_currency_amount(cb.currency_symbol, cb.filament_cost));
+            emit_aligned_cost(filament_cost_str, format_currency_amount(display_sym, cb.filament_cost));
         if (cost_prefs.default_show_electricity && cb.electricity_cost > 0.0)
-            emit_aligned_cost(elec_cost_str, format_currency_amount(cb.currency_symbol, cb.electricity_cost));
+            emit_aligned_cost(elec_cost_str, format_currency_amount(display_sym, cb.electricity_cost));
         if (cost_prefs.default_show_wear && (cb.wear_cost + cb.failure_buffer) > 0.0)
-            emit_aligned_cost(wear_cost_str, format_currency_amount(cb.currency_symbol, cb.wear_cost + cb.failure_buffer));
+            emit_aligned_cost(wear_cost_str, format_currency_amount(display_sym, cb.wear_cost + cb.failure_buffer));
         if (cost_prefs.default_show_fixed_fee && cb.fixed_fee > 0.0)
-            emit_aligned_cost(fixed_fee_str, format_currency_amount(cb.currency_symbol, cb.fixed_fee));
+            emit_aligned_cost(fixed_fee_str, format_currency_amount(display_sym, cb.fixed_fee));
         if (cost_prefs.default_show_markup && cb.markup_cost > 0.0)
-            emit_aligned_cost(markup_str, format_currency_amount(cb.currency_symbol, cb.markup_cost));
+            emit_aligned_cost(markup_str, format_currency_amount(display_sym, cb.markup_cost));
         if (cost_prefs.default_show_total)
-            emit_aligned_cost(total_cost_str, format_currency_amount(cb.currency_symbol, cb.total_cost));
+            emit_aligned_cost(total_cost_str, format_currency_amount(display_sym, cb.total_cost));
     }
     //BBS: start gcode is mostly same with prepeare time
     if (time_mode.prepare_time != 0.0f) {

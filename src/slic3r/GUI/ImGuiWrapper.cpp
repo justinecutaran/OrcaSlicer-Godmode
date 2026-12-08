@@ -2656,6 +2656,24 @@ static const ImWchar ranges_language_independent[] =
     0,
 };
 
+// Currency symbols used by Cost Estimation (CostEstimation.hpp::currency_code_to_symbol)
+// and common custom symbols users may type. Keep this in the always-on atlas so cost
+// labels render under every UI language (English included).
+static const ImWchar ranges_currency_symbols[] =
+{
+    0x20A0, 0x20CF, // Currency Symbols (€, ₩, ₱, ₹, …)
+    0x0E3F, 0x0E3F, // Thai Baht ฿ (THB) — needed even when UI language is not Thai
+    0,
+};
+
+// HarmonyOS_Sans_SC covers U+20A0..U+20CF (€, ₩, ₱, ₹), but lacks U+0E3F (฿).
+// Merge only U+0E3F from the bundled Sarabun font when Thai isn't already primary.
+static const ImWchar ranges_thai_baht_symbol[] =
+{
+    0x0E3F, 0x0E3F,
+    0,
+};
+
 
 std::vector<unsigned char> ImGuiWrapper::load_svg(const std::string& bitmap_name, unsigned target_width, unsigned target_height, unsigned *outwidth, unsigned *outheight)
 {
@@ -2967,6 +2985,7 @@ void ImGuiWrapper::init_font(bool compress)
     builder.AddRanges(m_glyph_ranges);
     builder.AddRanges(ImGui::GetIO().Fonts->GetGlyphRangesDefault());
     builder.AddRanges(ranges_language_independent);
+    builder.AddRanges(ranges_currency_symbols);
 #ifdef __APPLE__
     if (m_font_cjk)
         // Apple keyboard shortcuts are only contained in the CJK fonts.
@@ -3015,6 +3034,12 @@ void ImGuiWrapper::init_font(bool compress)
         fallback_cfg.MergeMode = true;
         io.Fonts->AddFontFromFileTTF((Slic3r::resources_dir() + "/fonts/HarmonyOS_Sans_SC_Regular.ttf").c_str(), m_font_size, &fallback_cfg, ranges.Data);
     }
+    const bool needs_thai_baht_fallback = (m_glyph_ranges != ImGui::GetIO().Fonts->GetGlyphRangesThai());
+    if (needs_thai_baht_fallback) {
+        ImFontConfig baht_cfg = cfg;
+        baht_cfg.MergeMode = true;
+        io.Fonts->AddFontFromFileTTF((Slic3r::resources_dir() + "/fonts/Sarabun-Medium.ttf").c_str(), m_font_size, &baht_cfg, ranges_thai_baht_symbol);
+    }
 
     bold_font        = io.Fonts->AddFontFromFileTTF((Slic3r::resources_dir() + "/fonts/" + font_name_bold).c_str(), m_font_size, &cfg, ranges.Data);
     if (bold_font == nullptr) {
@@ -3026,6 +3051,11 @@ void ImGuiWrapper::init_font(bool compress)
         ImFontConfig fallback_cfg = cfg;
         fallback_cfg.MergeMode = true;
         io.Fonts->AddFontFromFileTTF((Slic3r::resources_dir() + "/fonts/HarmonyOS_Sans_SC_Bold.ttf").c_str(), m_font_size, &fallback_cfg, ranges.Data);
+    }
+    if (needs_thai_baht_fallback) {
+        ImFontConfig baht_cfg = cfg;
+        baht_cfg.MergeMode = true;
+        io.Fonts->AddFontFromFileTTF((Slic3r::resources_dir() + "/fonts/Sarabun-SemiBold.ttf").c_str(), m_font_size, &baht_cfg, ranges_thai_baht_symbol);
     }
 
     if (m_glyph_ranges == ImGui::GetIO().Fonts->GetGlyphRangesThai()) {
