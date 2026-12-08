@@ -5,8 +5,43 @@
 > **User Guides:**
 > - **Full Markdown Guide:** [`docs/GODMODE_FEATURES_GUIDE.md`](docs/GODMODE_FEATURES_GUIDE.md)
 > - **Printable PDF Guide:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
+> - **Bayesian Calibration Beginner Guide:** [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md)
 
 All additions below preserve backward compatibility with stock `.3mf` project files and printer/filament/process profiles (existing defaults are unchanged).
+
+---
+
+## Table of Contents
+
+1. [Godmode Visibility Mode, Per-Object Process Preset Overrides & Mixed Print Sequence](#1-godmode-visibility-mode-per-object-process-preset-overrides--mixed-print-sequence)
+2. [Custom Print-Order Drag-and-Drop & Order-Aware Toolhead Clearance Validation](#2-custom-print-order-drag-and-drop--order-aware-toolhead-clearance-validation)
+3. [Multi-Layer Brim (`brim_height`) + Bonding Collar (`brim_bonding_*`)](#3-multi-layer-brim-brim_height--bonding-collar-brim_bonding_)
+4. [True Modifier Seam & Outer Wall Merging (`merge_outer_walls`)](#4-true-modifier-seam--outer-wall-merging-merge_outer_walls)
+5. [Separate X and Y Shrinkage Compensation](#5-separate-x-and-y-shrinkage-compensation)
+6. [Five Experimental Anti-Bulge / Low-Heat Surface & Ironing Fill Patterns](#6-five-experimental-anti-bulge--low-heat-surface--ironing-fill-patterns)
+7. [Engineered Anti-Warp Rafts](#7-engineered-anti-warp-rafts)
+8. [Embedded Internal Truss-Wall Infill & Vertical-Stability Buttress Supports](#8-embedded-internal-truss-wall-infill--vertical-stability-buttress-supports)
+9. [Wave Overhangs (Support-Free 90° Huygens Wavefronts) & 150% Bridge Density Cap](#9-wave-overhangs-support-free-90-huygens-wavefronts--150-bridge-density-cap)
+10. [Granular Overhang Wall Controls (Per-Island Override for `Inner/Outer/Inner`)](#10-granular-overhang-wall-controls-per-island-override-for-innerouterinner)
+11. [Profiled Multi-Layer Elephant's Foot Compensation (Independent Contour & Hole)](#11-profiled-multi-layer-elephants-foot-compensation-independent-contour--hole)
+12. [Ironing Elephant's Foot Compensation](#12-ironing-elephants-foot-compensation)
+13. [Combine Overlapping Supports Between Objects (`combine_overlapping_supports`)](#13-combine-overlapping-supports-between-objects-combine_overlapping_supports)
+14. [Bambu Lab A1 Start Sequence Studio & Full 3D Bedslinger Simulator](#14-bambu-lab-a1-start-sequence-studio--full-3d-bedslinger-simulator)
+15. [Hardened Unsupported Overhang Wall Deferral & Split Narrow Bridge-to-Solid Thresholds](#15-hardened-unsupported-overhang-wall-deferral--split-narrow-bridge-to-solid-thresholds)
+16. [Universal Bayesian Parameter Studio & C++ Contextual Bayesian Optimizer](#16-universal-bayesian-parameter-studio--c-contextual-bayesian-optimizer)
+17. [Bambu Lab A1 / A1 Mini Error Code Catalog & Offline HMS Fallback](#17-bambu-lab-a1--a1-mini-error-code-catalog--offline-hms-fallback)
+18. [Currency-Aware Cost Estimation, Printer Power Cost & `"Customer's Order"` View](#18-currency-aware-cost-estimation-printer-power-cost--customers-order-view)
+19. [Add/Remove Filament Dialog Fast Load & Responsive Cancellation (`WebGuideDialog`)](#19-addremove-filament-dialog-fast-load--responsive-cancellation-webguidedialog)
+20. [Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode](#20-multi-wall--solid-continuous-fermat-helix-spiral-vase-mode)
+21. [Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets](#21-customizable-3d-viewport-navigation-pivot-policies--cad-presets)
+22. [Dedicated Support Process Preset, Decoupled Support Dynamics & Filament-Throttle Bypass](#22-dedicated-support-process-preset-decoupled-support-dynamics--filament-throttle-bypass)
+23. [Physics-Aware Travel Optimization Suite](#23-physics-aware-travel-optimization-suite)
+24. [Ironing "Ignore Individual Thin Tops" Filter (`ironing_ignore_thin_tops`)](#24-ironing-ignore-individual-thin-tops-filter-ironing_ignore_thin_tops)
+25. [Scanline-Partitioned Length-Tiered Bridge Profiles (`enable_length_tiered_bridges`)](#25-scanline-partitioned-length-tiered-bridge-profiles-enable_length_tiered_bridges)
+26. [Cross-Object Modifier Drag-Copy in Objects List](#26-cross-object-modifier-drag-copy-in-objects-list)
+27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
+28. [Preserve Per-Object Overrides on Assemble (`merge(true)`)](#28-preserve-per-object-overrides-on-assemble-mergetrue)
+- [Verified Fixes](#verified-fixes)
 
 ---
 
@@ -441,12 +476,12 @@ Drag any **Parameter Modifier**, **Negative Part**, **Support Blocker**, or **Su
 Treats every build plate (`itPlate`) in the **Objects** list as an assembly-like host for modifiers, height ranges, and full process overrides that apply dynamically to **all objects on that plate** (underneath per-object overrides so object settings still win on conflict):
 - **Settings & UI (`TabPrintPlate`, `GUI_Factories.cpp`, `GUI_ObjectList.cpp`, `GUI_ObjectSettings.cpp`):**
   - Selecting a plate exposes **Plate Settings** (`curr_bed_type`, `skirt_start_angle`, `print_sequence`, `spiral_mode`, layer sequences) **plus** the full `PrintObjectConfig` + `PrintRegionConfig` (and Godmode) pages (`Frequent`, `Quality`, `Strength`, `Speed`, `Support`, `Others`).
-  - Right-clicking a plate adds **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` + built-in primitives), and **Height Range Modifier**; plate modifiers render translucently in 3D, highlight when selected, support full per-volume settings, and offer **Transform Plate Modifier…** (Position / Size / Rotation in plate coordinates).
+  - Right-clicking a plate in the Objects list (or right-clicking empty space on the 3D build plate with no object selected) adds **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` + built-in primitives), and **Height Range Modifier**; plate modifiers render translucently in 3D, highlight when selected, support full per-volume settings, and offer **Transform Plate Modifier…** (Position / Size / Rotation in plate coordinates).
 - **Architecture & Layering (`PlateModifierHost.hpp`, `PartPlate.hpp/.cpp`, `BackgroundSlicingProcess.cpp`, `bbs_3mf.hpp/.cpp`):**
   - Precedence: `Print defaults -> Plate host overrides -> Plate hardware config -> ModelObject config -> ModelVolume config -> Layer range config` (object height ranges override plate height ranges on overlapping Z intervals).
   - Non-mutating slicing injection builds a temporary augmented `Model` only when a plate has volumes or height ranges (empty plate hosts follow the stock fast path with zero extra allocations or 3MF entries).
   - Plate volumes are stored in plate-local coordinates (moving automatically when plate origins shift), round-trip through Undo/Redo (Cereal) and `.3mf` archives (`Metadata/plate_<N>_host.xml` + binary STLs `Metadata/plate_<N>_vol_<j>.stl`).
-- Key files: `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Format/bbs_3mf.hpp`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/PartPlate.hpp`, `src/slic3r/GUI/PartPlate.cpp`, `src/slic3r/GUI/BackgroundSlicingProcess.cpp`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/GLCanvas3D.cpp`, `src/slic3r/GUI/ObjectDataViewModel.hpp`, `src/slic3r/GUI/ObjectDataViewModel.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `src/slic3r/GUI/GUI_ObjectLayers.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `src/slic3r/GUI/GUI_ObjectList.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`.
+- Key files: `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Format/bbs_3mf.hpp`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/PartPlate.hpp`, `src/slic3r/GUI/PartPlate.cpp`, `src/slic3r/GUI/BackgroundSlicingProcess.cpp`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/GLCanvas3D.cpp`, `src/slic3r/GUI/ObjectDataViewModel.hpp`, `src/slic3r/GUI/ObjectDataViewModel.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `src/slic3r/GUI/GUI_ObjectLayers.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `src/slic3r/GUI/GUI_ObjectList.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`, `docs/HLSD/plate-modifiers.md`.
 - Tests: `tests/libslic3r/test_plate_modifier_host.cpp` (`[PlateModifierHost]`).
 
 ---
@@ -470,5 +505,6 @@ Fixes **Assemble** (`ObjectList::merge(true)`) silently discarding per-object ov
 - **Box-Select Empty Space Crash With Active Transform Gizmo (`GLCanvas3D.cpp`, `Selection.hpp/.cpp`, `GLGizmoMove/Scale/Rotate.cpp`):** Fixed `ACCESS_VIOLATION` (`0xC0000005` @ `0x28`) by closing active gizmos via `deselect_all()` + `m_dirty = true` in `GLCanvas3D::_update_selection_from_hover()` on empty rectangle selection, guarding `Selection::get_first_volume()` and `Selection::get_bounding_box_in_*reference_system()` against empty/invalid selections, and adding empty-selection guards in Move/Scale/Rotate gizmo render paths.
 - **Currency Symbols Rendering as `?` in Cost Estimation (`ImGuiWrapper.cpp`, `CostEstimation.hpp`, `GCodeViewer.cpp`):** Added Unicode Currency Symbols (`U+20A0–U+20CF`: `€`, `₱`, `₩`, `₹`, …) and Thai Baht (`U+0E3F` `฿`, merged from bundled `Sarabun` when non-Thai UI is active) to the always-on ImGui font atlas, with an ImGui glyph-presence fallback to `"CODE "` so currency amounts never display `?`.
 - **Camera Navigation Raycasts Ignoring Modifiers & Non-Printable Volumes (`SceneRaycaster.hpp/.cpp`, `GLCanvas3D.cpp`):** Filtered out `is_modifier` (modifiers, negatives, support blockers/enforcers), wipe tower, and SLA pad/support volumes during orbit-pivot, zoom-anchor, and perspective-pan raycasts (and navigation fallback bounding boxes) while keeping `EHitMode::Picking` unchanged so modifiers remain clickable.
+- **Plate Menu Startup Bitmap Crash & 3D Build-Plate Right-Click Fallback (`GUI_Factories.cpp`, `GUI_ObjectList.cpp`):** Corrected plate context menu SVG icon names (`menu_support_blocker`, `menu_support_enforcer`, `height_range_modifier`) to prevent `Slic3r::RuntimeError` on startup, switched params panel to Object on `Height Range Modifier`, and added an active-plate fallback in `load_subobject`, `load_generic_subobject`, and `layers_editing` when right-clicking empty space on the 3D build plate with no Objects tree selection.
 
 

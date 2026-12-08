@@ -3,7 +3,8 @@
 **Edition:** OrcaSlicer Godmode (based on vanilla OrcaSlicer `2.5.2`, base commit `f92a7c06`)  
 **Maintainer:** Justine Cutaran ([@justinecutaran](https://github.com/justinecutaran))  
 **PDF Edition:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](OrcaSlicer_Godmode_Features_Guide.pdf)  
-**Technical Change Index:** [`CUSTOM_FEATURES.md`](../CUSTOM_FEATURES.md)
+**Technical Change Index:** [`CUSTOM_FEATURES.md`](../CUSTOM_FEATURES.md)  
+**Bayesian Calibration Beginner Guide:** [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md)
 
 ---
 
@@ -475,8 +476,9 @@ In the **Objects** sidebar tree, drag any **Parameter Modifier**, **Negative Par
 
 Treat any build plate in the **Objects** list as an assembly-like host for plate-wide settings and modifiers that apply dynamically to **all objects on that plate** (objects on other plates are unaffected, and per-object overrides still win on conflict):
 - **Full Process Overrides on the Plate:** Selecting a plate opens **Plate Settings** plus `Frequent`, `Quality`, `Strength`, `Speed`, `Support`, and `Others` tabs (`PrintObjectConfig` + `PrintRegionConfig` + Godmode options).
-- **Plate Modifiers & Height Ranges:** Right-click a plate → **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` or primitive shapes), or **Height Range Modifier** (or drag-copy an existing modifier from an object onto the plate).
-- **3D Preview, Transform & Persistence:** Plate modifiers render translucently in the 3D viewport (highlighted when selected), move automatically with the plate origin, can be positioned/resized/rotated via **Right-click → Transform Plate Modifier…**, and round-trip cleanly through Undo/Redo and `.3mf` project files (`Metadata/plate_<N>_host.xml` + STL meshes; empty plate hosts write nothing extra).
+- **Plate Modifiers & Height Ranges:** Right-click a plate in the Objects list (or right-click empty space on the 3D build plate) → **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` or primitive shapes), or **Height Range Modifier** (or drag-copy an existing modifier from an object onto the plate).
+- **3D Preview, Transform & Persistence:** Plate modifiers render translucently in the 3D viewport (highlighted when selected), move automatically with the plate origin, can be positioned/resized/rotated via **Right-click → Transform Plate Modifier…**, and round-trip cleanly through Undo/Redo and `.3mf` project files (`Metadata/plate_<N>_host.xml` + STL meshes; empty plate hosts write nothing extra).  
+*(Full design doc: [`docs/HLSD/plate-modifiers.md`](HLSD/plate-modifiers.md))*
 
 ---
 

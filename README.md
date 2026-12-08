@@ -28,6 +28,7 @@ OrcaSlicer Godmode adds **28 custom slicing, calibration, hardware, costing, and
 - **Complete User Guide (Markdown):** [`docs/GODMODE_FEATURES_GUIDE.md`](docs/GODMODE_FEATURES_GUIDE.md)
 - **Printable PDF Guide:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
 - **Technical Feature Index & File Map:** [`CUSTOM_FEATURES.md`](CUSTOM_FEATURES.md)
+- **Bayesian Calibration Beginner Guide:** [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md)
 
 ### Highlights
 
