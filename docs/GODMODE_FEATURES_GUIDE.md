@@ -57,6 +57,9 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   23. [Currency-Aware Cost Estimation, Printer Power Cost & Customer's Order View](#23-currency-aware-cost-estimation-printer-power-cost--customers-order-view)
   24. [Customizable 3D Viewport Navigation, Pivot Policies & CAD Presets](#24-customizable-3d-viewport-navigation-pivot-policies--cad-presets)
   25. [Add/Remove Filament Dialog Fast Load & Responsive Cancellation](#25-addremove-filament-dialog-fast-load--responsive-cancellation)
+  26. [Cross-Object Modifier Drag-Copy in Objects List](#26-cross-object-modifier-drag-copy-in-objects-list)
+  27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
+  28. [Preserve Per-Object Overrides on Assemble](#28-preserve-per-object-overrides-on-assemble)
 
 ---
 
@@ -440,7 +443,7 @@ Turn your G-code Preview into a complete quoting & job-costing dashboard without
 - **Filament Settings → Notes → Filament Cost:** `filament_cost` + `filament_cost_currency` (`USD`, `EUR`, `PHP`, `GBP`, `JPY`, `CAD`, `AUD`, `CNY`, `CHF`, `KRW`, `INR`, `SGD`, `MYR`, `THB`, `BRL`, `MXN`, or any custom currency code).
 - **Printer Settings → Notes → Electricity & Consumption Cost:** `printer_power_consumption` (Watts), `printer_electricity_cost` (per kWh), `printer_cost_currency`.
 - **Preferences → Cost Estimation:** Configure default currency, markup `%`, fixed fee, hourly machine/wear rate, failure buffer `%`, and exact per-row visibility for both standard preview summaries (`Summary`, `Line Type`, `All Plates`) and the dedicated **`Customer's Order`** view.
-- **Preview Color Scheme → `Customer's Order`:** Displays a clean, client-ready price breakdown with **1-click Copy Quote** (to clipboard) and **Customize…** shortcut.
+- **Preview Color Scheme → `Customer's Order`:** Displays a clean, client-ready price breakdown with **1-click Copy Quote** (to clipboard) and **Customize…** shortcut. Unicode currency symbols (`₱`, `€`, `₩`, `₹`, `฿`) are bundled directly in the always-on ImGui font atlas so every currency renders cleanly under all UI languages.
 
 ---
 
@@ -449,7 +452,7 @@ Turn your G-code Preview into a complete quoting & job-costing dashboard without
 Configure under **`Preferences → Control → Camera`** (applies across Prepare, Preview, and Assemble canvases):
 - **Built-in CAD Presets:** `OrcaSlicer Default`, `SketchUp`, `Fusion 360`, `Blender`, `SolidWorks`, `Tinkercad`, and `Custom` (with inline **Reset Preset**).
 - **Modifier & Chord Binding Resolver:** Bind `Left`, `Middle`, `Right`, and chorded `Left+Middle` with `Shift` / `Ctrl(Cmd)` / `Alt` to `None`, `Pan`, `Orbit`, `ZoomDolly`, or `BoxSelect`—supporting seamless mid-drag transitions (e.g., SketchUp `MMB` orbit → `Shift+MMB` pan) and configurable `Middle Double-Click` actions.
-- **Orbit Modes & Pivot Policies:** Choose `Constrained (Turntable Z-up)` or `Free (Trackball)`, optional below-bed orbiting, 5 orbit pivot policies (`Selection / Plate`, `Cursor Surface Hit`, `Viewport Center Hit`, `Active Plate Center`, `Camera Target`) with an optional screen-size-invariant 3D crosshair pivot indicator, 3 zoom target modes, independent speed multipliers (`0.1–5.0`), and 6 axis/wheel inversion flags.  
+- **Orbit Modes & Pivot Policies:** Choose `Constrained (Turntable Z-up)` or `Free (Trackball)`, optional below-bed orbiting, 5 orbit pivot policies (`Selection / Plate`, `Cursor Surface Hit`, `Viewport Center Hit`, `Active Plate Center`, `Camera Target`) with an optional screen-size-invariant 3D crosshair pivot indicator, 3 zoom target modes, independent speed multipliers (`0.1–5.0`), and 6 axis/wheel inversion flags. Navigation raycasts (orbit pivot, zoom anchor, perspective pan depth) automatically ignore modifiers, negative parts, support blockers/enforcers, wipe towers, and SLA supports so pivots stick to printable model geometry and the bed while keeping modifiers clickable.  
 *(Full design doc: [`docs/HLSD/camera-controls.md`](HLSD/camera-controls.md))*
 
 ---
@@ -457,6 +460,32 @@ Configure under **`Preferences → Control → Camera`** (applies across Prepare
 ### 25. Add/Remove Filament Dialog Fast Load & Responsive Cancellation
 
 Eliminates unnecessary full-disk vendor rescans when opening **Add/Remove Filaments** once `OrcaFilamentLibrary` is already loaded in memory, and checks cancellation tokens immediately across every loading loop so cancelling or closing the dialog never stalls the UI thread.
+
+---
+
+### 26. Cross-Object Modifier Drag-Copy in Objects List
+
+In the **Objects** sidebar tree, drag any **Parameter Modifier**, **Negative Part**, **Support Blocker**, or **Support Enforcer** from one object onto a **different object** (or any child node under it, or onto a **Plate** node) to **copy** that modifier without removing it from the source object:
+- Preserves mesh geometry, volume type, all setting overrides, and emboss/SVG metadata; automatically remaps the offset into the destination object's coordinate space and disambiguates duplicate names with `" - copy"`.
+- Dragging within the same object retains standard volume reordering; full Undo/Redo (`Ctrl+Z`) supported.
+
+---
+
+### 27. Plate-Level Modifiers, Height Ranges & Full Process Overrides
+
+Treat any build plate in the **Objects** list as an assembly-like host for plate-wide settings and modifiers that apply dynamically to **all objects on that plate** (objects on other plates are unaffected, and per-object overrides still win on conflict):
+- **Full Process Overrides on the Plate:** Selecting a plate opens **Plate Settings** plus `Frequent`, `Quality`, `Strength`, `Speed`, `Support`, and `Others` tabs (`PrintObjectConfig` + `PrintRegionConfig` + Godmode options).
+- **Plate Modifiers & Height Ranges:** Right-click a plate → **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` or primitive shapes), or **Height Range Modifier** (or drag-copy an existing modifier from an object onto the plate).
+- **3D Preview, Transform & Persistence:** Plate modifiers render translucently in the 3D viewport (highlighted when selected), move automatically with the plate origin, can be positioned/resized/rotated via **Right-click → Transform Plate Modifier…**, and round-trip cleanly through Undo/Redo and `.3mf` project files (`Metadata/plate_<N>_host.xml` + STL meshes; empty plate hosts write nothing extra).
+
+---
+
+### 28. Preserve Per-Object Overrides on Assemble
+
+When combining multiple objects with **Assemble** (`Merge to assembly`), each source object's per-object **`PrintRegionConfig`** overrides (walls, infill, speeds, line widths, extruder, etc.) are automatically baked onto its respective `MODEL_PART` volumes inside the assembly—so Object A's `3 walls` and Object B's `6 walls` remain intact instead of being silently overwritten by first-object-wins merging:
+- Existing modifiers, negative parts, and support volumes from every source object retain their full configs.
+- Object-only (`PrintObjectConfig`) keys prefer non-default values (first selected object wins on disagreement), overlapping height ranges merge non-conflicting keys, and any dropped conflicts are reported via a clear warning notification.
+- Full Undo/Redo (`Ctrl+Z`) restores the original separate objects and configs.
 
 ---
 

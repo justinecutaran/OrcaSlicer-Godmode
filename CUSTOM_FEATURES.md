@@ -424,9 +424,51 @@ Partitions unsupported bridge surfaces along their bridging scanlines into **Sho
 
 ---
 
+## 26. Cross-Object Modifier Drag-Copy in Objects List
+
+Drag any **Parameter Modifier**, **Negative Part**, **Support Blocker**, or **Support Enforcer** volume in the **Objects** list onto a **different object** (or onto any of its child nodes) to **copy** it into the destination object while leaving the source object untouched:
+- **Capabilities:**
+  - Uses copy cursor (`wxDragCopy`) and takes a `"Copy modifier"` / `"Copy volume"` Undo/Redo snapshot.
+  - Preserves mesh, volume type, config overrides, emboss/SVG metadata, remaps offset to the destination object via shared `remap_pasted_volumes_offset()` (also shared with clipboard paste), and appends `" - copy"` only on name collision.
+  - Same-object dragging preserves existing volume reorder semantics unchanged; dragging onto a plate node copies the modifier into that plate's `PlateModifierHost`.
+- Key files: `src/libslic3r/ObjectVolumeTransfer.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`, `src/slic3r/GUI/Selection.cpp`.
+- Tests: `tests/libslic3r/test_object_volume_transfer.cpp` (`[ObjectVolumeTransfer]`).
+
+---
+
+## 27. Plate-Level Modifiers, Height Ranges & Full Process Overrides
+
+Treats every build plate (`itPlate`) in the **Objects** list as an assembly-like host for modifiers, height ranges, and full process overrides that apply dynamically to **all objects on that plate** (underneath per-object overrides so object settings still win on conflict):
+- **Settings & UI (`TabPrintPlate`, `GUI_Factories.cpp`, `GUI_ObjectList.cpp`, `GUI_ObjectSettings.cpp`):**
+  - Selecting a plate exposes **Plate Settings** (`curr_bed_type`, `skirt_start_angle`, `print_sequence`, `spiral_mode`, layer sequences) **plus** the full `PrintObjectConfig` + `PrintRegionConfig` (and Godmode) pages (`Frequent`, `Quality`, `Strength`, `Speed`, `Support`, `Others`).
+  - Right-clicking a plate adds **Add Modifier**, **Add Negative Part**, **Add Support Blocker**, **Add Support Enforcer** (`Load...` + built-in primitives), and **Height Range Modifier**; plate modifiers render translucently in 3D, highlight when selected, support full per-volume settings, and offer **Transform Plate Modifier…** (Position / Size / Rotation in plate coordinates).
+- **Architecture & Layering (`PlateModifierHost.hpp`, `PartPlate.hpp/.cpp`, `BackgroundSlicingProcess.cpp`, `bbs_3mf.hpp/.cpp`):**
+  - Precedence: `Print defaults -> Plate host overrides -> Plate hardware config -> ModelObject config -> ModelVolume config -> Layer range config` (object height ranges override plate height ranges on overlapping Z intervals).
+  - Non-mutating slicing injection builds a temporary augmented `Model` only when a plate has volumes or height ranges (empty plate hosts follow the stock fast path with zero extra allocations or 3MF entries).
+  - Plate volumes are stored in plate-local coordinates (moving automatically when plate origins shift), round-trip through Undo/Redo (Cereal) and `.3mf` archives (`Metadata/plate_<N>_host.xml` + binary STLs `Metadata/plate_<N>_vol_<j>.stl`).
+- Key files: `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Format/bbs_3mf.hpp`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/PartPlate.hpp`, `src/slic3r/GUI/PartPlate.cpp`, `src/slic3r/GUI/BackgroundSlicingProcess.cpp`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/GLCanvas3D.cpp`, `src/slic3r/GUI/ObjectDataViewModel.hpp`, `src/slic3r/GUI/ObjectDataViewModel.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `src/slic3r/GUI/GUI_ObjectLayers.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `src/slic3r/GUI/GUI_ObjectList.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`.
+- Tests: `tests/libslic3r/test_plate_modifier_host.cpp` (`[PlateModifierHost]`).
+
+---
+
+## 28. Preserve Per-Object Overrides on Assemble (`merge(true)`)
+
+Fixes **Assemble** (`ObjectList::merge(true)`) silently discarding per-object overrides when combining multiple objects into a multipart assembly:
+- **Semantics (`ObjectVolumeTransfer.hpp`, `GUI_ObjectList.cpp`):**
+  - Always copies each source volume's config (including single-volume objects and modifiers/negatives/support volumes).
+  - Bakes every source object's `PrintRegionConfig` overrides (walls, infill, speeds, etc.) + `extruder` onto each of its `MODEL_PART` volumes (volume-wins over object) so Object A's overrides and Object B's overrides each stay scoped to their own geometry instead of colliding on the assembly object config.
+  - Merges `PrintObjectConfig` keys onto the assembly preferring non-default values (first selected object wins on disagreement) and merges `layer_config_ranges` (preserving unique ranges and non-conflicting keys on overlapping Z ranges), posting a warning notification via `NotificationManager` listing any dropped conflicts instead of failing silently.
+  - Stock `merge(false)` behavior and Undo/Redo snapshots remain unchanged.
+- Key files: `src/libslic3r/ObjectVolumeTransfer.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`.
+- Tests: `tests/libslic3r/test_object_volume_transfer.cpp` (`[ObjectVolumeTransfer]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
 - **Box-Select Empty Space Crash With Active Transform Gizmo (`GLCanvas3D.cpp`, `Selection.hpp/.cpp`, `GLGizmoMove/Scale/Rotate.cpp`):** Fixed `ACCESS_VIOLATION` (`0xC0000005` @ `0x28`) by closing active gizmos via `deselect_all()` + `m_dirty = true` in `GLCanvas3D::_update_selection_from_hover()` on empty rectangle selection, guarding `Selection::get_first_volume()` and `Selection::get_bounding_box_in_*reference_system()` against empty/invalid selections, and adding empty-selection guards in Move/Scale/Rotate gizmo render paths.
+- **Currency Symbols Rendering as `?` in Cost Estimation (`ImGuiWrapper.cpp`, `CostEstimation.hpp`, `GCodeViewer.cpp`):** Added Unicode Currency Symbols (`U+20A0–U+20CF`: `€`, `₱`, `₩`, `₹`, …) and Thai Baht (`U+0E3F` `฿`, merged from bundled `Sarabun` when non-Thai UI is active) to the always-on ImGui font atlas, with an ImGui glyph-presence fallback to `"CODE "` so currency amounts never display `?`.
+- **Camera Navigation Raycasts Ignoring Modifiers & Non-Printable Volumes (`SceneRaycaster.hpp/.cpp`, `GLCanvas3D.cpp`):** Filtered out `is_modifier` (modifiers, negatives, support blockers/enforcers), wipe tower, and SLA pad/support volumes during orbit-pivot, zoom-anchor, and perspective-pan raycasts (and navigation fallback bounding boxes) while keeping `EHitMode::Picking` unchanged so modifiers remain clickable.
 
 

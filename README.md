@@ -23,7 +23,7 @@
 
 ## What's New in OrcaSlicer Godmode
 
-OrcaSlicer Godmode adds **25 custom slicing, calibration, hardware, costing, and UX capabilities** on top of stock OrcaSlicer 2.5.2 while preserving **100% backward compatibility** with vanilla `.3mf` project files, profiles, and default slicing output:
+OrcaSlicer Godmode adds **28 custom slicing, calibration, hardware, costing, and UX capabilities** on top of stock OrcaSlicer 2.5.2 while preserving **100% backward compatibility** with vanilla `.3mf` project files, profiles, and default slicing output:
 
 - **Complete User Guide (Markdown):** [`docs/GODMODE_FEATURES_GUIDE.md`](docs/GODMODE_FEATURES_GUIDE.md)
 - **Printable PDF Guide:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](docs/OrcaSlicer_Godmode_Features_Guide.pdf)
@@ -33,7 +33,7 @@ OrcaSlicer Godmode adds **25 custom slicing, calibration, hardware, costing, and
 
 | Category | Features Included |
 |---|---|
-| **Workflow & Sequential Control** | **Godmode** visibility tier (`comGodmode`), per-object full Process preset override (`object_process_preset`), mixed `By object` + `By layer` print sequence on the same plate, drag-and-drop print ordering (`Short -> tall`), and order-aware / `nozzle_height`-tiered per-volume clearance validation |
+| **Workflow & Sequential Control** | **Godmode** visibility tier (`comGodmode`), per-object full Process preset override (`object_process_preset`), **Plate-Level Modifiers, Height Ranges & Full Process Overrides**, **Cross-Object Modifier Drag-Copy** in Objects list, **Preserve Per-Object Overrides on Assemble**, mixed `By object` + `By layer` print sequence on the same plate, drag-and-drop print ordering (`Short -> tall`), and order-aware / `nozzle_height`-tiered per-volume clearance validation |
 | **Dimensional & Surface Precision** | Multi-layer brim (`brim_height`) with optional Square/Sloped bonding collar (`brim_bonding_*`), seamless modifier outer-wall merging (`merge_outer_walls`), independent X/Y shrinkage compensation (Filament & Printer), profiled multi-layer Elephant's Foot compensation (separate contour/hole), Ironing Elephant's Foot compensation, and Ironing **`Ignore individual thin tops`** filter (`ironing_ignore_thin_tops`) |
 | **Experimental Fill, Overhangs & Bridges** | 5 anti-bulge / low-heat top, bottom & ironing patterns (**Concentric Outward**, **Concentric Interleaved**, **Corner Wavefront**, **Bilateral Rectilinear**, **Conformal Monotonic**), **Scanline-Partitioned Length-Tiered Bridge Profiles** (independent Short / Medium / Long span speed, flow, density, line width, acceleration, fan speed & fan pre-spin), Wave Overhangs (support-free 90° Huygens wavefronts) + 150% bridge density cap, per-island overhang wall ordering, hardened unsupported overhang deferral & split external/internal narrow bridge-to-solid thresholds |
 | **Structural Infill & Spiral Vase** | **Internal Truss-Wall Infill** (`truss_wall`) with continuous multi-loop rib walls, **Vertical-Stability Buttress Supports**, and **Multi-Wall & Solid Continuous Fermat-Helix Spiral Vase Mode** |
