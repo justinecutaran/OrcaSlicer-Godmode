@@ -423,7 +423,7 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 1. **Dimension-Adaptive DoE:** Generates a stratified grid (`D=1`), Central Composite Design (`D=2`), Box-Behnken (`D=3`), or deterministic Sobol sequence (`D >= 4`) for Round 1 and spawns labeled specimens with per-object overrides on the active plate.
 2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales via log marginal likelihood (automatically focusing future tests on parameters that matter most) with Cholesky jitter stabilization and interactive 2D contour slices.
 3. **Kriging Believer Parallel Batching & 1-Click Apply:** Proposes diverse follow-up plates via Expected Improvement / UCB (aggregating across all context spans when contextual BO is active), auto-saves sessions to `data_dir()/top_surface_optimizer_session.json`, and writes winning settings directly into your active Process / Filament presets via `ConfigParamBridge`.  
-*(Full design doc: [`docs/HLSD/bayesian-optimizer.md`](HLSD/bayesian-optimizer.md))*
+*(Beginner walkthrough & troubleshooting guide: [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md) · Full design doc: [`docs/HLSD/bayesian-optimizer.md`](HLSD/bayesian-optimizer.md))*
 
 ---
 
