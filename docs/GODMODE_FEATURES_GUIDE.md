@@ -111,7 +111,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
 | **Brim bonding width** | `Others / Support → Brim` | `brim_bonding_width` | Float (mm) | `3.0` | `0 – 100` |
 | **Brim bonding contour** | `Others / Support → Brim` | `brim_bonding_contour` | Enum | `Square` | `Square`, `Sloped` |
 
-**How it works:** Layer 1 always prints the full apron (`brim_width`). With `brim_bonding_height = 0`, upper layers reprint that full apron up to `brim_height` (stock). With bonding enabled, total layers are `N = max(brim_height, brim_bonding_height)`; layers `2..N` print an object-touching collar of width `Wb` (Square) or a linear blend from apron width down to `Wb` (Sloped). Collars are clipped to the first-layer brim footprint so ears / combine_brims stay correct.  
+**How it works:** Layer 1 always prints the full apron (`brim_width`). With `brim_bonding_height = 0`, upper layers reprint that full apron up to `brim_height` (stock). With bonding enabled, total layers are `N = max(brim_height, brim_bonding_height)`; layers `2..N` print an object-touching collar of width `Wb` (Square) or a linear blend from apron width down to `Wb` (Sloped). Collars are clipped to the first-layer brim footprint so ears / combine_brims stay correct. In Spiral Vase mode, `brim_bonding_height = 0` matches stock `brim_height` gating while `brim_bonding_height > 0` intentionally keeps layers `1..N` flat until the bonding collar completes.  
 **Recommended use:** `brim_width = 7`, `brim_bonding_height = 3`, `brim_bonding_width = 3`, contour `Sloped` for a tapered ABS/ASA bonding collar.
 
 ---
@@ -323,7 +323,7 @@ Under **`Support → Support`**, automatically braces tall, thin, high-aspect-ra
 | **Solid spiral to center** | `Others → Special mode` | `spiral_mode_solid` | `false` | Boolean (spirals to center, ignoring wall cap) |
 | **Spiral wall transition length** | `Others → Special mode` | `spiral_mode_blend_length` | `4.0 mm` | `0.5 – 20.0 mm` (tangent cosine S-curve blend) |
 
-**How it works:** Traverses concentric walls in Fermat order (`0, 2, 4, …, 5, 3, 1 → next layer 0`) using a deterministic ray anchor from the object's XY center so `W_0` phase never jumps between layers. Automatically falls back to standard single-wall vase mode on layers where fewer than 2 continuous single-loop rings fit.  
+**How it works:** Traverses concentric walls in Fermat order (`0, 2, 4, …, 5, 3, 1 → next layer 0`) using a deterministic ray anchor from the object's XY center so `W_0` phase never jumps between layers. Automatically falls back to standard single-wall vase mode on layers where fewer than 2 continuous single-loop rings fit. Whenever `spiral_mode` is active (global, plate, or per-object), incompatible wall/infill/top/support overrides are normalized automatically (`spiral_mode` wins), stale `skirt_height` values with `skirt_loops = 0` do not block spiralization, and if any layer still cannot be spiraled (for example due to draft shield, multi-island geometry, or tall brim bonding height), OrcaSlicer emits an explicit slicing warning naming the exact cause instead of silently outputting flat layers.  
 *(Full design doc: [`docs/HLSD/spiral-fermat-vase.md`](HLSD/spiral-fermat-vase.md))*
 
 ---

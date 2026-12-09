@@ -2778,6 +2778,24 @@ Slic3r::Polygon get_bed_shape_with_excluded_area(const PrintConfig& cfg, bool us
 bool has_skirt(const DynamicPrintConfig& cfg);
 float get_real_skirt_dist(const DynamicPrintConfig& cfg);
 
+// Canonical spiral-vase compatibility helpers shared by GUI normalization and the slicing pipeline.
+// Precedence: when spiral_mode is enabled, spiral_mode wins over incompatible wall/infill/top/support keys.
+bool is_spiral_vase_compatible(const DynamicPrintConfig &config);
+void ensure_spiral_vase_compatible(DynamicPrintConfig &config, bool include_gui_keys = true);
+void normalize_spiral_vase_print_config(PrintConfig &config);
+void normalize_spiral_vase_object_config(PrintObjectConfig &config);
+void normalize_spiral_vase_region_config(PrintRegionConfig &config);
+// Consistent bottom-shell gate for spiral vase mode across slicing, perimeter generation,
+// vertical shell discovery, and G-code Stage B activation.
+// bottom_shell_thickness only extends the bottom shell when bottom_shell_layers > 0.
+inline bool is_below_spiral_bottom_shell(size_t layer_id, coordf_t print_z, const PrintRegionConfig &region_config)
+{
+    const int bottom_layers = region_config.bottom_shell_layers.value;
+    if (bottom_layers <= 0)
+        return false;
+    return layer_id < size_t(bottom_layers) || print_z < region_config.bottom_shell_thickness.value - EPSILON;
+}
+
 // ModelConfig is a wrapper around DynamicPrintConfig with an addition of a timestamp.
 // Each change of ModelConfig is tracked by assigning a new timestamp from a global counter.
 // The counter is used for faster synchronization of the background slicing thread

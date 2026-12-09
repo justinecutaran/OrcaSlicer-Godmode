@@ -3604,6 +3604,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     //m_volumetric_speed = DoExport::autospeed_volumetric_limit(print);
     print.throw_if_canceled();
 
+    m_spiral_vase_diag.reset();
     const bool any_spiral_mode = print.config().spiral_mode.value ||
         std::any_of(print.objects().begin(), print.objects().end(), [](const PrintObject *o) { return o->print_config().spiral_mode.value; });
     if (any_spiral_mode)
@@ -4915,6 +4916,57 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 file.write(m_wipe_tower->finalize(*this));
         }
     }
+    // Emit one aggregated diagnostic warning if Spiral Vase mode was requested but
+    // Stage B disabled it on eligible layers (or prevented any layer from spiraling).
+    if (m_spiral_vase_diag.spiral_requested_layers > 0 &&
+        (m_spiral_vase_diag.disabled_eligible_layers() > 0 || m_spiral_vase_diag.spiral_enabled_layers == 0)) {
+        std::vector<std::string> reasons;
+        if (m_spiral_vase_diag.disabled_by_perimeters > 0)
+            reasons.push_back("perimeter entities=" + std::to_string(m_spiral_vase_diag.max_perimeter_items));
+        if (m_spiral_vase_diag.disabled_by_fills > 0)
+            reasons.push_back("fill entities=" + std::to_string(m_spiral_vase_diag.max_fill_items));
+        if (m_spiral_vase_diag.disabled_by_support > 0)
+            reasons.push_back("support layers=" + std::to_string(m_spiral_vase_diag.disabled_by_support));
+        if (m_spiral_vase_diag.disabled_by_multi_layer_group > 0)
+            reasons.push_back("multi-object layer groups=" + std::to_string(m_spiral_vase_diag.disabled_by_multi_layer_group));
+        if (m_spiral_vase_diag.disabled_by_infinite_skirt > 0)
+            reasons.push_back("draft shield / infinite skirt enabled");
+        if (m_spiral_vase_diag.disabled_by_toolchange > 0)
+            reasons.push_back("toolchange layers=" + std::to_string(m_spiral_vase_diag.disabled_by_toolchange));
+        if (m_spiral_vase_diag.spiral_enabled_layers == 0) {
+            if (m_spiral_vase_diag.gated_by_brim > 0)
+                reasons.push_back("brim height=" + std::to_string(m_spiral_vase_diag.max_brim_layers) + " layers");
+            if (m_spiral_vase_diag.gated_by_skirt > 0)
+                reasons.push_back("skirt height=" + std::to_string(m_spiral_vase_diag.max_skirt_layers) + " layers");
+            if (m_spiral_vase_diag.gated_by_bottom_shell > 0)
+                reasons.push_back("bottom shell layers=" + std::to_string(m_spiral_vase_diag.gated_by_bottom_shell));
+        }
+        std::string reason_summary;
+        for (size_t i = 0; i < reasons.size(); ++i) {
+            if (i > 0) reason_summary += ", ";
+            reason_summary += reasons[i];
+        }
+        if (reason_summary.empty())
+            reason_summary = "no eligible layers above layer 1";
+
+        const std::string warning_msg = (m_spiral_vase_diag.spiral_enabled_layers == 0)
+            ? Slic3r::format(
+                _(L("Spiral vase mode is enabled, but no layers were spiraled (%1%). "
+                    "Check bottom shell layers, brim/skirt height, wall loops, infill, top shells, and supports.")),
+                reason_summary)
+            : Slic3r::format(
+                _(L("Spiral vase mode is enabled, but could not be applied to %1% of %2% eligible layers (%3%). "
+                    "Check wall loops, infill, top shells, supports, and multi-island geometry.")),
+                std::to_string(m_spiral_vase_diag.disabled_eligible_layers()),
+                std::to_string(m_spiral_vase_diag.spiral_eligible_layers),
+                reason_summary);
+        BOOST_LOG_TRIVIAL(warning) << "SpiralVase Stage B diagnostic: " << warning_msg;
+        print.active_step_add_warning(
+            PrintStateBase::WarningLevel::NON_CRITICAL,
+            warning_msg,
+            PrintStateBase::SlicingSpiralVaseWarning);
+    }
+
     //BBS: the last retraction
     // Write end commands to file.
     file.write(this->retract(false, true));
@@ -5297,18 +5349,28 @@ void GCode::process_layers(
             return this->process_layer(print, layer.second, layer_tools, &layer == &layers_to_print.back(), &print_object_instances_ordering, tool_ordering.get_most_used_extruder(), size_t(-1));
         });
     if (m_spiral_vase) {
+        const PrintConfig *spiral_pc = &print.config();
+        if (!spiral_pc->spiral_mode.value) {
+            for (const PrintObject *obj : print.objects()) {
+                if (obj->print_config().spiral_mode.value) {
+                    spiral_pc = &obj->print_config();
+                    break;
+                }
+            }
+        }
+        this->m_spiral_vase->reset_state();
+        this->m_spiral_vase->apply_config(*spiral_pc);
         float nozzle_diameter  = EXTRUDER_CONFIG(nozzle_diameter);
-        float max_xy_smoothing = m_config.get_abs_value("spiral_mode_max_xy_smoothing", nozzle_diameter);
+        float max_xy_smoothing = spiral_pc->spiral_mode_max_xy_smoothing.get_abs_value(nozzle_diameter);
         this->m_spiral_vase->set_max_xy_smoothing(max_xy_smoothing);
     }
     const auto spiral_mode = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
-        [&spiral_mode = *this->m_spiral_vase.get(), &layers_to_print](LayerResult in) -> LayerResult {
+        [&spiral_mode = *this->m_spiral_vase.get()](LayerResult in) -> LayerResult {
         	if (in.nop_layer_result)
                 return in;
                 
             spiral_mode.enable(in.spiral_vase_enable);
-            bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush};
+            return { spiral_mode.process_layer(std::move(in.gcode), in.is_last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush, false, in.is_last_layer };
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -5394,17 +5456,25 @@ void GCode::process_layers(
             return this->process_layer(print, { std::move(layer) }, tool_ordering.tools_for_layer(layer.print_z()), &layer == &layers_to_print.back(), nullptr, tool_ordering.get_most_used_extruder(), single_object_idx, prime_extruder);
         });
     if (m_spiral_vase) {
+        const PrintConfig *spiral_pc = &print.config();
+        for (const LayerToPrint &ltp : layers_to_print) {
+            if (ltp.object_layer != nullptr) {
+                spiral_pc = &ltp.object_layer->object()->print_config();
+                break;
+            }
+        }
+        this->m_spiral_vase->reset_state();
+        this->m_spiral_vase->apply_config(*spiral_pc);
         float nozzle_diameter  = EXTRUDER_CONFIG(nozzle_diameter);
-        float max_xy_smoothing = m_config.get_abs_value("spiral_mode_max_xy_smoothing", nozzle_diameter);
+        float max_xy_smoothing = spiral_pc->spiral_mode_max_xy_smoothing.get_abs_value(nozzle_diameter);
         this->m_spiral_vase->set_max_xy_smoothing(max_xy_smoothing);
     }
     const auto spiral_mode = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
-        [&spiral_mode = *this->m_spiral_vase.get(), &layers_to_print](LayerResult in)->LayerResult {
+        [&spiral_mode = *this->m_spiral_vase.get()](LayerResult in)->LayerResult {
             if (in.nop_layer_result)
                 return in;
             spiral_mode.enable(in.spiral_vase_enable);
-            bool last_layer = in.layer_id == layers_to_print.size() - 1;
-            return { spiral_mode.process_layer(std::move(in.gcode), last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush };
+            return { spiral_mode.process_layer(std::move(in.gcode), in.is_last_layer), in.layer_id, in.spiral_vase_enable, in.cooling_buffer_flush, false, in.is_last_layer };
         });
     const auto pressure_equalizer = tbb::make_filter<LayerResult, LayerResult>(slic3r_tbb_filtermode::serial_in_order,
         [pressure_equalizer = this->m_pressure_equalizer.get()](LayerResult in) -> LayerResult {
@@ -6921,7 +6991,7 @@ LayerResult GCode::process_layer(
     // layer boundary without a toolchange, so re-resolve the writer's config column here.
     if (Extruder *cur_filament = m_writer.filament())
         cur_filament->set_config_index((int)get_filament_config_index((int)cur_filament->id()));
-    LayerResult   result { {}, layer.id(), false, last_layer };
+    LayerResult   result { {}, layer.id(), false, last_layer, false, last_layer };
     if (layer_tools.extruders.empty())
         // Nothing to extrude.
         return result;
@@ -6942,7 +7012,8 @@ LayerResult GCode::process_layer(
     // Check whether it is possible to apply the spiral vase logic for this layer.
     // Just a reminder: A spiral vase mode is allowed for a single object, single material print only.
     m_enable_loop_clipping = true;
-    if (m_spiral_vase && layer.object()->print_config().spiral_mode.value && layers.size() == 1 && support_layer == nullptr) {
+    if (m_spiral_vase && object_layer != nullptr && layer.object()->print_config().spiral_mode.value) {
+        ++m_spiral_vase_diag.spiral_requested_layers;
         const size_t brim_layers = (print.has_brim() && layer.object()->has_brim())
             ? size_t(std::max(
                 std::max(1, layer.object()->config().brim_height.value),
@@ -6950,19 +7021,70 @@ LayerResult GCode::process_layer(
                     ? layer.object()->config().brim_bonding_height.value
                     : 0))
             : 0;
-        bool enable = (layer.id() >= brim_layers) && (layer.id() >= (size_t)print.config().skirt_height.value && ! print.has_infinite_skirt());
-        if (enable) {
-            for (const LayerRegion *layer_region : layer.regions())
-                if (size_t(layer_region->region().config().bottom_shell_layers.value) > layer.id() ||
-                    layer_region->perimeters.items_count() > 1u ||
-                    layer_region->fills.items_count() > 0) {
-                    enable = false;
-                    break;
-                }
+        const bool has_active_skirt = (print.config().skirt_loops.value > 0 && print.has_skirt());
+        const size_t skirt_layers = (has_active_skirt && !print.has_infinite_skirt())
+            ? size_t(print.config().skirt_height.value)
+            : 0;
+
+        bool below_bottom_shell = false;
+        for (const LayerRegion *layer_region : layer.regions()) {
+            if (is_below_spiral_bottom_shell(layer.id(), layer.print_z, layer_region->region().config())) {
+                below_bottom_shell = true;
+                break;
+            }
         }
-        result.spiral_vase_enable = enable;
-        // If we're going to apply spiralvase to this layer, disable loop clipping.
-        m_enable_loop_clipping = !enable;
+
+        const bool gated_brim  = (layer.id() < brim_layers);
+        const bool gated_skirt = (layer.id() < skirt_layers);
+        if (gated_brim) {
+            ++m_spiral_vase_diag.gated_by_brim;
+            m_spiral_vase_diag.max_brim_layers = std::max(m_spiral_vase_diag.max_brim_layers, brim_layers);
+        }
+        if (gated_skirt) {
+            ++m_spiral_vase_diag.gated_by_skirt;
+            m_spiral_vase_diag.max_skirt_layers = std::max(m_spiral_vase_diag.max_skirt_layers, skirt_layers);
+        }
+        if (below_bottom_shell)
+            ++m_spiral_vase_diag.gated_by_bottom_shell;
+
+        // Layer 0 (first_layer) stays flat on the bed so SpiralVase never ramps from Z=0.
+        if (!first_layer && !gated_brim && !gated_skirt && !below_bottom_shell) {
+            ++m_spiral_vase_diag.spiral_eligible_layers;
+            bool enable = true;
+            if (print.has_infinite_skirt()) {
+                enable = false;
+                ++m_spiral_vase_diag.disabled_by_infinite_skirt;
+            }
+            if (layers.size() != 1 || (single_object_instance_idx == size_t(-1) && layer.object()->instances().size() > 1)) {
+                enable = false;
+                ++m_spiral_vase_diag.disabled_by_multi_layer_group;
+            }
+            if (support_layer != nullptr) {
+                enable = false;
+                ++m_spiral_vase_diag.disabled_by_support;
+            }
+            size_t max_perims = 0;
+            size_t max_fills  = 0;
+            for (const LayerRegion *layer_region : layer.regions()) {
+                max_perims = std::max(max_perims, layer_region->perimeters.items_count());
+                max_fills  = std::max(max_fills,  layer_region->fills.items_count());
+            }
+            if (max_perims > 1u) {
+                enable = false;
+                ++m_spiral_vase_diag.disabled_by_perimeters;
+                m_spiral_vase_diag.max_perimeter_items = std::max(m_spiral_vase_diag.max_perimeter_items, max_perims);
+            }
+            if (max_fills > 0u) {
+                enable = false;
+                ++m_spiral_vase_diag.disabled_by_fills;
+                m_spiral_vase_diag.max_fill_items = std::max(m_spiral_vase_diag.max_fill_items, max_fills);
+            }
+            result.spiral_vase_enable = enable;
+            // If we're going to apply spiralvase to this layer, disable loop clipping.
+            m_enable_loop_clipping = !enable;
+            if (enable)
+                ++m_spiral_vase_diag.spiral_enabled_layers;
+        }
     }
 
     std::string gcode;
@@ -7010,7 +7132,7 @@ LayerResult GCode::process_layer(
 
     bool need_insert_timelapse_gcode_for_traditional = false;
     if ((!m_wipe_tower || !m_wipe_tower->enable_timelapse_print()) && (is_BBL_Printer() || !m_config.time_lapse_gcode.value.empty())) {
-        need_insert_timelapse_gcode_for_traditional = ((is_i3_printer && !m_spiral_vase) || is_multi_extruder);
+        need_insert_timelapse_gcode_for_traditional = ((is_i3_printer && !(m_spiral_vase && m_config.spiral_mode)) || is_multi_extruder);
     }
 
     bool has_insert_timelapse_gcode = false;
@@ -7952,7 +8074,12 @@ LayerResult GCode::process_layer(
 
         if (!gcode_toolchange.empty()) {
             // Disable vase mode for layers that has toolchange
-            result.spiral_vase_enable = false;
+            if (result.spiral_vase_enable) {
+                result.spiral_vase_enable = false;
+                ++m_spiral_vase_diag.disabled_by_toolchange;
+                if (m_spiral_vase_diag.spiral_enabled_layers > 0)
+                    --m_spiral_vase_diag.spiral_enabled_layers;
+            }
         }
         
         gcode += std::move(gcode_toolchange);
@@ -8914,7 +9041,7 @@ std::string GCode::change_layer(coordf_t print_z)
 
     m_writer.add_object_change_labels(gcode);
 
-    if (m_spiral_vase) {
+    if (m_spiral_vase && m_config.spiral_mode) {
         //BBS: force to normal lift immediately in spiral vase mode
         std::ostringstream comment;
         comment << "move to next layer (" << m_layer_index << ")";
@@ -11513,7 +11640,7 @@ std::string GCode::retract(bool toolchange, bool is_last_retraction, LiftType li
         if (apply_instantly)
             gcode += m_writer.eager_lift(lift_type);
         else
-            gcode += m_writer.lazy_lift(lift_type, m_spiral_vase != nullptr);
+            gcode += m_writer.lazy_lift(lift_type, m_spiral_vase != nullptr && m_config.spiral_mode);
     }
 
     return gcode;

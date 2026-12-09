@@ -825,7 +825,8 @@ bool verify_update_print_object_regions(
     size_t                              num_extruders,
     PrintObjectRegions                 &print_object_regions,
     const std::function<void(const PrintRegionConfig&, const PrintRegionConfig&, const t_config_option_keys&)> &callback_invalidate,
-    std::vector<int>& variant_index)
+    std::vector<int>& variant_index,
+    const bool                          spiral_mode = false)
 {
     // Sort by ModelVolume ID.
     model_volumes_sort_by_id(model_volumes);
@@ -867,19 +868,24 @@ bool verify_update_print_object_regions(
                                 layer_range.volume_regions[next_region_id].parent == parent_region_id) {
                                 // A parent region is already overridden.
                                 ++ next_region_id;
-                            } else if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox))
+                            } else if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox)) {
                                 // Such parent region does not exist. If it is needed, then we need to reslice.
                                 // Only create new region for a modifier, which actually modifies config of it's parent.
-                                if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_extruders, variant_index);
-                                    config != parent_region.region->config())
+                                PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, **it_model_volume, num_extruders, variant_index);
+                                if (spiral_mode)
+                                    normalize_spiral_vase_region_config(config);
+                                if (config != parent_region.region->config())
                                     // This modifier newly overrides a region, which it did not before. We need to reslice.
                                     return false;
+                            }
                         }
                     }
                 }
                 PrintRegionConfig cfg = region.parent == -1 ?
                     region_config_from_model_volume(default_region_config, layer_range.config, **it_model_volume, num_extruders, variant_index) :
                     region_config_from_model_volume(layer_range.volume_regions[region.parent].region->config(), nullptr, **it_model_volume, num_extruders, variant_index);
+                if (spiral_mode)
+                    normalize_spiral_vase_region_config(cfg);
                 if (cfg != region.region->config()) {
                     // Region configuration changed.
                     if (print_region_ref_cnt(*region.region) == 0) {
@@ -1060,7 +1066,8 @@ static PrintObjectRegions* generate_print_object_regions(
     const bool                                   has_painted_fuzzy_skin,
     // Per-part gradient: slot_per_part_enabled[s-1] is true when mixed slot s has
     // filament_mixed_gradient_per_part on. Empty / all-false preserves legacy behavior.
-    const std::vector<bool>                     &slot_per_part_enabled = {})
+    const std::vector<bool>                     &slot_per_part_enabled = {},
+    const bool                                   spiral_mode = false)
 {
     // Reuse the old object or generate a new one.
     auto out = print_object_regions_old ? std::unique_ptr<PrintObjectRegions>(print_object_regions_old) : std::make_unique<PrintObjectRegions>();
@@ -1175,6 +1182,8 @@ static PrintObjectRegions* generate_print_object_regions(
                     if (volume.is_model_part()) {
                         // Add a model volume, assign an existing region or generate a new one.
                         PrintRegionConfig vol_cfg = region_config_from_model_volume(default_region_config, layer_range.config, volume, num_extruders, variant_index);
+                        if (spiral_mode)
+                            normalize_spiral_vase_region_config(vol_cfg);
                         ObjectID volume_tag = compute_volume_tag(vol_cfg, volume);
                         layer_range.volume_regions.push_back({
                             &volume, -1,
@@ -1195,8 +1204,10 @@ static PrintObjectRegions* generate_print_object_regions(
                             if (parent_volume.is_model_part() || parent_volume.is_modifier())
                                 if (PrintObjectRegions::BoundingBox parent_bbox = find_modifier_volume_extents(layer_range, parent_region_id); parent_bbox.intersects(*bbox)) {
                                     // Only create new region for a modifier, which actually modifies config of it's parent.
-                                    if (PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, volume, num_extruders, variant_index);
-                                        config != parent_region.region->config()) {
+                                    PrintRegionConfig config = region_config_from_model_volume(parent_region.region->config(), nullptr, volume, num_extruders, variant_index);
+                                    if (spiral_mode)
+                                        normalize_spiral_vase_region_config(config);
+                                    if (config != parent_region.region->config()) {
                                         added = true;
                                         layer_range.volume_regions.push_back({ &volume, parent_region_id, get_create_region(std::move(config)), bbox });
                                     } else if (parent_model_part_id == -1 && parent_volume.is_model_part())
@@ -1928,8 +1939,13 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             bool object_config_changed = ! model_object.config.timestamp_matches(model_object_new.config);
 			if (object_config_changed)
 				model_object.config.assign_config(model_object_new.config);
-            if (! object_diff.empty() || object_config_changed || num_extruders_changed ) {
+            const bool print_spiral_changed = std::find(print_diff.begin(), print_diff.end(), "spiral_mode") != print_diff.end();
+            if (! object_diff.empty() || object_config_changed || num_extruders_changed || print_spiral_changed) {
                 PrintObjectConfig new_config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_extruders, print_variant_index);
+                const DynamicPrintConfig &obj_dyn_cfg = model_object.config.get();
+                const bool obj_spiral_mode = obj_dyn_cfg.has("spiral_mode") ? obj_dyn_cfg.opt_bool("spiral_mode") : m_config.spiral_mode.value;
+                if (obj_spiral_mode)
+                    normalize_spiral_vase_object_config(new_config);
                 for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(model_object)) {
                     t_config_option_keys diff = print_object_status.print_object->config().diff(new_config);
                     if (! diff.empty()) {
@@ -1955,6 +1971,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     if (has_print_override) {
                         new_print_override = std::make_unique<PrintConfig>(m_config);
                         new_print_override->apply(obj_dyn_cfg, true);
+                        if (new_print_override->spiral_mode.value)
+                            normalize_spiral_vase_print_config(*new_print_override);
                     }
                     const PrintConfig &old_effective = po->print_config();
                     const PrintConfig &new_effective = new_print_override ? *new_print_override : m_config;
@@ -2034,9 +2052,6 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             // Producing the config for PrintObject on demand, caching it at print_object_last.
             const PrintObject *print_object_last = nullptr;
             auto print_object_apply_config = [this, &print_object_last, model_object, num_extruders, &print_variant_index](PrintObject *print_object) {
-                print_object->config_apply(print_object_last ?
-                    print_object_last->config() :
-                    PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index));
                 static const PrintConfig default_print_cfg;
                 const DynamicPrintConfig &obj_dyn_cfg = model_object->config.get();
                 bool has_print_override = false;
@@ -2050,8 +2065,19 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 if (has_print_override) {
                     print_override = std::make_unique<PrintConfig>(m_config);
                     print_override->apply(obj_dyn_cfg, true);
+                    if (print_override->spiral_mode.value)
+                        normalize_spiral_vase_print_config(*print_override);
                 }
+                const bool obj_spiral_mode = print_override ? print_override->spiral_mode.value : m_config.spiral_mode.value;
                 print_object->set_print_config_override(std::move(print_override), model_object->config.has("print_sequence"));
+                if (print_object_last) {
+                    print_object->config_apply(print_object_last->config());
+                } else {
+                    PrintObjectConfig obj_cfg = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index);
+                    if (obj_spiral_mode)
+                        normalize_spiral_vase_object_config(obj_cfg);
+                    print_object->config_apply(obj_cfg);
+                }
                 print_object_last = print_object;
             };
             if (old.empty()) {
@@ -2223,7 +2249,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                             if ((*it)->m_shared_regions != nullptr)
                                 update_apply_status((*it)->invalidate_state_by_config_options(old_config, new_config, diff_keys));
                     },
-                    print_variant_index)) {
+                    print_variant_index,
+                    print_object.print_config().spiral_mode.value)) {
                 // Per-part gradient: PrintRegionConfig alone cannot reveal a change in which slots
                 // have per-part enabled, so compare against the snapshot taken when these regions
                 // were generated and regenerate on any difference (slot toggled, per-part moved
@@ -2258,7 +2285,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                 painting_extruders,
                 print_variant_index,
                 print_object.is_fuzzy_skin_painted(),
-                slot_per_part_enabled);
+                slot_per_part_enabled,
+                print_object.print_config().spiral_mode.value);
         }
         for (auto it = it_print_object; it != it_print_object_end; ++it)
             if ((*it)->m_shared_regions) {

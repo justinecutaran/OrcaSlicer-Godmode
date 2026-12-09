@@ -156,6 +156,29 @@ public:
             obj->config.reset();
     }
 
+    // Compose plate-host PrintObject/PrintRegion overrides and authoritative plate hardware/mode
+    // config onto `dst`. Stale plate-sync keys mirrored in host config never override global values
+    // when absent from `plate_config`, and when `spiral_mode` is active it wins over conflicting
+    // wall/infill/top/support overrides deterministically.
+    void apply_to_config(DynamicPrintConfig &dst, const DynamicPrintConfig &plate_config) const
+    {
+        if (!config().empty()) {
+            DynamicPrintConfig host_cfg = config().get();
+            static const char *kPlateSyncKeys[] = {
+                "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence",
+                "first_layer_sequence_choice", "other_layers_print_sequence",
+                "other_layers_sequence_choice", "print_sequence", "spiral_mode"
+            };
+            for (const char *pk : kPlateSyncKeys)
+                host_cfg.erase(pk);
+            if (!host_cfg.empty())
+                dst.apply(host_cfg, true);
+        }
+        dst.apply(plate_config, true);
+        if (dst.has("spiral_mode") && dst.opt_bool("spiral_mode"))
+            ensure_spiral_vase_compatible(dst, /*include_gui_keys=*/false);
+    }
+
     static bool is_supported_plate_volume_type(ModelVolumeType type)
     {
         return type == ModelVolumeType::PARAMETER_MODIFIER ||

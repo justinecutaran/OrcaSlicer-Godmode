@@ -71,7 +71,8 @@ public:
         SlicingEmptyGcodeLayers,
         SlicingGcodeOverlap,
         SlicingExclusionVolumeToolpath,
-        SlicingPreciseSeamWarning
+        SlicingPreciseSeamWarning,
+        SlicingSpiralVaseWarning
     };
 
     typedef size_t TimeStamp;

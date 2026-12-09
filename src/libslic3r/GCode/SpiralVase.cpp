@@ -35,7 +35,8 @@ SpiralVase::SpiralPoint nearest_point_on_line(SpiralVase::SpiralPoint c, SpiralV
 {
     SpiralVase::SpiralPoint ab      = subtract(b, a);
     SpiralVase::SpiralPoint ca      = subtract(c, a);
-    float                   t       = dot(ca, ab) / dot(ab, ab);
+    const float             ab_dot  = dot(ab, ab);
+    float                   t       = (ab_dot > 1e-12f) ? (dot(ca, ab) / ab_dot) : 0.f;
     t                               = t > 1 ? 1 : t;
     t                               = t < 0 ? 0 : t;
     SpiralVase::SpiralPoint closest = SpiralVase::SpiralPoint(add(a, scale(ab, t)));
@@ -45,20 +46,20 @@ SpiralVase::SpiralPoint nearest_point_on_line(SpiralVase::SpiralPoint c, SpiralV
 
 /** Given a set of lines defined by points such as line[n] is the line from points[n] to points[n+1],
  *  find the closest point to p that falls on any of the lines */
-SpiralVase::SpiralPoint nearest_point_on_lines(SpiralVase::SpiralPoint               p,
-                                               std::vector<SpiralVase::SpiralPoint>* points,
-                                               bool&                                 found,
-                                               float&                                dist)
+SpiralVase::SpiralPoint nearest_point_on_lines(SpiralVase::SpiralPoint                     p,
+                                               const std::vector<SpiralVase::SpiralPoint> &points,
+                                               bool&                                       found,
+                                               float&                                      dist)
 {
-    if (points->size() < 2) {
+    if (points.size() < 2) {
         found = false;
         return SpiralVase::SpiralPoint(0, 0);
     }
     float                   min = std::numeric_limits<float>::max();
     SpiralVase::SpiralPoint closest(0, 0);
-    for (unsigned long i = 0; i < points->size() - 1; i++) {
+    for (size_t i = 0; i + 1 < points.size(); i++) {
         float                   currentDist = 0;
-        SpiralVase::SpiralPoint current     = nearest_point_on_line(p, points->at(i), points->at(i + 1), currentDist);
+        SpiralVase::SpiralPoint current     = nearest_point_on_line(p, points[i], points[i + 1], currentDist);
         if (currentDist < min) {
             min     = currentDist;
             closest = current;
@@ -87,7 +88,8 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
         return gcode;
     }
     
-    // Get total XY length for this layer by summing all extrusion moves.
+    // Get total XY length for this layer by summing all extrusion moves that pass min_segment_length.
+    const float min_segment_length = std::max(float(EPSILON), 2 * float(m_config.resolution.value));
     float total_layer_length = 0;
     float layer_height = 0;
     float z = 0.f;
@@ -96,11 +98,13 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
         //FIXME Performance warning: This copies the GCodeConfig of the reader.
         GCodeReader r = m_reader;  // clone
         bool set_z = false;
-        r.parse_buffer(gcode, [&total_layer_length, &layer_height, &z, &set_z]
+        r.parse_buffer(gcode, [&total_layer_length, &layer_height, &z, &set_z, min_segment_length]
             (GCodeReader &reader, const GCodeReader::GCodeLine &line) {
             if (line.cmd_is("G1")) {
                 if (line.extruding(reader)) {
-                    total_layer_length += line.dist_XY(reader);
+                    const float dist_xy = line.dist_XY(reader);
+                    if (dist_xy >= min_segment_length)
+                        total_layer_length += dist_xy;
                 } else if (line.has(Z)) {
                     layer_height += line.dist_Z(reader);
                     if (!set_z) {
@@ -112,11 +116,12 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
         });
     }
 
-    // Remove layer height from initial Z.
+    // Remove layer height from initial Z.
     z -= layer_height;
 
-    std::vector<SpiralVase::SpiralPoint>* current_layer = new std::vector<SpiralVase::SpiralPoint>();
-    std::vector<SpiralVase::SpiralPoint>* previous_layer = m_previous_layer;
+    std::vector<SpiralVase::SpiralPoint> current_layer;
+    const std::vector<SpiralVase::SpiralPoint> &previous_layer = m_previous_layer;
+    const bool has_previous_layer = m_has_previous_layer;
 
     const bool multi_wall_spiral = m_config.spiral_mode_walls.value > 1 || m_config.spiral_mode_solid.value;
     bool smooth_spiral = m_smooth_spiral && !multi_wall_spiral;
@@ -132,13 +137,12 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
 
     float starting_flowrate  = float(m_config.spiral_starting_flow_ratio.value);
     float finishing_flowrate = float(m_config.spiral_finishing_flow_ratio.value);
-    const float min_segment_length = std::max(float(EPSILON), 2 * float(m_config.resolution.value));
 
     const int xyz_digits = GCodeFormatter::xyz_digits(m_config.high_precision_gcode.value);
     const int e_digits = GCodeFormatter::e_digits(m_config.high_precision_gcode.value);
     float len = 0.f;
-    SpiralVase::SpiralPoint last_point = previous_layer != NULL && previous_layer->size() >0? previous_layer->at(previous_layer->size()-1): SpiralVase::SpiralPoint(0,0);
-    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, &transition_gcode, transition_out, smooth_spiral, multi_wall_spiral, transition_layer = m_transition_layer, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length, xyz_digits, e_digits]
+    SpiralVase::SpiralPoint last_point = (has_previous_layer && !previous_layer.empty()) ? previous_layer.back() : SpiralVase::SpiralPoint(0, 0);
+    m_reader.parse_buffer(gcode, [&new_gcode, &z, total_layer_length, layer_height, transition_in, &len, &current_layer, &previous_layer, has_previous_layer, &transition_gcode, transition_out, smooth_spiral, multi_wall_spiral, transition_layer = m_transition_layer, &max_xy_dist_for_smoothing, &last_point, starting_flowrate, finishing_flowrate, min_segment_length, xyz_digits, e_digits]
         (GCodeReader &reader, GCodeReader::GCodeLine line) {
         if (line.cmd_is("G1")) {
             // Orca: Filter out retractions at layer change
@@ -172,10 +176,11 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
                         // This line is the core of Spiral Vase mode, ramp up the Z smoothly
                         line.set(Z, z + factor * layer_height, xyz_digits);
                         if (smooth_spiral) {
-                            // Now we also need to try to interpolate X and Y
-                            SpiralVase::SpiralPoint p(line.x(), line.y()); // Get current x/y coordinates
-                            current_layer->push_back(p);       // Store that point for later use on the next layer
-                            if (previous_layer != NULL) {
+                            // Now we also need to try to interpolate X and Y.
+                            // Use new_X/new_Y so axis-aligned moves that omit X or Y preserve the current coordinate.
+                            SpiralVase::SpiralPoint p(line.new_X(reader), line.new_Y(reader));
+                            current_layer.push_back(p);       // Store that point for later use on the next layer
+                            if (has_previous_layer) {
                                 bool        found    = false;
                                 float       dist     = 0;
                                 SpiralVase::SpiralPoint nearestp = SpiralVaseHelpers::nearest_point_on_lines(p, previous_layer, found, dist);
@@ -224,8 +229,8 @@ std::string SpiralVase::process_layer(const std::string &gcode, bool last_layer)
         }
     });
 
-    delete m_previous_layer;
-    m_previous_layer = current_layer;
+    m_previous_layer     = std::move(current_layer);
+    m_has_previous_layer = true;
     
     return new_gcode + transition_gcode;
 }

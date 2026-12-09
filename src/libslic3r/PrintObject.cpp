@@ -2033,7 +2033,13 @@ void PrintObject::detect_surfaces_type()
     // should be visible.
     bool spiral_mode      = this->print_config().spiral_mode.value;
     bool interface_shells = ! spiral_mode && m_config.interface_shells.value;
-    size_t num_layers     = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
+    size_t num_layers     = m_layers.size();
+    if (spiral_mode) {
+        const PrintRegionConfig &rc = this->printing_region(0).config();
+        num_layers = 0;
+        while (num_layers < m_layers.size() && is_below_spiral_bottom_shell(num_layers, m_layers[num_layers]->print_z, rc))
+            ++num_layers;
+    }
 
     // The regions of a layer do not see each other here, and a layer cut through a fine relief takes far longer than the
     // others, so the regions run next to each other instead of one after another, each still over all layers.
@@ -2602,7 +2608,13 @@ void PrintObject::discover_vertical_shells()
         Polygons    holes;
     };
     bool     spiral_mode      = this->print_config().spiral_mode.value;
-    size_t   num_layers       = spiral_mode ? std::min(size_t(this->printing_region(0).config().bottom_shell_layers), m_layers.size()) : m_layers.size();
+    size_t   num_layers       = m_layers.size();
+    if (spiral_mode) {
+        const PrintRegionConfig &rc = this->printing_region(0).config();
+        num_layers = 0;
+        while (num_layers < m_layers.size() && is_below_spiral_bottom_shell(num_layers, m_layers[num_layers]->print_z, rc))
+            ++num_layers;
+    }
     std::vector<DiscoverVerticalShellsCacheEntry> cache_top_botom_regions(num_layers, DiscoverVerticalShellsCacheEntry());
     bool top_bottom_surfaces_all_regions = this->num_printing_regions() > 1 && ! m_config.interface_shells.value;
 //    static constexpr const float top_bottom_expansion_coeff = 1.05f;

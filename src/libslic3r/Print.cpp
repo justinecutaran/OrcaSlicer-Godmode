@@ -2325,7 +2325,9 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
         // printers never print the classic tower, and the belt purge prism is an
         // ordinary object that never takes a brim.
         if (this->has_belt_brim()) {
-            if (m_config.spiral_mode.value)
+            const bool any_belt_spiral = m_config.spiral_mode.value ||
+                std::any_of(m_objects.begin(), m_objects.end(), [](const PrintObject *o) { return o->print_config().spiral_mode.value; });
+            if (any_belt_spiral)
                 return { L("Brim is not compatible with spiral vase mode on a belt printer. "
                            "Disable one of them.") };
         }

@@ -4355,6 +4355,15 @@ void TabPrintModel::reload_config()
                 for (auto config : m_object_configs)
                     config.second->apply_only(*m_config, {k});
                 m_all_keys = concat(m_all_keys, {k});
+            } else {
+                for (auto config : m_object_configs)
+                    if (config.second->has(k))
+                        config.second->apply_only(*m_config, {k});
+            }
+            if (m_type == Preset::TYPE_PLATE && k == "spiral_mode" && !m_config->opt_bool("spiral_mode")) {
+                for (auto &plate_item : m_object_configs)
+                    if (auto *plate = dynamic_cast<PartPlate*>(plate_item.first))
+                        plate->set_spiral_vase_mode(false, false);
             }
             if (inull != m_null_keys.end()) m_null_keys.erase(inull);
         } else {
@@ -4510,8 +4519,24 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
     }
     else if (set) {
         for (auto plate_item : m_object_configs) {
-            plate_item.second->apply_only(*m_config, { k });
             auto plate = dynamic_cast<PartPlate*>(plate_item.first);
+            if (k == "spiral_mode") {
+                const bool requested = m_config->opt_bool("spiral_mode");
+                plate->set_spiral_vase_mode(requested, false);
+                const bool effective = plate->get_spiral_vase_mode();
+                if (plate->has_spiral_mode_config())
+                    plate_item.second->set_key_value(k, new ConfigOptionBool(effective));
+                else
+                    plate_item.second->erase(k);
+                m_config->set_key_value(k, new ConfigOptionBool(effective));
+                if (effective) {
+                    ensure_spiral_vase_compatible(*m_config, /*include_gui_keys=*/true);
+                    // Reflect normalized plate-host values back into UI.
+                    update_model_config();
+                }
+                continue;
+            }
+            plate_item.second->apply_only(*m_config, { k });
             BedType bed_type;
             PrintSequence print_seq;
             LayerSeq first_layer_seq_choice;
@@ -4570,9 +4595,6 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
                     evt.SetEventObject(wxGetApp().plater());
                     wxPostEvent(wxGetApp().plater(), evt);
                 }
-            }
-            if (k == "spiral_mode") {
-                plate->set_spiral_vase_mode(m_config->opt_bool("spiral_mode"), false);
             }
         }
         m_all_keys = concat(m_all_keys, { k });

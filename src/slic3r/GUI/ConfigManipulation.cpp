@@ -472,31 +472,13 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
     int    fill_multiline        = config->option<ConfigOptionInt>("fill_multiline")->value;
     auto timelapse_type = config->opt_enum<TimelapseType>("timelapse_type");
 
-    if (!is_plate_config &&
-        config->opt_bool("spiral_mode") &&
-        ! (config->opt_int("wall_loops") == 1 &&
-           config->opt_int("top_shell_layers") == 0 &&
-           sparse_infill_density == 0 &&
-           ! config->opt_bool("enable_support") &&
-           config->opt_int("enforce_support_layers") == 0 &&
-           ! config->opt_bool("detect_thin_wall") &&
-           ! config->opt_bool("overhang_reverse") &&
-            config->opt_enum<TimelapseType>("timelapse_type") == TimelapseType::tlTraditional &&
-            !config->opt_bool("enable_wrapping_detection")))
+    if (config->opt_bool("spiral_mode") && !is_spiral_vase_compatible(*config))
     {
         DynamicPrintConfig new_conf = *config;
         auto answer = show_spiral_mode_settings_dialog(is_object_config);
         bool support = true;
         if (answer == wxID_YES) {
-            new_conf.set_key_value("wall_loops", new ConfigOptionInt(1));
-            new_conf.set_key_value("top_shell_layers", new ConfigOptionInt(0));
-            new_conf.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
-            new_conf.set_key_value("enable_support", new ConfigOptionBool(false));
-            new_conf.set_key_value("enforce_support_layers", new ConfigOptionInt(0));
-            new_conf.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
-            new_conf.set_key_value("overhang_reverse", new ConfigOptionBool(false));
-            new_conf.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
-            new_conf.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+            ensure_spiral_vase_compatible(new_conf, /*include_gui_keys=*/true);
             sparse_infill_density = 0;
             timelapse_type = TimelapseType::tlTraditional;
             support = false;

@@ -226,8 +226,10 @@ struct LayerResult {
 	// Is indicating if this LayerResult should be processed, or it is just inserted artificial LayerResult.
     // It is used for the pressure equalizer because it needs to buffer one layer back.
     bool        nop_layer_result { false };
+    // Is this the last layer of the current object / print?
+    bool        is_last_layer { false };
 
-    static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
+    static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true, false}; }
 };
 
 class GCode {
@@ -890,6 +892,34 @@ protected:
     std::unique_ptr<CoolingBuffer>      m_cooling_buffer;
     std::unique_ptr<SpiralVase>         m_spiral_vase;
     std::unique_ptr<PressureEqualizer>  m_pressure_equalizer;
+
+    struct SpiralVaseDiagnostics
+    {
+        size_t spiral_requested_layers      { 0 };
+        size_t spiral_eligible_layers       { 0 };
+        size_t spiral_enabled_layers        { 0 };
+        size_t disabled_by_perimeters       { 0 };
+        size_t max_perimeter_items          { 0 };
+        size_t disabled_by_fills            { 0 };
+        size_t max_fill_items               { 0 };
+        size_t disabled_by_support          { 0 };
+        size_t disabled_by_multi_layer_group{ 0 };
+        size_t disabled_by_infinite_skirt   { 0 };
+        size_t disabled_by_toolchange       { 0 };
+        size_t gated_by_brim                { 0 };
+        size_t max_brim_layers              { 0 };
+        size_t gated_by_skirt               { 0 };
+        size_t max_skirt_layers             { 0 };
+        size_t gated_by_bottom_shell        { 0 };
+
+        void reset() { *this = SpiralVaseDiagnostics{}; }
+        size_t disabled_eligible_layers() const {
+            return (spiral_eligible_layers > spiral_enabled_layers)
+                ? (spiral_eligible_layers - spiral_enabled_layers)
+                : 0;
+        }
+    };
+    SpiralVaseDiagnostics               m_spiral_vase_diag;
     
     std::unique_ptr<AdaptivePAProcessor>      m_pa_processor;
 

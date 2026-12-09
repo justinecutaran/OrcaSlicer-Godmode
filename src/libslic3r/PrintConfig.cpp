@@ -11385,12 +11385,7 @@ void DynamicPrintConfig::normalize_fdm(int used_filaments)
             auto* opt_n = this->opt<ConfigOptionBoolsNullable>("filament_retract_when_changing_layer", true);
             opt_n->values.assign(opt_n->values.size(), false);  // Set all values to false.
         }
-        {
-            this->opt<ConfigOptionInt>("wall_loops", true)->value       = 1;
-            this->opt<ConfigOptionBool>("alternate_extra_wall", true)->value = false;
-            this->opt<ConfigOptionInt>("top_shell_layers", true)->value = 0;
-            this->opt<ConfigOptionPercent>("sparse_infill_density", true)->value = 0;
-        }
+        ensure_spiral_vase_compatible(*this, /*include_gui_keys=*/false);
     }
 
     if (auto *opt_gcode_resolution = this->opt<ConfigOptionFloat>("resolution", false); opt_gcode_resolution)
@@ -11463,12 +11458,7 @@ void DynamicPrintConfig::normalize_fdm_1()
             auto* opt_n = this->opt<ConfigOptionBoolsNullable>("filament_retract_when_changing_layer", true);
             opt_n->values.assign(opt_n->values.size(), false);  // Set all values to false.
         }
-        {
-            this->opt<ConfigOptionInt>("wall_loops", true)->value       = 1;
-            this->opt<ConfigOptionBool>("alternate_extra_wall", true)->value = false;
-            this->opt<ConfigOptionInt>("top_shell_layers", true)->value = 0;
-            this->opt<ConfigOptionPercent>("sparse_infill_density", true)->value = 0;
-        }
+        ensure_spiral_vase_compatible(*this, /*include_gui_keys=*/false);
     }
 
     if (auto *opt_gcode_resolution = this->opt<ConfigOptionFloat>("resolution", false); opt_gcode_resolution)
@@ -15431,6 +15421,73 @@ bool is_XL_printer(const DynamicPrintConfig &cfg)
 bool is_XL_printer(const PrintConfig &cfg)
 {
     return is_XL_printer(cfg.printer_notes.value);
+}
+
+bool is_spiral_vase_compatible(const DynamicPrintConfig &config)
+{
+    auto int_eq = [&config](const char *key, int expected) {
+        const auto *opt = config.option<ConfigOptionInt>(key);
+        return opt == nullptr || opt->value == expected;
+    };
+    auto bool_eq = [&config](const char *key, bool expected) {
+        const auto *opt = config.option<ConfigOptionBool>(key);
+        return opt == nullptr || opt->value == expected;
+    };
+    const auto *infill_opt = config.option<ConfigOptionPercent>("sparse_infill_density");
+    const bool  infill_ok  = (infill_opt == nullptr || infill_opt->value == 0.);
+    const bool  seam_ok    = (!config.has("seam_slope_type") || config.opt_enum<SeamScarfType>("seam_slope_type") == SeamScarfType::None);
+    const bool  tl_ok      = (!config.has("timelapse_type") || config.opt_enum<TimelapseType>("timelapse_type") == TimelapseType::tlTraditional);
+
+    return int_eq("wall_loops", 1)
+        && bool_eq("alternate_extra_wall", false)
+        && int_eq("top_shell_layers", 0)
+        && infill_ok
+        && bool_eq("enable_support", false)
+        && int_eq("enforce_support_layers", 0)
+        && bool_eq("detect_thin_wall", false)
+        && bool_eq("overhang_reverse", false)
+        && seam_ok
+        && tl_ok
+        && bool_eq("enable_wrapping_detection", false);
+}
+
+void ensure_spiral_vase_compatible(DynamicPrintConfig &config, bool include_gui_keys)
+{
+    config.set_key_value("wall_loops", new ConfigOptionInt(1));
+    config.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+    config.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+    config.set_key_value("sparse_infill_density", new ConfigOptionPercent(0.));
+    config.set_key_value("enable_support", new ConfigOptionBool(false));
+    config.set_key_value("enforce_support_layers", new ConfigOptionInt(0));
+    config.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
+    config.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+    config.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+    if (include_gui_keys) {
+        config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(TimelapseType::tlTraditional));
+        config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+    }
+}
+
+void normalize_spiral_vase_print_config(PrintConfig &config)
+{
+    config.retract_when_changing_layer.values.assign(config.retract_when_changing_layer.values.size(), false);
+}
+
+void normalize_spiral_vase_object_config(PrintObjectConfig &config)
+{
+    config.enable_support.value         = false;
+    config.enforce_support_layers.value = 0;
+}
+
+void normalize_spiral_vase_region_config(PrintRegionConfig &config)
+{
+    config.wall_loops.value            = 1;
+    config.alternate_extra_wall.value  = false;
+    config.top_shell_layers.value      = 0;
+    config.sparse_infill_density.value = 0.;
+    config.detect_thin_wall.value      = false;
+    config.overhang_reverse.value      = false;
+    config.seam_slope_type.value       = SeamScarfType::None;
 }
 } // namespace Slic3r
 

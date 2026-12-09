@@ -1580,7 +1580,7 @@ void PerimeterGenerator::process_classic()
     // internal flow which is unrelated.
     coord_t min_spacing         = coord_t(perimeter_spacing      * (1 - INSET_OVERLAP_TOLERANCE));
     coord_t ext_min_spacing     = coord_t(ext_perimeter_spacing  * (1 - INSET_OVERLAP_TOLERANCE));
-    bool    has_gap_fill 		= this->config->gap_infill_speed.get_at(get_extruder_index(*print_config, this->config->outer_wall_filament_id - 1)) > 0;
+    bool    has_gap_fill 		= !m_spiral_vase && this->config->gap_infill_speed.get_at(get_extruder_index(*print_config, this->config->outer_wall_filament_id - 1)) > 0;
     // ORCA: Use the smaller width as the lower bound to avoid overestimating safe overlap
     const double gap_fill_min_width = 0.2 * std::min(perimeter_width, ext_perimeter_width) * (1 - INSET_OVERLAP_TOLERANCE);
 
@@ -1620,7 +1620,7 @@ void PerimeterGenerator::process_classic()
     for (size_t order_idx = 0; order_idx < surface_order.size(); order_idx++) {
         const Surface &surface = all_surfaces[surface_order[order_idx]];
         // detect how many perimeters must be generated for this island
-        int loop_number = this->config->wall_loops + surface.extra_perimeters - 1;  // 0-indexed loops
+        int loop_number = m_spiral_vase ? 0 : (this->config->wall_loops + surface.extra_perimeters - 1);  // 0-indexed loops
         int sparse_infill_density = this->config->sparse_infill_density.value;
         if (this->config->alternate_extra_wall && this->layer_id % 2 == 1 && !m_spiral_vase && sparse_infill_density > 0) // add alternating extra wall
             loop_number++;
@@ -1653,7 +1653,7 @@ void PerimeterGenerator::process_classic()
                 ExPolygons offsets_with_smaller_width;
                 if (i == 0) {
                     // look for thin walls
-                    if (this->config->detect_thin_wall) {
+                    if (!m_spiral_vase && this->config->detect_thin_wall) {
                         // the minimum thickness of a single loop is:
                         // ext_width/2 + ext_spacing/2 + spacing/2 + width/2
                         offsets = offset2_ex(last,
@@ -1691,16 +1691,24 @@ void PerimeterGenerator::process_classic()
                             }
                         }
                     }
-                    if (m_spiral_vase && (offsets.size() > 1 || offsets_with_smaller_width.size() > 1)) {
-                        // Remove all but the largest area polygon.
-                        keep_largest_contour_only(offsets);
-                        //BBS
-                        if (offsets.empty())
-                            //BBS: only have small width loop, then keep the largest in spiral vase mode
-                            keep_largest_contour_only(offsets_with_smaller_width);
-                        else
-                            //BBS: have large area, clean the small width loop
-                            offsets_with_smaller_width.clear();
+                    if (m_spiral_vase) {
+                        if (offsets.size() + offsets_with_smaller_width.size() > 1) {
+                            // Remove all but the largest area polygon.
+                            keep_largest_contour_only(offsets);
+                            //BBS
+                            if (offsets.empty())
+                                //BBS: only have small width loop, then keep the largest in spiral vase mode
+                                keep_largest_contour_only(offsets_with_smaller_width);
+                            else
+                                //BBS: have large area, clean the small width loop
+                                offsets_with_smaller_width.clear();
+                        }
+                        // A spiral layer can only extrude a single outer contour; drop interior holes
+                        // so Stage B does not silently disable spiral due to multiple loop entities.
+                        for (ExPolygon &ex : offsets)
+                            ex.holes.clear();
+                        for (ExPolygon &ex : offsets_with_smaller_width)
+                            ex.holes.clear();
                     }
                 } else {
                     //FIXME Is this offset correct if the line width of the inner perimeters differs

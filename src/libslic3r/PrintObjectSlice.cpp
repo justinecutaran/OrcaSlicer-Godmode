@@ -239,9 +239,10 @@ static std::vector<VolumeSlices> slice_volumes_inner(
                         // Slice the bottom layers with SlicingMode::Regular.
                         // This needs to be in sync with LayerRegion::make_perimeters() spiral_mode!
                         const PrintRegionConfig &region_config = volume_region_it->region->config();
-                        params.slicing_mode_normal_below_layer = size_t(region_config.bottom_shell_layers.value);
-                        for (; params.slicing_mode_normal_below_layer < zs.size() && zs[params.slicing_mode_normal_below_layer] < region_config.bottom_shell_thickness - EPSILON;
-                            ++ params.slicing_mode_normal_below_layer);
+                        params.slicing_mode_normal_below_layer = 0;
+                        while (params.slicing_mode_normal_below_layer < zs.size() &&
+                               is_below_spiral_bottom_shell(params.slicing_mode_normal_below_layer, zs[params.slicing_mode_normal_below_layer], region_config))
+                            ++ params.slicing_mode_normal_below_layer;
                     }
                 }
             }

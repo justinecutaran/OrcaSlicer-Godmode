@@ -122,8 +122,7 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
     // This needs to be in sync with PrintObject::_slice() slicing_mode_normal_below_layer!
     bool spiral_mode = print_config.spiral_mode &&
         //FIXME account for raft layers.
-        (this->layer()->id() >= size_t(region_config.bottom_shell_layers.value) &&
-         this->layer()->print_z >= region_config.bottom_shell_thickness - EPSILON);
+        !is_below_spiral_bottom_shell(this->layer()->id(), this->layer()->print_z, region_config);
 
     if (spiral_mode && (print_config.spiral_mode_walls.value > 1 || print_config.spiral_mode_solid.value)) {
         SpiralFermatParams fermat_params;
@@ -144,6 +143,8 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
             this->perimeters.append(std::move(island));
             return;
         }
+        BOOST_LOG_TRIVIAL(debug) << "Fermat multi-wall spiral fell back to single-wall spiral on layer "
+                                 << this->layer()->id() << " (z=" << this->layer()->print_z << ")";
     }
 
     double model_rotation_rad = 0.0;

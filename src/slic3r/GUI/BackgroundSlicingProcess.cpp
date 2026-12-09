@@ -754,9 +754,7 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     DynamicPrintConfig new_config = config;
     // Layering: print defaults -> plate host PrintObject/PrintRegion overrides -> plate hardware config.
     if (m_current_plate) {
-        if (!m_current_plate->plate_host().config().empty())
-            new_config.apply(m_current_plate->plate_host().config().get(), true);
-        new_config.apply(*m_current_plate->config());
+        m_current_plate->plate_host().apply_to_config(new_config, *m_current_plate->config());
     }
 
     Print::ApplyStatus invalidated = PrintBase::APPLY_STATUS_UNCHANGED;

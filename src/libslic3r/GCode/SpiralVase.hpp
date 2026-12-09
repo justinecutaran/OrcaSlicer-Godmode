@@ -25,9 +25,23 @@ public:
     {
         m_reader.z() = (float)m_config.z_offset;
         m_reader.apply_config(m_config);
-        m_previous_layer = NULL;
         m_smooth_spiral = config.spiral_mode_smooth;
     };
+
+    void apply_config(const PrintConfig &config)
+    {
+        m_config = config;
+        m_reader.apply_config(m_config);
+        m_smooth_spiral = m_config.spiral_mode_smooth;
+    }
+
+    void reset_state()
+    {
+        m_enabled            = false;
+        m_transition_layer   = false;
+        m_has_previous_layer = false;
+        m_previous_layer.clear();
+    }
 
     void 		enable(bool en) {
    		m_transition_layer = en && ! m_enabled;
@@ -39,7 +53,7 @@ public:
         m_max_xy_smoothing = max;
     }
 private:
-    const PrintConfig  &m_config;
+    PrintConfig         m_config;
     GCodeReader 		m_reader;
     float               m_max_xy_smoothing = 0.f;
 
@@ -48,7 +62,8 @@ private:
     bool 				m_transition_layer = false;
     // Whether to interpolate XY coordinates with the previous layer. Results in no seam at layer changes
     bool                m_smooth_spiral = false;
-    std::vector<SpiralPoint> * m_previous_layer;
+    bool                m_has_previous_layer = false;
+    std::vector<SpiralPoint> m_previous_layer;
 };
 }
 

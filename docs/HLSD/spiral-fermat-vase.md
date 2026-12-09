@@ -91,9 +91,64 @@ and `print_z >= bottom_shell_thickness - EPSILON`):
   `ObjectByExtruder::Island::Region::append()` unpacks the path directly into
   `region.perimeters` for `GCode::extrude_perimeters()` while keeping
   `perimeters.items_count() == 1` (which activates `result.spiral_vase_enable`).
+- **Single-loop fallback (`PerimeterGenerator.cpp`):** On spiral layers where
+  Fermat is inactive or returns empty, `PerimeterGenerator::process_classic()`
+  clears interior holes, forces `loop_number = 0`, skips thin-wall detection
+  and gap fill, and keeps only the largest outer loop whenever
+  `offsets.size() + offsets_with_smaller_width.size() > 1`.
 - **`GCode.cpp` wipe guard:** `extrude_multi_path()` skips `m_wipe.update_path()`
   when `m_enable_loop_clipping` is false (active spiral layer).
-- **`SpiralVase.cpp` transition layer:** On the first spiral layer
-  (`m_transition_layer == true`), the initial non-extruding positioning move to
-  `W_0[0]` (`len == 0`) is preserved at `Z_bottom` so the nozzle never drags
-  diagonally across the flat bottom layer.
+- **`SpiralVase.cpp` state & geometry:** `SpiralVase` owns a copy of the active
+  object's `PrintConfig`, resets per-object state between `ByObject` prints,
+  uses `LayerResult::is_last_layer` (raft-safe), matches `min_segment_length`
+  filtering across length and ramp passes so layers reach exact target `Z`,
+  uses `line.new_X(reader)` / `line.new_Y(reader)` with degenerate-segment
+  guards in `smooth_spiral`, and preserves the pre-extrusion move at `Z_bottom`
+  on the first spiral transition layer.
+
+## Compatibility normalization & Stage B gate
+
+### Precedence (`spiral_mode` wins)
+
+Whenever `spiral_mode` is enabled—globally, on a plate (`PartPlate` /
+`PlateModifierHost::apply_to_config`), or on an individual `ModelObject`—
+`ensure_spiral_vase_compatible()` and the `PrintApply` region/object/print
+normalizers (`normalize_spiral_vase_print_config`,
+`normalize_spiral_vase_object_config`, `normalize_spiral_vase_region_config`)
+deterministically force the vase-compatible key set (`wall_loops = 1`,
+`alternate_extra_wall = false`, `top_shell_layers = 0`,
+`sparse_infill_density = 0%`, `enable_support = false`,
+`enforce_support_layers = 0`, `detect_thin_wall = false`,
+`overhang_reverse = false`, `seam_slope_type = None`, and no layer-change
+retraction). Plate-level `spiral_mode` overrides conflicting
+`PlateModifierHost` keys, and `PlateModifierHost::apply_to_config()` strips
+mirrored `kPlateSyncKeys` before applying `plate_config` so resetting a plate
+setting to "Same as Global" never leaks stale host values.
+
+### Unified bottom-shell, brim, and skirt gating
+
+- **Bottom shells (`is_below_spiral_bottom_shell`):** All pipeline stages
+  (`PrintObject::detect_surfaces_type`, `discover_vertical_shells`,
+  `PrintObjectSlice`, `LayerRegion::make_perimeters`, and `GCode` Stage B)
+  share one predicate: when `bottom_shell_layers == 0`, `bottom_shell_thickness`
+  does not hold layers out of spiral mode; layer `0` (`first_layer`) always
+  remains flat on the bed so `SpiralVase` never starts ramping from `Z = 0`.
+- **Brim & bonding collar:** When `brim_bonding_height == 0`, Stage B uses
+  `brim_height` only (identical to stock). When `brim_bonding_height > 0`,
+  spiral starts after `max(brim_height, brim_bonding_height)` layers by design
+  so the bonding collar prints flat before helical climbing begins.
+- **Skirt gate:** `skirt_height` only delays spiral when an active skirt is
+  actually printed (`skirt_loops > 0 && print.has_skirt()`). Stale
+  `skirt_height` values with `skirt_loops == 0` do not block spiral mode.
+
+### No silent disable (Stage B diagnostics)
+
+`GCode::process_layer()` records per-layer Stage B gating and disable reasons
+in `GCode::SpiralVaseDiagnostics` (perimeter entity count, fill entity count,
+support layers, multi-object/multi-instance layer groups, infinite skirt /
+draft shield, toolchange layers, and brim/skirt/bottom-shell height when zero
+layers spiraled). After exporting layers, if `spiral_mode` was active on any
+object and either zero layers spiraled or eligible spiral layers were disabled,
+`GCode::do_export()` logs a warning and emits a single aggregated
+`PrintStateBase::SlicingSpiralVaseWarning` notification naming the concrete
+causes.

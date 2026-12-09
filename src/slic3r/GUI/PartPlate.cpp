@@ -575,11 +575,14 @@ ColorRGBA PartPlate::get_imex_head_filament_color(int physical_head,
 void PartPlate::set_spiral_vase_mode(bool spiral_mode, bool as_global)
 {
 	std::string key = "spiral_mode";
-	if (as_global)
+	if (as_global) {
 		m_config.erase(key);
+		if (m_plate_host.host_object() != nullptr && m_plate_host.config().has(key))
+			m_plate_host.config().erase(key);
+	}
 	else {
 		if (spiral_mode) {
-			if (get_spiral_vase_mode())
+			if (has_spiral_mode_config() && m_config.opt_bool(key))
 				return;
 			// Secondary confirmation
 			auto answer = static_cast<TabPrintPlate*>(wxGetApp().plate_tab)->show_spiral_mode_settings_dialog(false);
@@ -588,8 +591,11 @@ void PartPlate::set_spiral_vase_mode(bool spiral_mode, bool as_global)
 				set_vase_mode_related_object_config();
 			}
 		}
-		else
+		else {
 			m_config.set_key_value(key, new ConfigOptionBool(false));
+			if (m_plate_host.host_object() != nullptr && m_plate_host.config().has(key))
+				m_plate_host.config().set_key_value(key, new ConfigOptionBool(false));
+		}
 	}
 }
 
@@ -4963,15 +4969,19 @@ void PartPlate::set_vase_mode_related_object_config(int obj_id) {
 
 	DynamicPrintConfig* global_config = &wxGetApp().preset_bundle->prints.get_edited_preset().config;
 	DynamicPrintConfig new_conf;
-	new_conf.set_key_value("wall_loops", new ConfigOptionInt(1));
-	new_conf.set_key_value("top_shell_layers", new ConfigOptionInt(0));
-	new_conf.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
-	new_conf.set_key_value("enable_support", new ConfigOptionBool(false));
-	new_conf.set_key_value("enforce_support_layers", new ConfigOptionInt(0));
-	new_conf.set_key_value("detect_thin_wall", new ConfigOptionBool(false));
-	new_conf.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(tlTraditional));
-	new_conf.set_key_value("overhang_reverse", new ConfigOptionBool(false));
-	const auto applying_keys = global_config->diff(new_conf);
+	ensure_spiral_vase_compatible(new_conf, /*include_gui_keys=*/true);
+
+	// Normalize any conflicting plate-host overrides so plate-level overrides stay compatible with spiral mode.
+	if (m_plate_host.host_object() != nullptr && !m_plate_host.config().empty()) {
+		const auto host_keys = m_plate_host.config().get().diff(new_conf);
+		for (const auto &opt_key : host_keys)
+			m_plate_host.config().set_key_value(opt_key, new_conf.option(opt_key)->clone());
+	}
+
+	DynamicPrintConfig effective_base = *global_config;
+	if (!m_plate_host.config().empty())
+		effective_base.apply(m_plate_host.config().get(), true);
+	const auto applying_keys = effective_base.diff(new_conf);
 
 	for (ModelObject* object : obj_ptrs) {
 		ModelConfigObject& config = object->config;
@@ -5572,9 +5582,7 @@ int PartPlate::load_gcode_from_file(const std::string& filename)
 		f_volume_maps = preset_bundle->get_default_nozzle_volume_types_for_filaments(filament_maps);
 	}
 	DynamicPrintConfig full_config   = preset_bundle->full_config(false, filament_maps, f_volume_maps);
-	if (!m_plate_host.config().empty())
-		full_config.apply(m_plate_host.config().get(), true);
-	full_config.apply(m_config, true);
+	m_plate_host.apply_to_config(full_config, m_config);
 	if (m_plate_host.has_geometry_or_layers()) {
 		std::unique_ptr<Model> augmented = build_plate_augmented_model(
 			*m_model, m_plate_host, m_origin, obj_to_instance_set);
@@ -7387,19 +7395,12 @@ int PartPlateList::notify_instance_update(int obj_id, int instance_id, bool is_n
 		}
 	}
 
-	auto is_object_config_compatible_with_spiral_vase = [](ModelObject* object) {
-		const DynamicPrintConfig& config = object->config.get();
-		if (config.has("wall_loops") && config.opt_int("wall_loops") == 1 &&
-			config.has("top_shell_layers") && config.opt_int("top_shell_layers") == 0 &&
-			config.has("sparse_infill_density") && config.option<ConfigOptionPercent>("sparse_infill_density")->value == 0 &&
-			config.has("enable_support") && !config.opt_bool("enable_support") &&
-			config.has("enforce_support_layers") && config.opt_int("enforce_support_layers") == 0 &&
-			config.has("ensure_vertical_shell_thickness") && config.opt_bool("ensure_vertical_shell_thickness") &&
-			config.has("detect_thin_wall") && !config.opt_bool("detect_thin_wall") &&
-			config.has("timelapse_type") && config.opt_enum<TimelapseType>("timelapse_type") == TimelapseType::tlTraditional)
-			return true;
-		else
-			return false;
+	auto is_object_config_compatible_with_spiral_vase = [](PartPlate* plate, ModelObject* object) {
+		DynamicPrintConfig effective = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+		if (plate && !plate->plate_host().config().empty())
+			effective.apply(plate->plate_host().config().get(), true);
+		effective.apply(object->config.get(), true);
+		return is_spiral_vase_compatible(effective);
 	};
 
 	//try to find a new plate
@@ -7414,7 +7415,7 @@ int PartPlateList::notify_instance_update(int obj_id, int instance_id, bool is_n
 			plate->add_instance(obj_id, instance_id, false, &boundingbox);
 
 			// spiral mode, update object setting
-			if (plate->config()->has("spiral_mode") && plate->config()->opt_bool("spiral_mode") && !is_object_config_compatible_with_spiral_vase(object)) {
+			if (plate->config()->has("spiral_mode") && plate->config()->opt_bool("spiral_mode") && !is_object_config_compatible_with_spiral_vase(plate, object)) {
 				if (!is_new) {
 					auto answer = static_cast<TabPrintPlate*>(wxGetApp().plate_tab)->show_spiral_mode_settings_dialog(true);
 					if (answer == wxID_YES) {
