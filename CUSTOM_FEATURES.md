@@ -536,6 +536,24 @@ Audits and exposes 14 previously hardcoded normal and tree support constants as 
 
 ---
 
+## 31. Bridge-Specific Support Settings (`support_bridge_*`)
+
+Allows overriding support base pattern, line spacing, zig-zag wave amplitude, interface spacing, and periodic transverse support ribs specifically beneath bridged regions without altering supports beneath ordinary overhangs or tree trunks:
+- **Settings (`Support → Bridge support`, `comAdvanced`; also available per-object, per-plate, and in Object Table):**
+  - `support_bridge_override` (`bool`, default `false`): master toggle; completely inert (byte-identical toolpath G-code) when disabled.
+  - `support_bridge_pattern` (`enum SupportBridgePattern`, default `sbpInherit`): `Same as support` (`inherit`), `Rectilinear` (`rectilinear`), `Zig-zag / alternating` (`zigzag`), `Rectilinear grid` (`rectilinear-grid`), `Parallel lines` (`lines`).
+  - `support_bridge_line_spacing` (`float`, mm, default `0.0` = inherit `support_base_pattern_spacing`), `support_bridge_zigzag_amplitude` (`float`, mm, default `0.0` = automatic wave amplitude for `zigzag`), `support_bridge_interface_spacing` (`float`, mm, default `-1.0` = inherit `support_interface_spacing`; `0.0` = solid).
+  - `support_bridge_rib_spacing` (`float`, mm, default `0.0` = disabled), `support_bridge_rib_width` (`float`, mm, default `0.0` = `support_line_width`), `support_bridge_rib_min_span` (`float`, mm, default `15.0`).
+- **Architecture:**
+  - Unified bridge-region extraction `extract_layer_bridge_regions()` (`SupportCommon.hpp/.cpp`) shared by classic supports (`SupportMaterial.cpp`), tree supports (`PrintObject.cpp`), and top-down bridge projection (`collect_projected_bridge_regions_for_support_layers()`). Filters out single-sided cantilevers via two-sided anchor + open-midpoint verification and closes outer/inner bridging wall gaps flush to the overhang footprint.
+  - `generate_bridge_support_ribs()` places evenly spaced interior ribs perpendicular to `bridge_angle_rad` for spans `>= support_bridge_rib_min_span`, keeping periodic ribs even when `bridge_no_support = true` and protecting rib clusters from `support_remove_small_overhang` pruning (`OverhangCluster::is_bridge_rib`).
+  - Exact Boolean complement partitioning (`in_bridge = intersection(P, B)`, `out_bridge = diff(P, B)`) in `generate_support_toolpaths()` and `TreeSupport::generate_toolpaths()` guarantees zero gap and zero overlapping extrusions across the bridge/non-bridge seam while preserving interface layers above bridge contacts.
+  - All 8 keys registered in `SupportParameters::BridgeSupportParams` and classified in `SupportPreset` (`support_island_overridable_keys` for fill keys, `support_island_geometry_keys` for rib keys, and `support_affecting_keys`).
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/Support/SupportCommon.hpp`, `src/libslic3r/Support/SupportCommon.cpp`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/TreeSupport.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/bridge-support.md`.
+- Tests: `tests/fff_print/test_support_bridge_settings.cpp` (`[support][bridge]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).

@@ -1673,7 +1673,15 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "tree_support_smoothing_factor"
             || opt_key == "tree_support_bp_diameter"
             || opt_key == "tree_support_min_height_to_model"
-            || opt_key == "tree_support_max_diameter_increase_to_model") {
+            || opt_key == "tree_support_max_diameter_increase_to_model"
+            || opt_key == "support_bridge_override"
+            || opt_key == "support_bridge_pattern"
+            || opt_key == "support_bridge_line_spacing"
+            || opt_key == "support_bridge_zigzag_amplitude"
+            || opt_key == "support_bridge_interface_spacing"
+            || opt_key == "support_bridge_rib_spacing"
+            || opt_key == "support_bridge_rib_width"
+            || opt_key == "support_bridge_rib_min_span") {
             steps.emplace_back(posSupportMaterial);
             steps.emplace_back(posSimplifySupportPath);
         } else if (
@@ -5460,12 +5468,26 @@ void PrintObject::remove_bridges_from_contacts(
                     }
                 }
             }
-        //FIXME add the gap filled areas. Extrude the gaps with a bridge flow?
         // Remove the unsupported ends of the bridges from the bridged areas.
-        //FIXME add supports at regular intervals to support long bridges!
         bridges = diff(bridges,
             // Offset unsupported edges into polygons.
             offset(layerm->unsupported_bridge_edges, scale_(SUPPORT_MATERIAL_MARGIN), SUPPORT_SURFACES_OFFSET_PARAMETERS));
+        // S4: Optional periodic support ribs across long bridges.
+        if (object_config.support_bridge_override.value && object_config.support_bridge_rib_spacing.value > EPSILON) {
+            const PrintObject *obj = current_layer->object();
+            std::vector<BridgeRegionInfo> bridge_regions = extract_layer_bridge_regions(
+                obj->print()->config(), *lower_layer, lower_layer_polygons, *layerm, fw, nullptr);
+            const double rib_width = object_config.support_bridge_rib_width.value > EPSILON ?
+                double(object_config.support_bridge_rib_width.value) :
+                double(support_material_flow(obj).width());
+            Polygons ribs = generate_bridge_support_ribs(
+                bridge_regions,
+                double(object_config.support_bridge_rib_spacing.value),
+                rib_width,
+                double(object_config.support_bridge_rib_min_span.value));
+            if (! ribs.empty())
+                bridges = diff(bridges, ribs);
+        }
         append(all_bridges, bridges);
     }
     if (typeid(overhang_regions) == typeid(ExPolygons*)) {

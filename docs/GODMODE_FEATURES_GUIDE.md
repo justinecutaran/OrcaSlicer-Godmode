@@ -63,6 +63,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   28. [Preserve Per-Object Overrides on Assemble](#28-preserve-per-object-overrides-on-assemble)
   29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
   30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
+  31. [Bridge-Specific Support Settings (`support_bridge_*`)](#31-bridge-specific-support-settings-support_bridge_)
 
 ---
 
@@ -533,6 +534,30 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 
 **Backward compatibility:** Every setting defaults to its exact prior hardcoded constant, producing byte-identical support polygons and G-code when unchanged.  
 *(Full audit & design doc: [`docs/HLSD/support-parameters.md`](HLSD/support-parameters.md))*
+
+---
+
+### 31. Bridge-Specific Support Settings (`support_bridge_*`)
+
+**Problem solved:** Standard support settings force an all-or-nothing choice for bridges—either `Don't support bridges` leaves long spans completely unsupported, or enabling supports fills bridges with the exact same heavy pattern and interface density used for ordinary overhangs.
+
+#### Settings (`Support → Bridge support`, `comAdvanced`; also available per-object & per-plate)
+| UI Label | Config Key | Default | Range / Values | Purpose |
+|---|---|---|---|---|
+| **Bridge-specific support settings** | `support_bridge_override` | `false` | `bool` | Master toggle; completely inert (byte-identical G-code) when disabled. |
+| **Bridge support pattern** | `support_bridge_pattern` | `Same as support` (`inherit`) | `Same as support`, `Rectilinear`, `Zig-zag / alternating`, `Rectilinear grid`, `Parallel lines` | Support base pattern used strictly beneath true two-sided bridges. |
+| **Bridge support line spacing** | `support_bridge_line_spacing` | `0.0 mm` | `0 – 50 mm` | Gap between base support lines beneath bridges (`0` = inherit `support_base_pattern_spacing`). |
+| **Bridge support zig-zag amplitude** | `support_bridge_zigzag_amplitude` | `0.0 mm` | `0 – 20 mm` | Lateral wave amplitude for the `Zig-zag / alternating` pattern (`0` = automatic default). |
+| **Bridge support interface spacing** | `support_bridge_interface_spacing` | `-1.0 mm` | `-1 – 20 mm` | Gap between support interface lines beneath bridges (`-1` = inherit; `0` = solid interface). |
+| **Bridge support rib spacing** | `support_bridge_rib_spacing` | `0.0 mm` | `0 – 100 mm` | Center-to-center spacing for periodic transverse support ribs across long bridges (`0` = disabled). |
+| **Bridge support rib width** | `support_bridge_rib_width` | `0.0 mm` | `0 – 20 mm` | Width of each periodic bridge support rib (`0` = match `support_line_width`). |
+| **Bridge rib minimum span** | `support_bridge_rib_min_span` | `15.0 mm` | `1 – 200 mm` | Minimum clear bridge span required before periodic ribs are added. |
+
+**How it works:**
+- **Periodic ribs with `Don't support bridges`:** Enable both `Don't support bridges` (`bridge_no_support`) and `Bridge-specific support settings` with `Bridge support rib spacing > 0`. Short bridges (`< Bridge rib minimum span`) remain completely unsupported, while long bridges receive evenly spaced vertical support ribs perpendicular to the bridge span direction (complete with top interface layers).
+- **Non-bridge isolation & seam integrity:** Only true two-sided bridges (anchored at both ends with open mid-span) receive bridge overrides; single-sided cantilevers and non-bridge overhangs keep standard support patterns and spacing unchanged, with zero gap and zero overlapping extrusions across the zone boundary.
+- **Full persistence:** All 8 keys round-trip cleanly in `.3mf` project files at both project and per-object scope.  
+*(Full design doc: [`docs/HLSD/bridge-support.md`](HLSD/bridge-support.md))*
 
 ---
 

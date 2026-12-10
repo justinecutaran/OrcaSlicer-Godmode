@@ -3538,6 +3538,16 @@ void TabPrint::build()
         optgroup->append_single_option_line("tree_support_min_height_to_model", "support_settings_tree");
         optgroup->append_single_option_line("tree_support_max_diameter_increase_to_model", "support_settings_tree");
 
+        optgroup = page->new_optgroup(L("Bridge support"), L"param_advanced");
+        optgroup->append_single_option_line("support_bridge_override", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_pattern", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_line_spacing", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_zigzag_amplitude", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_interface_spacing", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_rib_spacing", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_rib_width", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bridge_rib_min_span", "support_settings_advanced");
+
     page = add_options_page(L("Multimaterial"), "custom-gcode_multi_material"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Prime tower"), L"param_tower");
         optgroup->append_single_option_line("enable_prime_tower", "multimaterial_settings_prime_tower");

@@ -94,6 +94,52 @@ SupportGeneratorLayersPtr generate_support_layers(
 
 // Produce the support G-code.
 // Used by both classic and tree supports.
+struct BridgeRegionInfo {
+    ExPolygon area;
+    double    bridge_angle_rad = 0.0;
+    double    span_length_mm   = 0.0;
+};
+
+// Extracts bridged regions (bridging perimeters + stBottomBridge surfaces with bridge_angle >= 0),
+// measuring each island's clear span along its bridge_angle_rad.
+// Shared by classic support (SupportMaterial), tree support (PrintObject), and bridge toolpath projection.
+std::vector<BridgeRegionInfo> extract_layer_bridge_regions(
+    const PrintConfig       &print_config,
+    const Layer             &lower_layer,
+    const Polygons          &lower_layer_polygons,
+    const LayerRegion       &layerm,
+    float                    fw,
+    Polygons                *out_raw_bridges = nullptr);
+
+// Generates periodic support rib strips perpendicular to bridge_angle_rad across each bridge
+// whose span_length_mm >= rib_min_span_mm. Returns unioned rib polygons clipped to each bridge area.
+Polygons generate_bridge_support_ribs(
+    const std::vector<BridgeRegionInfo> &bridge_regions,
+    double                               rib_spacing_mm,
+    double                               rib_width_mm,
+    double                               rib_min_span_mm);
+
+// Projects bridge regions from object layers downward onto each support layer's Z (clipped by
+// intervening model slices) so support toolpath generation can partition bridge vs. non-bridge zones.
+std::vector<Polygons> collect_projected_bridge_regions_for_support_layers(
+    const PrintObject      &object,
+    const SupportLayerPtrs &support_layers);
+
+// Fills a bridge-zone support base polygon region using SupportParameters::bridge settings
+// (including custom zig-zag / alternating and parallel-lines patterns).
+void fill_bridge_base_paths(
+    ExtrusionEntitiesPtr    &dst,
+    const Polygons          &in_bridge,
+    size_t                   support_layer_id,
+    coordf_t                 print_z,
+    const BoundingBox       &bbox_object,
+    const std::vector<float> &angles,
+    const Flow              &flow,
+    const SupportParameters &support_params,
+    double                   link_max_length_factor,
+    bool                     sheath,
+    bool                     no_sort);
+
 void generate_support_toolpaths(
 	SupportLayerPtrs    				&support_layers,
 	const PrintObjectConfig 			&config,
@@ -104,7 +150,8 @@ void generate_support_toolpaths(
     const SupportGeneratorLayersPtr   	&top_contacts,
     const SupportGeneratorLayersPtr   	&intermediate_layers,
 	const SupportGeneratorLayersPtr   	&interface_layers,
-    const SupportGeneratorLayersPtr   	&base_interface_layers);
+    const SupportGeneratorLayersPtr   	&base_interface_layers,
+    const std::vector<Polygons>        *projected_bridge_regions = nullptr);
 
 // FN_HIGHER_EQUAL: the provided object pointer has a Z value >= of an internal threshold.
 // Find the first item with Z value >= of an internal threshold of fn_higher_equal.

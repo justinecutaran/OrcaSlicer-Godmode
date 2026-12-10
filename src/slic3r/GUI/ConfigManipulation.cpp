@@ -1133,6 +1133,25 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
                      "tree_support_max_diameter_increase_to_model" })
         toggle_field(el, support_is_organic, -1,
                      _L("Enable tree supports with the Organic or Default style to edit this setting."));
+
+    // S4: Bridge-specific support settings enable/disable logic
+    toggle_field("support_bridge_override", have_support_material, -1, support_reason);
+    const bool bridge_override_active = have_support_material && config->opt_bool("support_bridge_override");
+    const wxString bridge_override_reason = !have_support_material ? support_reason :
+        _L("Enable bridge-specific support settings to edit this option.");
+    for (auto el : { "support_bridge_pattern", "support_bridge_line_spacing",
+                     "support_bridge_interface_spacing", "support_bridge_rib_spacing" })
+        toggle_field(el, bridge_override_active, -1, bridge_override_reason);
+    const bool bridge_zigzag_active = bridge_override_active &&
+        config->opt_enum<SupportBridgePattern>("support_bridge_pattern") == sbpZigZag;
+    toggle_field("support_bridge_zigzag_amplitude", bridge_zigzag_active, -1,
+                 !bridge_override_active ? bridge_override_reason :
+                 _L("Select 'Zig-zag / alternating' as the bridge support pattern to edit the zig-zag amplitude."));
+    const bool bridge_ribs_active = bridge_override_active && config->opt_float("support_bridge_rib_spacing") > 0.0f;
+    for (auto el : { "support_bridge_rib_width", "support_bridge_rib_min_span" })
+        toggle_field(el, bridge_ribs_active, -1,
+                     !bridge_override_active ? bridge_override_reason :
+                     _L("Set bridge support rib spacing greater than 0 to configure rib width and minimum span."));
     // ORCA: Independent support layer height is not compatible with organic tree supports,
     // as they rely on the support layers being the same as the object layers to determine where to place branches.
     toggle_line("independent_support_layer_height", have_support_material && !support_is_organic, -1,

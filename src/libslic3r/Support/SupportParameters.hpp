@@ -241,6 +241,48 @@ struct SupportParameters {
         this->interface_smoothing_ratio = std::max(0.0, object_config.support_interface_smoothing.value * 0.01);
         this->tree_collision_extra_gap = std::max(0.0, double(object_config.tree_support_collision_extra_gap.value));
         this->tree_smoothing_factor = std::clamp(object_config.tree_support_smoothing_factor.value * 0.01, 0.0, 1.0);
+
+        // --- S4: Bridge-specific support settings ---
+        this->bridge.override_enabled  = object_config.support_bridge_override.value;
+        this->bridge.pattern           = object_config.support_bridge_pattern.value;
+        this->bridge.line_spacing      = std::max(0.0, double(object_config.support_bridge_line_spacing.value));
+        this->bridge.zigzag_amplitude  = std::max(0.0, double(object_config.support_bridge_zigzag_amplitude.value));
+        this->bridge.interface_spacing = double(object_config.support_bridge_interface_spacing.value);
+        this->bridge.rib_spacing       = std::max(0.0, double(object_config.support_bridge_rib_spacing.value));
+        this->bridge.rib_width         = std::max(0.0, double(object_config.support_bridge_rib_width.value));
+        this->bridge.rib_min_span      = std::max(1.0, double(object_config.support_bridge_rib_min_span.value));
+        if (this->bridge.override_enabled) {
+            const coordf_t base_gap = this->bridge.line_spacing > EPSILON ?
+                this->bridge.line_spacing :
+                double(object_config.support_base_pattern_spacing.value);
+            this->bridge.resolved_base_spacing = base_gap + this->support_material_flow.spacing();
+            this->bridge.resolved_base_density = std::min(1.0, this->support_material_flow.spacing() / this->bridge.resolved_base_spacing);
+
+            if (this->bridge.interface_spacing >= 0.0) {
+                this->bridge.resolved_interface_spacing = this->bridge.interface_spacing + this->support_material_interface_flow.spacing();
+                this->bridge.resolved_interface_density = std::min(1.0, this->support_material_interface_flow.spacing() / this->bridge.resolved_interface_spacing);
+            } else {
+                this->bridge.resolved_interface_spacing = this->support_material_interface_flow.spacing() / std::max(EPSILON, this->top_interface_density);
+                this->bridge.resolved_interface_density = this->top_interface_density;
+            }
+            this->bridge.resolved_rib_width = this->bridge.rib_width > EPSILON ?
+                this->bridge.rib_width :
+                this->support_material_flow.width();
+            switch (this->bridge.pattern) {
+            case sbpInherit:
+                this->bridge.resolved_base_fill_pattern = this->base_fill_pattern;
+                break;
+            case sbpRectilinear:
+            case sbpRectilinearGrid:
+            case sbpLines:
+                this->bridge.resolved_base_fill_pattern = (this->bridge.resolved_base_density > 0.95 || this->with_sheath) ?
+                    ipRectilinear : ipSupportBase;
+                break;
+            case sbpZigZag:
+                this->bridge.resolved_base_fill_pattern = ipSupportBase;
+                break;
+            }
+        }
     }
     // Zero-gap interface flags for top / bottom contact.
     bool                    zero_gap_interface_top;
@@ -370,6 +412,25 @@ struct SupportParameters {
     double        interface_smoothing_ratio       { 1.0 };
     double        tree_collision_extra_gap        { 0.1 };
     double        tree_smoothing_factor           { 0.5 };
+
+    // --- S4: Bridge-specific support settings ---
+    struct BridgeSupportParams {
+        bool                 override_enabled           { false };
+        SupportBridgePattern pattern                    { sbpInherit };
+        coordf_t             line_spacing               { 0.0 };
+        coordf_t             zigzag_amplitude           { 0.0 };
+        coordf_t             interface_spacing          { -1.0 };
+        coordf_t             rib_spacing                { 0.0 };
+        coordf_t             rib_width                  { 0.0 };
+        coordf_t             rib_min_span               { 15.0 };
+
+        coordf_t             resolved_base_spacing      { 0.0 };
+        coordf_t             resolved_base_density      { 0.0 };
+        coordf_t             resolved_interface_spacing { 0.0 };
+        coordf_t             resolved_interface_density { 0.0 };
+        coordf_t             resolved_rib_width         { 0.0 };
+        InfillPattern        resolved_base_fill_pattern { ipSupportBase };
+    } bridge;
 };
 
 } // namespace Slic3r

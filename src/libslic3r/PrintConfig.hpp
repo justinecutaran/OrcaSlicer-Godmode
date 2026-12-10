@@ -400,6 +400,14 @@ enum SupportMaterialInterfacePattern {
     smipAuto, smipRectilinear, smipConcentric, smipSpiralInset, smipRectilinearInterlaced, smipGrid
 };
 
+enum SupportBridgePattern {
+    sbpInherit = 0,
+    sbpRectilinear,
+    sbpZigZag,
+    sbpRectilinearGrid,
+    sbpLines,
+};
+
 // BBS
 enum SupportType {
     stNormalAuto, stTreeAuto, stNormal, stTree
@@ -866,6 +874,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(RemapAxis)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialStyle)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialInterfacePattern)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportBridgePattern)
 // BBS
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SeamPosition)
@@ -1517,6 +1526,14 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,              tree_support_bp_diameter))
     ((ConfigOptionFloat,              tree_support_min_height_to_model))
     ((ConfigOptionFloat,              tree_support_max_diameter_increase_to_model))
+    ((ConfigOptionBool,               support_bridge_override))
+    ((ConfigOptionEnum<SupportBridgePattern>, support_bridge_pattern))
+    ((ConfigOptionFloat,              support_bridge_line_spacing))
+    ((ConfigOptionFloat,              support_bridge_zigzag_amplitude))
+    ((ConfigOptionFloat,              support_bridge_interface_spacing))
+    ((ConfigOptionFloat,              support_bridge_rib_spacing))
+    ((ConfigOptionFloat,              support_bridge_rib_width))
+    ((ConfigOptionFloat,              support_bridge_rib_min_span))
     ((ConfigOptionEnum<GapFillTarget>,gap_fill_target))
     ((ConfigOptionFloat,              min_length_factor))
 

@@ -645,7 +645,11 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
 #endif /* SLIC3R_DEBUG */
 
     // Generate the actual toolpaths and save them into each layer.
-    generate_support_toolpaths(object.support_layers(), *m_object_config, m_support_params, m_slicing_params, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
+    std::vector<Polygons> projected_bridge_regions;
+    if (m_support_params.bridge.override_enabled)
+        projected_bridge_regions = collect_projected_bridge_regions_for_support_layers(object, object.support_layers());
+    generate_support_toolpaths(object.support_layers(), *m_object_config, m_support_params, m_slicing_params, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
+        projected_bridge_regions.empty() ? nullptr : &projected_bridge_regions);
 
 #ifdef SLIC3R_DEBUG
     {
@@ -1337,76 +1341,51 @@ namespace SupportMaterialInternal {
     }
 
     static void remove_bridges_from_contacts(
-        const PrintConfig   &print_config, 
+        const PrintConfig   &print_config,
         const Layer         &lower_layer,
         const Polygons      &lower_layer_polygons,
         const LayerRegion   &layerm,
-        float                fw, 
-        Polygons            &contact_polygons)
+        float                fw,
+        Polygons            &contact_polygons,
+        Polygons            *out_bridge_ribs = nullptr)
     {
-        // compute the area of bridging perimeters
         Polygons bridges;
-        {
-            // Surface supporting this layer, expanded by 0.5 * nozzle_diameter, as we consider this kind of overhang to be sufficiently supported.
-            Polygons lower_grown_slices = expand(lower_layer_polygons,
-                //FIXME to mimic the decision in the perimeter generator, we should use half the external perimeter width.
-                0.5f * float(scale_(print_config.nozzle_diameter.get_at(layerm.region().config().outer_wall_filament_id-1))),
-                SUPPORT_SURFACES_OFFSET_PARAMETERS);
-            // Collect perimeters of this layer.
-            //FIXME split_at_first_point() could split a bridge mid-way
-        #if 0
-            Polylines overhang_perimeters = layerm.perimeters.as_polylines();
-            // workaround for Clipper bug, see Slic3r::Polygon::clip_as_polyline()
-            for (Polyline &polyline : overhang_perimeters)
-                polyline.points[0].x += 1;
-            // Trim the perimeters of this layer by the lower layer to get the unsupported pieces of perimeters.
-            overhang_perimeters = diff_pl(overhang_perimeters, lower_grown_slices);
-        #else
-            Polylines overhang_perimeters = diff_pl(layerm.perimeters.as_polylines(), lower_grown_slices);
-        #endif
-            
-            // only consider straight overhangs
-            // only consider overhangs having endpoints inside layer's slices
-            // convert bridging polylines into polygons by inflating them with their thickness
-            // since we're dealing with bridges, we can't assume width is larger than spacing,
-            // so we take the largest value and also apply safety offset to be ensure no gaps
-            // are left in between
-            // BBS
-            const PrintObjectConfig& object_config = layerm.layer()->object()->config();
-            Flow perimeter_bridge_flow = layerm.bridging_flow(frPerimeter, object_config.thick_bridges);
-            //FIXME one may want to use a maximum of bridging flow width and normal flow width, as the perimeters are calculated using the normal flow
-            // and then turned to bridging flow, thus their centerlines are derived from non-bridging flow and expanding them by a bridging flow
-            // may not expand them to the edge of their respective islands.
-            const float w = float(0.5 * std::max(perimeter_bridge_flow.scaled_width(), perimeter_bridge_flow.scaled_spacing())) + scaled<float>(0.001);
-            for (Polyline &polyline : overhang_perimeters)
-                if (polyline.is_straight()) {
-                    // This is a bridge 
-                    polyline.extend_start(fw);
-                    polyline.extend_end(fw);
-                    // Is the straight perimeter segment supported at both sides?
-                    Point pts[2]       = { polyline.first_point(), polyline.last_point() };
-                    bool  supported[2] = { false, false };
-                    for (size_t i = 0; i < lower_layer.lslices.size() && ! (supported[0] && supported[1]); ++ i)
-                        for (int j = 0; j < 2; ++ j)
-                            if (! supported[j] && lower_layer.lslices_bboxes[i].contains(pts[j]) && lower_layer.lslices[i].contains(pts[j]))
-                                supported[j] = true;
-                    if (supported[0] && supported[1])
-                        // Offset a polyline into a thick line.
-                        polygons_append(bridges, offset(polyline, w));
-                }
-            bridges = union_(bridges);
-        }
-        // remove the entire bridges and only support the unsupported edges
-        //FIXME the brided regions are already collected as layerm.bridged. Use it?
-        for (const Surface &surface : layerm.fill_surfaces.surfaces)
-            if (surface.surface_type == stBottomBridge && surface.bridge_angle >= 0.0)
-                polygons_append(bridges, surface.expolygon);
-        //FIXME add the gap filled areas. Extrude the gaps with a bridge flow?
+        std::vector<BridgeRegionInfo> bridge_regions = extract_layer_bridge_regions(
+            print_config, lower_layer, lower_layer_polygons, layerm, fw, &bridges);
+
         // Remove the unsupported ends of the bridges from the bridged areas.
-        //FIXME add supports at regular intervals to support long bridges!
         bridges = diff(bridges,
                 // Offset unsupported edges into polygons.
                 offset(layerm.unsupported_bridge_edges, scale_(SUPPORT_MATERIAL_MARGIN), SUPPORT_SURFACES_OFFSET_PARAMETERS));
+
+        // S4: Optional periodic support ribs across long bridges when bridge_no_support is enabled.
+        const PrintObjectConfig &object_config = layerm.layer()->object()->config();
+        if (object_config.support_bridge_override.value && object_config.support_bridge_rib_spacing.value > EPSILON) {
+            // Ensure full closed bridge areas (including inner bridging walls between outer perimeter and
+            // stBottomBridge fill) are stripped before restoring only the periodic ribs.
+            Polygons closed_bridge_polys;
+            for (const BridgeRegionInfo &br : bridge_regions)
+                polygons_append(closed_bridge_polys, to_polygons(br.area));
+            if (! closed_bridge_polys.empty()) {
+                closed_bridge_polys = diff(closed_bridge_polys,
+                    offset(layerm.unsupported_bridge_edges, scale_(SUPPORT_MATERIAL_MARGIN), SUPPORT_SURFACES_OFFSET_PARAMETERS));
+                bridges = union_(bridges, closed_bridge_polys);
+            }
+            const double rib_width = object_config.support_bridge_rib_width.value > EPSILON ?
+                double(object_config.support_bridge_rib_width.value) :
+                double(support_material_flow(layerm.layer()->object()).width());
+            Polygons ribs = generate_bridge_support_ribs(
+                bridge_regions,
+                double(object_config.support_bridge_rib_spacing.value),
+                rib_width,
+                double(object_config.support_bridge_rib_min_span.value));
+            if (! ribs.empty()) {
+                bridges = diff(bridges, ribs);
+                if (out_bridge_ribs != nullptr)
+                    polygons_append(*out_bridge_ribs, std::move(ribs));
+            }
+        }
+
         // Remove bridged areas from the supported areas.
         contact_polygons = diff(contact_polygons, bridges, ApplySafetyOffset::Yes);
 
@@ -1498,9 +1477,10 @@ static inline ExPolygons detect_overhangs(
     const PrintConfig       &print_config, 
     const PrintObjectConfig &object_config,
     SupportAnnotations      &annotations, 
-    const double             gap_xy
+    const double             gap_xy,
+    Polygons                *out_bridge_ribs = nullptr
 #ifdef SLIC3R_DEBUG
-    , size_t                 iRun
+    , size_t                 iRun = 0
 #endif // SLIC3R_DEBUG
     )
 {
@@ -1645,7 +1625,7 @@ static inline ExPolygons detect_overhangs(
             if (bridge_no_support) {
                 //FIXME Expensive, potentially not precise enough. Misses gap fill extrusions, which bridge.
                 SupportMaterialInternal::remove_bridges_from_contacts(
-                    print_config, lower_layer, lower_layer_polygons, *layerm, fw, diff_polygons);
+                    print_config, lower_layer, lower_layer_polygons, *layerm, fw, diff_polygons, out_bridge_ribs);
             }
 
             if (diff_polygons.empty() || offset(diff_polygons, -0.1 * fw).empty())
@@ -2180,6 +2160,7 @@ struct OverhangCluster {
     coordf_t offset_scaled = 0;
     bool is_cantilever = false;
     bool is_sharp_tail = false;
+    bool is_bridge_rib = false;
     bool is_small_overhang = false;
 
     OverhangCluster(ExPolygon* overhang, int layer_nr, coordf_t offset_scaled) {
@@ -2276,6 +2257,8 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
     contact_out.assign(num_layers * 2, nullptr);
 
     std::vector<ExPolygons> overhangs_per_layers(num_layers);
+    std::vector<Polygons>   bridge_ribs_per_layer(num_layers);
+    const bool collect_bridge_ribs = m_support_params.bridge.override_enabled && m_support_params.bridge.rib_spacing > EPSILON;
     size_t layer_id_start = this->has_raft() ? 0 : 1;
      // main part of overhang detection can be parallel
     tbb::parallel_for(tbb::blocked_range<size_t>(layer_id_start, num_layers),
@@ -2284,7 +2267,8 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 const Layer& layer = *object.layers()[layer_id];
                 Polygons            lower_layer_polygons = (layer_id == 0) ? Polygons() : to_polygons(object.layers()[layer_id - 1]->lslices);
 
-                overhangs_per_layers[layer_id] = detect_overhangs(layer, layer_id, lower_layer_polygons, *m_print_config, *m_object_config, annotations, m_support_params.gap_xy
+                overhangs_per_layers[layer_id] = detect_overhangs(layer, layer_id, lower_layer_polygons, *m_print_config, *m_object_config, annotations, m_support_params.gap_xy,
+                    collect_bridge_ribs ? &bridge_ribs_per_layer[layer_id] : nullptr
 #ifdef SLIC3R_DEBUG
                     , iRun
 #endif // SLIC3R_DEBUG
@@ -2404,6 +2388,9 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 OverhangCluster* cluster = add_overhang(clusters, &overhang, layer_id, fw_scaled);
                 if (overlaps({ overhang }, layer->cantilevers))
                     cluster->is_cantilever = true;
+                if (collect_bridge_ribs && !bridge_ribs_per_layer[layer_id].empty() &&
+                    !intersection(to_polygons(overhang), bridge_ribs_per_layer[layer_id]).empty())
+                    cluster->is_bridge_rib = true;
             }
         }
 
@@ -2418,7 +2405,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 }
             }
 
-            if (!cluster.is_sharp_tail && !cluster.is_cantilever) {
+            if (!cluster.is_sharp_tail && !cluster.is_cantilever && !cluster.is_bridge_rib) {
                 // 2. check overhang cluster size is small
                 cluster.is_small_overhang = false;
                 auto erode1 = offset_ex(cluster.merged_overhangs_dilated, -1.0 * fw_scaled);

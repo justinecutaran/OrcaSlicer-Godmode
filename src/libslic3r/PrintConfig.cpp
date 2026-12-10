@@ -484,6 +484,15 @@ static t_config_enum_values s_keys_map_SupportMaterialInterfacePattern {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportMaterialInterfacePattern)
 
+static t_config_enum_values s_keys_map_SupportBridgePattern {
+    { "inherit",          sbpInherit },
+    { "rectilinear",      sbpRectilinear },
+    { "zigzag",           sbpZigZag },
+    { "rectilinear-grid", sbpRectilinearGrid },
+    { "lines",            sbpLines }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportBridgePattern)
+
 static t_config_enum_values s_keys_map_SupportType{
     { "normal(auto)",   stNormalAuto },
     { "tree(auto)", stTreeAuto },
@@ -9097,6 +9106,91 @@ void PrintConfigDef::init_fff_params()
     def->max = 20.;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("support_bridge_override", coBool);
+    def->label = L("Bridge-specific support settings");
+    def->category = L("Support");
+    def->tooltip = L("Override support pattern, spacing, interface spacing, or add periodic support ribs specifically beneath bridged areas without altering supports elsewhere.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("support_bridge_pattern", coEnum);
+    def->label = L("Bridge support pattern");
+    def->category = L("Support");
+    def->tooltip = L("Support base pattern used specifically beneath bridged areas. 'Same as support' inherits the standard support base pattern.");
+    def->enum_keys_map = &ConfigOptionEnum<SupportBridgePattern>::get_enum_values();
+    def->enum_values.push_back("inherit");
+    def->enum_values.push_back("rectilinear");
+    def->enum_values.push_back("zigzag");
+    def->enum_values.push_back("rectilinear-grid");
+    def->enum_values.push_back("lines");
+    def->enum_labels.push_back(L("Same as support"));
+    def->enum_labels.push_back(L("Rectilinear"));
+    def->enum_labels.push_back(L("Zig-zag / alternating"));
+    def->enum_labels.push_back(L("Rectilinear grid"));
+    def->enum_labels.push_back(L("Parallel lines"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<SupportBridgePattern>(sbpInherit));
+
+    def = this->add("support_bridge_line_spacing", coFloat);
+    def->label = L("Bridge support line spacing");
+    def->category = L("Support");
+    def->tooltip = L("Spacing between support base lines beneath bridged areas (mm). Set to 0 to inherit the standard support base pattern spacing.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_bridge_zigzag_amplitude", coFloat);
+    def->label = L("Bridge support zig-zag amplitude");
+    def->category = L("Support");
+    def->tooltip = L("Lateral wave amplitude (mm) for the Zig-zag / alternating bridge support pattern. Set to 0 for the automatic default amplitude.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_bridge_interface_spacing", coFloat);
+    def->label = L("Bridge support interface spacing");
+    def->category = L("Support");
+    def->tooltip = L("Spacing between support interface lines beneath bridged areas (mm). Set to -1 to inherit the standard support interface spacing; set to 0 for a solid interface.");
+    def->sidetext = L("mm");
+    def->min = -1.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(-1.0));
+
+    def = this->add("support_bridge_rib_spacing", coFloat);
+    def->label = L("Bridge support rib spacing");
+    def->category = L("Support");
+    def->tooltip = L("Spacing between periodic support ribs placed perpendicular to long bridges (mm). Set to 0 to disable ribs. Works even when 'Don't support bridges' is enabled.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 100.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_bridge_rib_width", coFloat);
+    def->label = L("Bridge support rib width");
+    def->category = L("Support");
+    def->tooltip = L("Width of each periodic bridge support rib (mm). Set to 0 to match the support line width.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_bridge_rib_min_span", coFloat);
+    def->label = L("Bridge rib minimum span");
+    def->category = L("Support");
+    def->tooltip = L("Minimum bridge span length (mm) before periodic bridge support ribs are added.");
+    def->sidetext = L("mm");
+    def->min = 1.;
+    def->max = 200.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(15.0));
     
     def = this->add("support_ironing", coBool);
     def->label = L("Ironing Support Interface");

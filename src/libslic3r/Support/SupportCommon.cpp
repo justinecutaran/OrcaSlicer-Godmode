@@ -1610,6 +1610,432 @@ SupportGeneratorLayersPtr generate_support_layers(
     return layers_sorted;
 }
 
+std::vector<BridgeRegionInfo> extract_layer_bridge_regions(
+    const PrintConfig       &print_config,
+    const Layer             &lower_layer,
+    const Polygons          &lower_layer_polygons,
+    const LayerRegion       &layerm,
+    float                    fw,
+    Polygons                *out_raw_bridges)
+{
+    Polygons bridges;
+    struct PerimCandidate {
+        double angle_rad;
+        double length_scaled;
+        Point  midpoint;
+    };
+    std::vector<PerimCandidate> perim_candidates;
+    {
+        const int outer_wall_ext = std::max(0, int(layerm.region().config().outer_wall_filament_id) - 1);
+        Polygons lower_grown_slices = expand(lower_layer_polygons,
+            0.5f * float(scale_(print_config.nozzle_diameter.get_at(outer_wall_ext))),
+            SUPPORT_SURFACES_OFFSET_PARAMETERS);
+        Polylines overhang_perimeters = diff_pl(layerm.perimeters.as_polylines(), lower_grown_slices);
+
+        const PrintObjectConfig &object_config = layerm.layer()->object()->config();
+        Flow perimeter_bridge_flow = layerm.bridging_flow(frPerimeter, object_config.thick_bridges);
+        const float w = float(0.5 * std::max(perimeter_bridge_flow.scaled_width(), perimeter_bridge_flow.scaled_spacing())) + scaled<float>(0.001);
+        for (Polyline &polyline : overhang_perimeters)
+            if (polyline.is_straight()) {
+                polyline.extend_start(fw);
+                polyline.extend_end(fw);
+                Point pts[2]       = { polyline.first_point(), polyline.last_point() };
+                bool  supported[2] = { false, false };
+                for (size_t i = 0; i < lower_layer.lslices.size() && ! (supported[0] && supported[1]); ++ i)
+                    for (int j = 0; j < 2; ++ j)
+                        if (! supported[j] && lower_layer.lslices_bboxes[i].contains(pts[j]) && lower_layer.lslices[i].contains(pts[j]))
+                            supported[j] = true;
+                if (supported[0] && supported[1]) {
+                    polygons_append(bridges, offset(polyline, w));
+                    const Vec2d d = (pts[1] - pts[0]).cast<double>();
+                    const double len = d.norm();
+                    if (len > EPSILON)
+                        perim_candidates.push_back({ std::atan2(d.y(), d.x()), len, Point((pts[0].x() + pts[1].x()) / 2, (pts[0].y() + pts[1].y()) / 2) });
+                }
+            }
+        bridges = union_(bridges);
+    }
+
+    struct SurfaceCandidate {
+        double           angle_rad;
+        const ExPolygon *expoly;
+        BoundingBox      bbox;
+    };
+    std::vector<SurfaceCandidate> surface_candidates;
+    for (const Surface &surface : layerm.fill_surfaces.surfaces)
+        if (surface.surface_type == stBottomBridge && surface.bridge_angle >= 0.0) {
+            polygons_append(bridges, surface.expolygon);
+            surface_candidates.push_back({ double(surface.bridge_angle), &surface.expolygon, get_extents(surface.expolygon) });
+        }
+
+    if (out_raw_bridges != nullptr)
+        *out_raw_bridges = bridges;
+
+    std::vector<BridgeRegionInfo> result;
+    if (bridges.empty())
+        return result;
+
+    // Close tiny gaps between bridging outer/inner perimeters and stBottomBridge fill surfaces,
+    // and snap flush to the region's overhang boundary (bridging perimeter centerlines sit half
+    // a wall width inside layerm.slices, leaving a thin sliver if unexpanded).
+    const Polygons layerm_overhang = diff(to_polygons(layerm.slices.surfaces), lower_layer_polygons);
+    const float bridge_close_dist = std::max<float>(fw * 3.0f, float(scale_(1.5)));
+    Polygons closed_bridges = intersection(
+        expand(closing(bridges, bridge_close_dist, SUPPORT_SURFACES_OFFSET_PARAMETERS), fw, SUPPORT_SURFACES_OFFSET_PARAMETERS),
+        layerm_overhang);
+    if (closed_bridges.empty())
+        closed_bridges = bridges;
+
+    const float anchor_margin = std::max<float>(fw * 1.5f, float(scale_(1.0)));
+    const Polygons lower_anchors = expand(lower_layer_polygons, anchor_margin, SUPPORT_SURFACES_OFFSET_PARAMETERS);
+    const coord_t anchor_tol = coord_t(anchor_margin) + scale_(0.5);
+
+    auto is_two_sided_bridge = [&](const Polygon &contour, const Polygons &anchors, double angle_rad, double &out_span_mm) -> bool {
+        Polygon rot_contour = contour;
+        rot_contour.rotate(-angle_rad);
+        const BoundingBox bb = get_extents(rot_contour);
+        if (bb.size().x() <= 2 * anchor_tol)
+            return false;
+        Polygons rot_anchors = anchors;
+        for (Polygon &p : rot_anchors)
+            p.rotate(-angle_rad);
+        const BoundingBox abb = get_extents(rot_anchors);
+        if (abb.min.x() > bb.min.x() + anchor_tol || abb.max.x() < bb.max.x() - anchor_tol)
+            return false;
+        // True bridge must have unsupported open span across its midpoint along angle_rad;
+        // a single-sided cantilever anchored along one side edge fails this check when rotated 90 deg.
+        const coord_t x_mid = (bb.min.x() + bb.max.x()) / 2;
+        const coord_t mid_half = std::max<coord_t>(scale_(0.1), bb.size().x() / 10);
+        const coord_t pad_y = scale_(1.0);
+        Polygon mid_strip;
+        mid_strip.points = {
+            Point(x_mid - mid_half, bb.min.y() - pad_y),
+            Point(x_mid + mid_half, bb.min.y() - pad_y),
+            Point(x_mid + mid_half, bb.max.y() + pad_y),
+            Point(x_mid - mid_half, bb.max.y() + pad_y)
+        };
+        if (! intersection(rot_anchors, Polygons{ mid_strip }).empty())
+            return false;
+        out_span_mm = unscale<double>(bb.size().x());
+        return true;
+    };
+
+    ExPolygons islands = union_ex(closed_bridges);
+    result.reserve(islands.size());
+    for (ExPolygon &island : islands) {
+        const Polygons anchors = intersection(to_polygons(island), lower_anchors);
+        if (anchors.empty())
+            continue;
+
+        const BoundingBox island_bb = get_extents(island.contour);
+        double best_angle = 0.0;
+        bool   have_angle = false;
+        double best_area  = 0.0;
+        for (const SurfaceCandidate &sc : surface_candidates) {
+            if (! island_bb.overlap(sc.bbox))
+                continue;
+            const double overlap_area = area(intersection(to_polygons(island), to_polygons(*sc.expoly)));
+            if (overlap_area > best_area) {
+                best_area  = overlap_area;
+                best_angle = sc.angle_rad;
+                have_angle = true;
+            }
+        }
+        if (! have_angle) {
+            double best_len = 0.0;
+            for (const PerimCandidate &pc : perim_candidates) {
+                if (island_bb.contains(pc.midpoint) && pc.length_scaled > best_len) {
+                    best_len   = pc.length_scaled;
+                    best_angle = pc.angle_rad;
+                    have_angle = true;
+                }
+            }
+        }
+
+        double span_mm = 0.0;
+        if (! is_two_sided_bridge(island.contour, anchors, best_angle, span_mm)) {
+            if (is_two_sided_bridge(island.contour, anchors, best_angle + 0.5 * M_PI, span_mm))
+                best_angle += 0.5 * M_PI;
+            else
+                continue; // Single-sided overhang / cantilever, not a true two-sided bridge.
+        }
+        result.push_back(BridgeRegionInfo{ std::move(island), best_angle, span_mm });
+    }
+    return result;
+}
+
+Polygons generate_bridge_support_ribs(
+    const std::vector<BridgeRegionInfo> &bridge_regions,
+    double                               rib_spacing_mm,
+    double                               rib_width_mm,
+    double                               rib_min_span_mm)
+{
+    if (bridge_regions.empty() || rib_spacing_mm <= EPSILON || rib_width_mm <= EPSILON)
+        return {};
+
+    const coord_t half_w = std::max<coord_t>(1, scale_(0.5 * rib_width_mm));
+    Polygons all_ribs;
+    for (const BridgeRegionInfo &br : bridge_regions) {
+        if (br.span_length_mm + EPSILON < rib_min_span_mm)
+            continue;
+        Polygon rotated_contour = br.area.contour;
+        rotated_contour.rotate(-br.bridge_angle_rad);
+        const BoundingBox bb = get_extents(rotated_contour);
+        const double span_mm = unscale<double>(bb.size().x());
+        if (span_mm + EPSILON < rib_min_span_mm)
+            continue;
+
+        int n_ribs = int(std::floor(span_mm / rib_spacing_mm));
+        if (n_ribs > 1 && (span_mm - double(n_ribs) * rib_spacing_mm) < 0.25 * rib_spacing_mm)
+            -- n_ribs;
+        if (n_ribs < 1)
+            n_ribs = 1;
+
+        const coord_t y0 = bb.min.y() - half_w;
+        const coord_t y1 = bb.max.y() + half_w;
+        const Polygons area_polys = to_polygons(br.area);
+        for (int k = 1; k <= n_ribs; ++ k) {
+            const coord_t rx = bb.min.x() + coord_t(std::llround(double(bb.size().x()) * double(k) / double(n_ribs + 1)));
+            Polygon rib_rect;
+            rib_rect.points = {
+                Point(rx - half_w, y0),
+                Point(rx + half_w, y0),
+                Point(rx + half_w, y1),
+                Point(rx - half_w, y1)
+            };
+            rib_rect.rotate(br.bridge_angle_rad);
+            polygons_append(all_ribs, intersection(Polygons{ std::move(rib_rect) }, area_polys));
+        }
+    }
+    return union_(all_ribs);
+}
+
+std::vector<Polygons> collect_projected_bridge_regions_for_support_layers(
+    const PrintObject      &object,
+    const SupportLayerPtrs &support_layers)
+{
+    const size_t num_obj_layers = object.layer_count();
+    if (support_layers.empty() || num_obj_layers < 2)
+        return {};
+
+    const PrintConfig &print_config = object.print()->config();
+    const PrintObjectConfig &obj_cfg = object.config();
+    const bool is_grid_style = !is_tree(obj_cfg.support_type.value) &&
+        (obj_cfg.support_style.value == smsGrid || obj_cfg.support_style.value == smsDefault);
+    const float grid_margin = is_grid_style ?
+        float(scale_(2.0 * (obj_cfg.support_base_pattern_spacing.value + support_material_flow(&object).spacing()))) :
+        0.0f;
+
+    std::vector<Polygons> layer_bridges(num_obj_layers);
+    tbb::parallel_for(tbb::blocked_range<size_t>(1, num_obj_layers),
+        [&object, &print_config, &layer_bridges, grid_margin](const tbb::blocked_range<size_t> &range) {
+            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+                const Layer &layer       = *object.layers()[layer_id];
+                const Layer &lower_layer = *object.layers()[layer_id - 1];
+                if (layer.regions().empty())
+                    continue;
+                const Polygons lower_layer_polygons = to_polygons(lower_layer.lslices);
+                Polygons combined;
+                for (const LayerRegion *layerm : layer.regions()) {
+                    const float fw = float(layerm->flow(frExternalPerimeter).scaled_width());
+                    std::vector<BridgeRegionInfo> regions = extract_layer_bridge_regions(
+                        print_config, lower_layer, lower_layer_polygons, *layerm, fw, nullptr);
+                    for (const BridgeRegionInfo &br : regions)
+                        polygons_append(combined, to_polygons(br.area));
+                }
+                if (! combined.empty()) {
+                    combined = union_(combined);
+                    if (grid_margin > 0.0f) {
+                        // Include the grid-style expansion halo belonging to this bridge while never
+                        // invading neighboring non-bridge overhangs or lower solid geometry.
+                        Polygons non_bridge_overhangs = diff(diff(to_polygons(layer.lslices), lower_layer_polygons), combined);
+                        // Ignore sub-extrusion slivers along bridge boundaries.
+                        non_bridge_overhangs = opening(non_bridge_overhangs, float(scale_(0.4)), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+                        Polygons expanded = expand(combined, grid_margin, SUPPORT_SURFACES_OFFSET_PARAMETERS);
+                        if (! non_bridge_overhangs.empty())
+                            expanded = diff(expanded, expand(non_bridge_overhangs, grid_margin * 0.5f, SUPPORT_SURFACES_OFFSET_PARAMETERS));
+                        combined = union_(combined, diff(expanded, lower_layer_polygons));
+                    }
+                    layer_bridges[layer_id] = std::move(combined);
+                }
+            }
+        });
+
+    bool any_bridge = false;
+    for (const Polygons &p : layer_bridges)
+        if (! p.empty()) {
+            any_bridge = true;
+            break;
+        }
+    if (! any_bridge)
+        return {};
+
+    std::vector<Polygons> projected(support_layers.size());
+    Polygons active_bridges;
+    int sl_idx = int(support_layers.size()) - 1;
+    for (int k = int(num_obj_layers) - 1; k >= 0 && sl_idx >= 0; -- k) {
+        const Layer &layer = *object.layers()[k];
+        if (! active_bridges.empty())
+            active_bridges = diff(active_bridges, to_polygons(layer.lslices));
+        if (! layer_bridges[k].empty())
+            active_bridges = active_bridges.empty() ? layer_bridges[k] : union_(active_bridges, layer_bridges[k]);
+
+        const coordf_t z_hi = layer.bottom_z() + EPSILON;
+        const coordf_t z_lo = (k > 0) ? (object.layers()[k - 1]->bottom_z() + EPSILON) : -1e9;
+        while (sl_idx >= 0 && support_layers[sl_idx]->print_z > z_hi)
+            -- sl_idx;
+        while (sl_idx >= 0 && support_layers[sl_idx]->print_z > z_lo) {
+            if (! active_bridges.empty())
+                projected[sl_idx] = active_bridges;
+            -- sl_idx;
+        }
+    }
+    return projected;
+}
+
+static void generate_bridge_zigzag_paths(
+    ExtrusionEntitiesPtr    &dst,
+    const Polygons          &in_bridge,
+    float                    angle_rad,
+    const Flow              &flow,
+    const SupportParameters &support_params,
+    bool                     sheath)
+{
+    if (in_bridge.empty())
+        return;
+
+    Polygons fill_polys = in_bridge;
+    if (sheath) {
+        ExPolygons expolys = union_safety_offset_ex(in_bridge);
+        for (const ExPolygon &ep : expolys) {
+            Polygons boundary = to_polygons(ep);
+            for (const Polygon &p : boundary) {
+                ExtrusionLoop loop;
+                loop.paths.emplace_back(ExtrusionRole::erSupportMaterial, float(flow.mm3_per_mm()), float(flow.width()), float(flow.height()));
+                loop.paths.back().polyline = Polyline3(p.split_at_first_point());
+                if (! loop.paths.back().empty())
+                    dst.push_back(new ExtrusionLoop(std::move(loop)));
+            }
+        }
+        Polygons inset_sheath = offset(in_bridge, -float(flow.scaled_width()), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+        if (inset_sheath.empty())
+            return;
+        fill_polys = std::move(inset_sheath);
+    }
+
+    Polygons clip_polys = offset(fill_polys, -0.5f * float(flow.scaled_width()), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+    if (clip_polys.empty())
+        clip_polys = fill_polys;
+
+    Polygons rotated_polys = clip_polys;
+    for (Polygon &p : rotated_polys)
+        p.rotate(-double(angle_rad));
+    const BoundingBox bb = get_extents(rotated_polys);
+    if (bb.size().x() <= 0 || bb.size().y() <= 0)
+        return;
+
+    const coordf_t spacing_mm = std::max<coordf_t>(flow.spacing(), support_params.bridge.resolved_base_spacing);
+    const coord_t  pitch      = std::max<coord_t>(flow.scaled_spacing(), scale_(spacing_mm));
+    const coordf_t amp_mm     = support_params.bridge.zigzag_amplitude > EPSILON ?
+        support_params.bridge.zigzag_amplitude :
+        std::min(0.45 * spacing_mm, 1.5);
+    const coord_t  amp        = std::max<coord_t>(scale_(0.05), scale_(amp_mm));
+    const coord_t  half_wave  = std::max<coord_t>(scale_(0.5), amp);
+
+    const coord_t start_x = coord_t(std::floor(double(bb.min.x() - amp) / double(pitch))) * pitch;
+    const coord_t end_x   = bb.max.x() + amp;
+    const coord_t start_y = coord_t(std::floor(double(bb.min.y() - half_wave) / double(2 * half_wave))) * (2 * half_wave);
+    const coord_t end_y   = bb.max.y() + half_wave;
+
+    Polylines raw_lines;
+    for (coord_t xc = start_x; xc <= end_x; xc += pitch) {
+        Polyline pl;
+        int parity = 0;
+        for (coord_t y = start_y; y <= end_y; y += half_wave, ++ parity)
+            pl.points.emplace_back(xc + ((parity & 1) ? amp : -amp), y);
+        if (pl.points.size() >= 2) {
+            pl.rotate(double(angle_rad));
+            raw_lines.push_back(std::move(pl));
+        }
+    }
+
+    Polylines clipped = intersection_pl(raw_lines, clip_polys);
+    Polylines valid;
+    valid.reserve(clipped.size());
+    for (Polyline &pl : clipped)
+        if (pl.size() >= 2 && pl.length() > SCALED_EPSILON)
+            valid.push_back(std::move(pl));
+    if (! valid.empty())
+        extrusion_entities_append_paths(dst, std::move(valid), ExtrusionRole::erSupportMaterial,
+            float(flow.mm3_per_mm()), float(flow.width()), float(flow.height()));
+}
+
+void fill_bridge_base_paths(
+    ExtrusionEntitiesPtr     &dst,
+    const Polygons           &in_bridge,
+    size_t                    support_layer_id,
+    coordf_t                  print_z,
+    const BoundingBox        &bbox_object,
+    const std::vector<float> &angles,
+    const Flow               &flow,
+    const SupportParameters  &support_params,
+    double                    link_max_length_factor,
+    bool                      sheath,
+    bool                      no_sort)
+{
+    if (in_bridge.empty())
+        return;
+
+    const auto &bp = support_params.bridge;
+    if (bp.pattern == sbpZigZag) {
+        generate_bridge_zigzag_paths(dst, in_bridge, support_params.base_angle, flow, support_params, sheath);
+        return;
+    }
+
+    if (bp.pattern == sbpLines) {
+        auto filler = std::unique_ptr<Fill>(Fill::new_from_type(ipRectilinear));
+        filler->set_bounding_box(bbox_object);
+        filler->layer_id        = support_layer_id;
+        filler->z               = print_z;
+        filler->angle           = support_params.base_angle;
+        filler->spacing         = flow.spacing();
+        filler->link_max_length = 0;
+        fill_expolygons_generate_paths(
+            dst,
+            union_safety_offset_ex(in_bridge),
+            filler.get(),
+            float(bp.resolved_base_density),
+            ExtrusionRole::erSupportMaterial,
+            flow);
+        return;
+    }
+
+    auto filler = std::unique_ptr<Fill>(Fill::new_from_type(bp.resolved_base_fill_pattern));
+    filler->set_bounding_box(bbox_object);
+    filler->layer_id = support_layer_id;
+    filler->z        = print_z;
+    if (bp.pattern == sbpRectilinearGrid)
+        filler->angle = (support_layer_id & 1) ? support_params.interface_angle : support_params.base_angle;
+    else if (bp.pattern == sbpRectilinear)
+        filler->angle = support_params.base_angle;
+    else
+        filler->angle = angles[support_layer_id % angles.size()];
+
+    filler->spacing         = flow.spacing();
+    const float density     = float(bp.resolved_base_density);
+    filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / std::max(1e-4f, density)));
+    fill_expolygons_with_sheath_generate_paths(
+        dst,
+        in_bridge,
+        filler.get(),
+        density,
+        ExtrusionRole::erSupportMaterial,
+        flow,
+        support_params,
+        sheath,
+        no_sort);
+}
+
 void generate_support_toolpaths(
     SupportLayerPtrs                    &support_layers,
     const PrintObjectConfig             &config,
@@ -1620,7 +2046,8 @@ void generate_support_toolpaths(
     const SupportGeneratorLayersPtr     &top_contacts,
     const SupportGeneratorLayersPtr     &intermediate_layers,
     const SupportGeneratorLayersPtr     &interface_layers,
-    const SupportGeneratorLayersPtr     &base_interface_layers)
+    const SupportGeneratorLayersPtr     &base_interface_layers,
+    const std::vector<Polygons>         *projected_bridge_regions)
 {
     // loop_interface_processor with a given circle radius.
     LoopInterfaceProcessor loop_interface_processor(1.5 * support_params.support_material_interface_flow.scaled_width());
@@ -1751,7 +2178,7 @@ void generate_support_toolpaths(
 
     tbb::parallel_for(tbb::blocked_range<size_t>(n_raft_layers, support_layers.size()),
         [&config, &slicing_params, &support_params, &support_layers, &bottom_contacts, &top_contacts, &intermediate_layers, &interface_layers, &base_interface_layers, &layer_caches, &loop_interface_processor,
-            &bbox_object, &angles, n_raft_layers, link_max_length_factor]
+            &bbox_object, &angles, n_raft_layers, link_max_length_factor, projected_bridge_regions]
             (const tbb::blocked_range<size_t>& range) {
         // Indices of the 1st layer in their respective container at the support layer height.
         size_t idx_layer_bottom_contact   = size_t(-1);
@@ -1918,6 +2345,13 @@ void generate_support_toolpaths(
             }
 #endif
 
+            // S4: Optional projected bridge zone for this support layer (nullptr when override is disabled or layer has no bridge above).
+            const Polygons *layer_bridge_polys = (support_params.bridge.override_enabled &&
+                projected_bridge_regions != nullptr &&
+                support_layer_id < projected_bridge_regions->size() &&
+                !(*projected_bridge_regions)[support_layer_id].empty()) ?
+                &(*projected_bridge_regions)[support_layer_id] : nullptr;
+
             // Top and bottom contacts, interface layers.
             enum class InterfaceLayerType { TopContact, BottomContact, RaftContact, Interface, InterfaceAsBase };
             auto extrude_interface = [&](SupportGeneratorLayerExtruded &layer_ex, InterfaceLayerType interface_layer_type) {
@@ -1953,6 +2387,44 @@ void generate_support_toolpaths(
                     filler->spacing = raft_contact ? support_params.raft_interface_flow.spacing() :
                         interface_as_base ? support_params.support_material_flow.spacing() : support_params.support_material_interface_flow.spacing();
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
+
+                    if (layer_bridge_polys != nullptr && !raft_contact &&
+                        (interface_as_base || support_params.bridge.interface_spacing >= 0.0)) {
+                        Polygons in_bridge = intersection(layer_ex.polygons_to_extrude(), *layer_bridge_polys);
+                        if (! in_bridge.empty()) {
+                            Polygons out_bridge = diff(layer_ex.polygons_to_extrude(), *layer_bridge_polys);
+                            if (! out_bridge.empty())
+                                fill_expolygons_generate_paths(
+                                    layer_ex.extrusions,
+                                    union_safety_offset_ex(out_bridge),
+                                    filler, float(density),
+                                    interface_as_base ? ExtrusionRole::erSupportMaterial : ExtrusionRole::erSupportMaterialInterface, interface_flow);
+                            if (interface_as_base) {
+                                fill_bridge_base_paths(
+                                    layer_ex.extrusions,
+                                    in_bridge,
+                                    support_layer_id,
+                                    support_layer.print_z,
+                                    bbox_object,
+                                    angles,
+                                    interface_flow,
+                                    support_params,
+                                    link_max_length_factor,
+                                    false,
+                                    false);
+                            } else {
+                                const double bridge_iface_density = support_params.bridge.resolved_interface_density;
+                                filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / std::max(1e-4, bridge_iface_density)));
+                                fill_expolygons_generate_paths(
+                                    layer_ex.extrusions,
+                                    union_safety_offset_ex(in_bridge),
+                                    filler, float(bridge_iface_density),
+                                    ExtrusionRole::erSupportMaterialInterface, interface_flow);
+                            }
+                            return;
+                        }
+                    }
+
                     fill_expolygons_generate_paths(
                         // Destination
                         layer_ex.extrusions,
@@ -2065,6 +2537,7 @@ void generate_support_toolpaths(
                 // For every other printer type, support z is never negative, so this
                 // matches the original "first layer at z=0" behaviour unchanged.
                 const bool is_belt_printer = std::abs(slicing_params.belt_floor_shear_factor) > EPSILON;
+                bool is_dense_base = false;
                 if (! is_belt_printer && base_layer.layer->bottom_z < EPSILON) {
                     // Base flange (the 1st layer).
                     filler = filler_first_layer;
@@ -2078,6 +2551,7 @@ void generate_support_toolpaths(
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
                     sheath  = true;
                     no_sort = true;
+                    is_dense_base = true;
                 } else if (! is_belt_printer && support_params.support_base_thickness > EPSILON &&
                            base_layer.layer->print_z <= support_params.support_base_thickness + EPSILON) {
                     // S3: Dense base-foot layers above layer 0 up to support_base_thickness.
@@ -2088,10 +2562,37 @@ void generate_support_toolpaths(
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
                     sheath  = true;
                     no_sort = true;
+                    is_dense_base = true;
                 } else if (support_params.support_style == SupportMaterialStyle::smsTreeOrganic &&
                            (config.support_base_pattern == smpNone || config.support_base_pattern == smpDefault)) {
                     tree_supports_generate_paths(base_layer.extrusions, base_layer.polygons_to_extrude(), flow, support_params);
                     done = true;
+                }
+                if (! done && ! is_dense_base && layer_bridge_polys != nullptr) {
+                    Polygons in_bridge = intersection(base_layer.polygons_to_extrude(), *layer_bridge_polys);
+                    if (! in_bridge.empty()) {
+                        Polygons out_bridge = diff(base_layer.polygons_to_extrude(), *layer_bridge_polys);
+                        if (! out_bridge.empty())
+                            fill_expolygons_with_sheath_generate_paths(
+                                base_layer.extrusions,
+                                out_bridge,
+                                filler, density,
+                                ExtrusionRole::erSupportMaterial, flow,
+                                support_params, sheath, no_sort);
+                        fill_bridge_base_paths(
+                            base_layer.extrusions,
+                            in_bridge,
+                            support_layer_id,
+                            support_layer.print_z,
+                            bbox_object,
+                            angles,
+                            flow,
+                            support_params,
+                            link_max_length_factor,
+                            sheath,
+                            no_sort);
+                        done = true;
+                    }
                 }
                 if (! done)
                     fill_expolygons_with_sheath_generate_paths(

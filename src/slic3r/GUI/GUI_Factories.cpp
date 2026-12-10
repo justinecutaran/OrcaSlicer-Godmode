@@ -127,7 +127,10 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"support_xy_distance_overhang","",43},{"support_interface_skip_height","",44},{"support_min_roof_area","",45},
                     {"support_min_area","",46},{"support_bottom_offset","",47},{"support_interface_smoothing","",48},
                     {"tree_support_collision_extra_gap","",49},{"tree_support_smoothing_factor","",50},
-                    {"tree_support_bp_diameter","",51},{"tree_support_min_height_to_model","",52},{"tree_support_max_diameter_increase_to_model","",53}
+                    {"tree_support_bp_diameter","",51},{"tree_support_min_height_to_model","",52},{"tree_support_max_diameter_increase_to_model","",53},
+                    {"support_bridge_override","",54},{"support_bridge_pattern","",55},{"support_bridge_line_spacing","",56},
+                    {"support_bridge_zigzag_amplitude","",57},{"support_bridge_interface_spacing","",58},
+                    {"support_bridge_rib_spacing","",59},{"support_bridge_rib_width","",60},{"support_bridge_rib_min_span","",61}
                     }},
     { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
                   }}

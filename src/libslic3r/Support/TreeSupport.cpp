@@ -1667,6 +1667,14 @@ void TreeSupport::generate_toolpaths()
     BeltFloorContext belt_ctx;
     const bool belt_floor_active = belt_ctx.init(m_slicing_params, *m_print_config);
 
+    // S4: Precompute projected bridge zones when bridge-specific support overrides are enabled.
+    std::vector<Polygons> projected_bridge_regions;
+    if (m_support_params.bridge.override_enabled)
+        projected_bridge_regions = collect_projected_bridge_regions_for_support_layers(*m_object, m_object->support_layers());
+    std::vector<float> bridge_angles { m_support_params.base_angle };
+    if (object_config.support_base_pattern == smpRectilinearGrid)
+        bridge_angles.push_back(m_support_params.interface_angle);
+
     // generate tree support tool paths
     tbb::parallel_for(
         tbb::blocked_range<size_t>(m_raft_layers, m_object->support_layer_count()),
@@ -1689,6 +1697,11 @@ void TreeSupport::generate_toolpaths()
                 std::shared_ptr<Fill> filler_Roof1stLayer = std::shared_ptr<Fill>(Fill::new_from_type(ipRectilinear));
                 filler_interface->set_bounding_box(bbox_object);
                 filler_Roof1stLayer->set_bounding_box(bbox_object);
+
+                const Polygons *layer_bridge_polys = (m_support_params.bridge.override_enabled &&
+                    layer_id < projected_bridge_regions.size() &&
+                    !projected_bridge_regions[layer_id].empty()) ?
+                    &projected_bridge_regions[layer_id] : nullptr;
 
                 for (auto& area_group : ts_layer->area_groups) {
                     ExPolygon& poly = *area_group.area;
@@ -1754,8 +1767,25 @@ void TreeSupport::generate_toolpaths()
 
                         Flow interface_base_flow = interface_as_base ? support_flow : interface_flow;
                         ExtrusionRole interface_role = interface_as_base ? erSupportMaterial : erSupportMaterialInterface;
-                        fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys,
-                            filler_interface.get(), fill_params, interface_role, interface_base_flow);
+                        if (layer_bridge_polys != nullptr && !interface_as_base && m_support_params.bridge.interface_spacing >= 0.0) {
+                            Polygons in_bridge = intersection(to_polygons(polys), *layer_bridge_polys);
+                            if (!in_bridge.empty()) {
+                                Polygons out_bridge = diff(to_polygons(polys), *layer_bridge_polys);
+                                if (!out_bridge.empty())
+                                    fill_expolygons_generate_paths(ts_layer->support_fills.entities, union_safety_offset_ex(out_bridge),
+                                        filler_interface.get(), fill_params, interface_role, interface_base_flow);
+                                FillParams bridge_fp = fill_params;
+                                bridge_fp.density = float(m_support_params.bridge.resolved_interface_density);
+                                fill_expolygons_generate_paths(ts_layer->support_fills.entities, union_safety_offset_ex(in_bridge),
+                                    filler_interface.get(), bridge_fp, interface_role, interface_base_flow);
+                            } else {
+                                fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys,
+                                    filler_interface.get(), fill_params, interface_role, interface_base_flow);
+                            }
+                        } else {
+                            fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys,
+                                filler_interface.get(), fill_params, interface_role, interface_base_flow);
+                        }
                     } else if (area_group.type == SupportLayer::RoofType) {
                         // roof_areas
                         bool interface_as_base = area_group.interface_as_base;
@@ -1770,8 +1800,25 @@ void TreeSupport::generate_toolpaths()
 
                         Flow interface_base_flow = interface_as_base ? support_flow : interface_flow;
                         ExtrusionRole interface_role = interface_as_base ? erSupportMaterial : erSupportMaterialInterface;
-                        fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys, filler_interface.get(), fill_params, interface_role,
-                                                       interface_base_flow);
+                        if (layer_bridge_polys != nullptr && !interface_as_base && m_support_params.bridge.interface_spacing >= 0.0) {
+                            Polygons in_bridge = intersection(to_polygons(polys), *layer_bridge_polys);
+                            if (!in_bridge.empty()) {
+                                Polygons out_bridge = diff(to_polygons(polys), *layer_bridge_polys);
+                                if (!out_bridge.empty())
+                                    fill_expolygons_generate_paths(ts_layer->support_fills.entities, union_safety_offset_ex(out_bridge),
+                                        filler_interface.get(), fill_params, interface_role, interface_base_flow);
+                                FillParams bridge_fp = fill_params;
+                                bridge_fp.density = float(m_support_params.bridge.resolved_interface_density);
+                                fill_expolygons_generate_paths(ts_layer->support_fills.entities, union_safety_offset_ex(in_bridge),
+                                    filler_interface.get(), bridge_fp, interface_role, interface_base_flow);
+                            } else {
+                                fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys, filler_interface.get(), fill_params, interface_role,
+                                                               interface_base_flow);
+                            }
+                        } else {
+                            fill_expolygons_generate_paths(ts_layer->support_fills.entities, polys, filler_interface.get(), fill_params, interface_role,
+                                                           interface_base_flow);
+                        }
                     }
                     else {
                         // base_areas
@@ -1811,8 +1858,18 @@ void TreeSupport::generate_toolpaths()
                                 // otherwise must draw 1 wall
                                 // Don't need extra walls if we have infill. Extra walls may overlap with the infills.
                                 size_t min_wall_count = offset(poly, -scale_(support_spacing * 1.5)).empty() ? 1 : 0;
-                                make_perimeter_and_infill(base_dst, poly, std::max(min_wall_count, wall_count), flow,
-                                    erSupportMaterial, filler_support.get(), support_density, false);
+                                if (layer_bridge_polys != nullptr && !intersection(loops, *layer_bridge_polys).empty()) {
+                                    Polygons in_bridge  = intersection(loops, *layer_bridge_polys);
+                                    Polygons out_bridge = diff(loops, *layer_bridge_polys);
+                                    for (const ExPolygon &ep : union_safety_offset_ex(out_bridge))
+                                        make_perimeter_and_infill(base_dst, ep, std::max(min_wall_count, wall_count), flow,
+                                            erSupportMaterial, filler_support.get(), support_density, false);
+                                    fill_bridge_base_paths(base_dst, in_bridge, layer_id, ts_layer->print_z, bbox_object,
+                                        bridge_angles, flow, m_support_params, 0.0, wall_count > 0, false);
+                                } else {
+                                    make_perimeter_and_infill(base_dst, poly, std::max(min_wall_count, wall_count), flow,
+                                        erSupportMaterial, filler_support.get(), support_density, false);
+                                }
                             }
                             else {
                                 SupportParameters support_params = m_support_params;

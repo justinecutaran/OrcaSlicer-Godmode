@@ -178,6 +178,11 @@ const std::vector<std::string>& support_island_overridable_keys()
         "support_flow_ratio",
         "support_acceleration",
         "support_jerk",
+        "support_bridge_override",
+        "support_bridge_pattern",
+        "support_bridge_line_spacing",
+        "support_bridge_zigzag_amplitude",
+        "support_bridge_interface_spacing",
     };
     return keys;
 }
@@ -203,6 +208,9 @@ const std::vector<std::string>& support_island_geometry_keys()
         "support_min_area",
         "support_bottom_offset",
         "support_interface_smoothing",
+        "support_bridge_rib_spacing",
+        "support_bridge_rib_width",
+        "support_bridge_rib_min_span",
         "tree_support_branch_angle",
         "tree_support_branch_angle_organic",
         "tree_support_angle_slow",

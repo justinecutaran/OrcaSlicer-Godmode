@@ -3721,8 +3721,12 @@ static void generate_support_areas(Print &print, TreeSupport* tree_support, cons
         }
 
         print.set_status(69, _L("Generating support"));
+        std::vector<Polygons> projected_bridge_regions;
+        if (support_params.bridge.override_enabled)
+            projected_bridge_regions = collect_projected_bridge_regions_for_support_layers(print_object, print_object.support_layers());
         generate_support_toolpaths(print_object.support_layers(), print_object.config(), support_params, print_object.slicing_parameters(),
-            raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers);
+            raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
+            projected_bridge_regions.empty() ? nullptr : &projected_bridge_regions);
 
         auto t_end = std::chrono::high_resolution_clock::now();
         BOOST_LOG_TRIVIAL(info) << "Total time of organic tree support: " << 0.001 * std::chrono::duration_cast<std::chrono::microseconds>(t_end - t_start).count() << " ms";
