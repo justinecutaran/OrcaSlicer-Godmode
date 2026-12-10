@@ -42,6 +42,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
 28. [Preserve Per-Object Overrides on Assemble (`merge(true)`)](#28-preserve-per-object-overrides-on-assemble-mergetrue)
 29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
+30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -514,6 +515,24 @@ Prevents the toolhead from leaving a connected bridge region mid-span to print s
   - `GCode::needs_retraction()` suppresses avoidable inter-strand retractions/Z-hops for travels fully inside the active bridge region's expanded safe zone (`max(2 * width, 1.0 mm)`), while keeping standard entry retractions and retractions when leaving the bridge island.
 - Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/bridge-ordering.md`.
 - Tests: `tests/fff_print/test_bridge_print_together.cpp` (`[BridgePrintTogether]`).
+
+---
+
+## 30. Configurable Support & Tree-Support Parameters (`Advanced support tuning`)
+
+Audits and exposes 14 previously hardcoded normal and tree support constants as `PrintObjectConfig` parameters (`Support → Advanced support tuning`, `comAdvanced`; also available per-object, per-plate, and in Object Table) while preserving byte-identical output at defaults:
+- **Settings (all defaults = exact prior hardcoded constants):**
+  - `support_base_thickness` (`0.0 mm`, `0–20`): solid/dense base-foot height at the build plate for both normal supports (dense bottom layers) and tree supports (trunk foot flare height + dense bottom fill).
+  - `support_base_xy_spacing_y` (`0.0 mm`, `0–50`): optional secondary-axis line spacing for normal `Rectilinear Grid` supports (`0` = match `support_base_pattern_spacing`).
+  - `tree_support_branch_split_ratio` (`100%`, `10–300%`): scales branch merge/split pacing across both Organic and Classic/Slim/Strong/Hybrid trees (`< 100%` splits lower with taller individual branches; `> 100%` stays trunked higher and splits closer to overhangs).
+  - `support_xy_distance_overhang` (`0.0 mm` = auto `min(xy, 0.5 * outer_wall_width)`), `support_interface_skip_height` (`0.3 mm`), `support_min_roof_area` (`1.0 mm²`), `support_min_area` (`0.0 mm²`), `support_bottom_offset` (`0.0 mm`), `support_interface_smoothing` (`100%` = `1.5 * spacing`; `0%` preserves sharp corners).
+  - `tree_support_collision_extra_gap` (`0.1 mm`), `tree_support_smoothing_factor` (`50%`), `tree_support_bp_diameter` (`7.5 mm`), `tree_support_min_height_to_model` (`1.0 mm`), `tree_support_max_diameter_increase_to_model` (`1.0 mm`).
+- **Architecture:**
+  - Single read point in `SupportParameters(const PrintObject&)` (`SupportParameters.hpp`) and `TreeSupportMeshGroupSettings`/`TreeSupportSettings` (`TreeSupportCommon.hpp`, included in `operator==`).
+  - Exports cross-spec key classification tables in `SupportPreset.hpp/.cpp`: `support_affecting_keys()`, `support_island_overridable_keys()`, and `support_island_geometry_keys()`.
+  - Style-aware greying in `ConfigManipulation.cpp` with clear translatable reason strings while ensuring `support_object_xy_distance` and `support_base_pattern_spacing` remain visible for normal supports.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/TreeSupportCommon.hpp`, `src/libslic3r/Support/SupportPreset.hpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/Support/SupportCommon.cpp`, `src/libslic3r/Support/TreeSupport.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/support-parameters.md`.
+- Tests: `tests/fff_print/test_support_parameters.cpp` (`[SupportParameters][support]`).
 
 ---
 

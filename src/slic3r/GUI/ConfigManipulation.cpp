@@ -1115,6 +1115,24 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     // settings specific to organic trees
     for (auto el : {"tree_support_branch_angle_organic", "tree_support_branch_distance_organic", "tree_support_branch_diameter_organic", "tree_support_angle_slow", "tree_support_tip_diameter", "tree_support_top_rate", "tree_support_branch_diameter_angle"})
         toggle_line(el, support_is_organic, -1, _L("Enable tree supports with the Organic or Default style to show this setting."));
+
+    // S3: Advanced support tuning enable/disable logic
+    for (auto el : { "support_base_thickness", "support_min_roof_area", "support_min_area", "support_bottom_offset", "support_interface_smoothing" })
+        toggle_field(el, have_support_material, -1, support_reason);
+    const bool is_normal_rectilinear_grid = have_support_material && !support_is_tree &&
+        config->opt_enum<SupportMaterialPattern>("support_base_pattern") == smpRectilinearGrid;
+    toggle_field("support_base_xy_spacing_y", is_normal_rectilinear_grid, -1,
+                 !have_support_material ? support_reason :
+                 support_is_tree ? _L("Secondary Y-axis base spacing is only used for normal supports.") :
+                                   _L("Select Rectilinear Grid as the support base pattern to edit Y-axis spacing."));
+    toggle_field("tree_support_branch_split_ratio", support_is_tree, -1,
+                 _L("Enable tree supports to edit the branch split ratio."));
+    for (auto el : { "support_xy_distance_overhang", "support_interface_skip_height",
+                     "tree_support_collision_extra_gap", "tree_support_smoothing_factor",
+                     "tree_support_bp_diameter", "tree_support_min_height_to_model",
+                     "tree_support_max_diameter_increase_to_model" })
+        toggle_field(el, support_is_organic, -1,
+                     _L("Enable tree supports with the Organic or Default style to edit this setting."));
     // ORCA: Independent support layer height is not compatible with organic tree supports,
     // as they rely on the support layers being the same as the object layers to determine where to place branches.
     toggle_line("independent_support_layer_height", have_support_material && !support_is_organic, -1,

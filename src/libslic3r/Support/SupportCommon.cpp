@@ -228,23 +228,26 @@ std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interfa
         interface_layers.assign(intermediate_layers.size(), nullptr);
         if (support_params.has_base_interfaces())
             base_interface_layers.assign(intermediate_layers.size(), nullptr);
-        const auto smoothing_distance    = support_params.support_material_interface_flow.scaled_spacing() * 1.5;
+        const auto smoothing_distance    = support_params.support_material_interface_flow.scaled_spacing() * 1.5 * support_params.interface_smoothing_ratio;
         // ORCA: use top/bottom interface densities for smoothing.
         const auto minimum_island_radius_top = support_params.support_material_interface_flow.scaled_spacing() / support_params.top_interface_density;
         const auto minimum_island_radius_bottom = support_params.support_material_interface_flow.scaled_spacing() / support_params.bottom_interface_density;
         const auto closing_distance      = smoothing_distance; // scaled<float>(config.support_material_closing_radius.value);
+        const auto bottom_offset_scaled  = scaled<float>(support_params.bottom_offset);
         // Insert a new layer into base_interface_layers, if intersection with base exists.
         // ORCA: regularize top and bottom interfaces with separate minimum island radii.
-        auto insert_layer = [&layer_storage, smooth_supports, closing_distance, smoothing_distance, minimum_island_radius_top, minimum_island_radius_bottom](
+        auto insert_layer = [&layer_storage, smooth_supports, closing_distance, smoothing_distance, minimum_island_radius_top, minimum_island_radius_bottom, bottom_offset_scaled](
                 SupportGeneratorLayer &intermediate_layer, Polygons &bottom, Polygons &&top, SupportGeneratorLayer *top_interface_layer,
                 const Polygons *subtract, SupporLayerType type) -> SupportGeneratorLayer* {
             bool has_top_interface = top_interface_layer && ! top_interface_layer->polygons.empty();
             assert(! bottom.empty() || ! top.empty() || has_top_interface);
+            if (!bottom.empty() && std::abs(bottom_offset_scaled) > EPSILON)
+                bottom = offset(std::move(bottom), bottom_offset_scaled, SUPPORT_SURFACES_OFFSET_PARAMETERS);
             // ORCA: regularize interfaces using the top/bottom radii.
             auto regularize = [&](Polygons polys, coordf_t minimum_island_radius) -> Polygons {
                 if (polys.empty())
                     return polys;
-                return smooth_supports ?
+                return (smooth_supports && smoothing_distance > EPSILON) ?
                     smooth_outward(closing(std::move(polys), closing_distance + minimum_island_radius, closing_distance, SUPPORT_SURFACES_OFFSET_PARAMETERS), smoothing_distance) :
                     union_safety_offset(std::move(polys));
             };
@@ -1758,8 +1761,8 @@ void generate_support_toolpaths(
         size_t idx_layer_base_interface   = size_t(-1);
         const auto fill_type_first_layer  = ipRectilinear;
         auto filler_interface       = std::unique_ptr<Fill>(Fill::new_from_type(support_params.contact_fill_pattern));
-        // Filler for the 1st layer interface, if different from filler_interface.
-        auto filler_first_layer_ptr = std::unique_ptr<Fill>(range.begin() == 0 && support_params.contact_fill_pattern != fill_type_first_layer ? Fill::new_from_type(fill_type_first_layer) : nullptr);
+        // Filler for the 1st layer interface (and optional S3 support_base_thickness dense base layers), if different from filler_interface.
+        auto filler_first_layer_ptr = std::unique_ptr<Fill>((range.begin() == 0 || support_params.support_base_thickness > EPSILON) && support_params.contact_fill_pattern != fill_type_first_layer ? Fill::new_from_type(fill_type_first_layer) : nullptr);
         // Pointer to the 1st layer interface filler.
         auto filler_first_layer     = filler_first_layer_ptr ? filler_first_layer_ptr.get() : filler_interface.get();
         // Filler for the 1st layer interface, if different from filler_interface.
@@ -1775,6 +1778,10 @@ void generate_support_toolpaths(
         auto filler_base_interface  = std::unique_ptr<Fill>(base_interface_layers.empty() ? nullptr :
             Fill::new_from_type(base_interface_density > 0.95 || support_params.with_sheath ? ipRectilinear : ipSupportBase));
         auto filler_support         = std::unique_ptr<Fill>(Fill::new_from_type(support_params.base_fill_pattern));
+        // Secondary-axis filler when support_base_xy_spacing_y produces full-density (>95%) fill while primary axis uses ipSupportBase.
+        auto filler_support_y       = std::unique_ptr<Fill>(
+            support_params.has_custom_spacing_y && support_params.base_fill_pattern == ipSupportBase && support_params.support_density_y > 0.95 ?
+            Fill::new_from_type(ipRectilinear) : nullptr);
         filler_interface->set_bounding_box(bbox_object);
         if (filler_first_layer_ptr)
             filler_first_layer_ptr->set_bounding_box(bbox_object);
@@ -1783,6 +1790,8 @@ void generate_support_toolpaths(
         if (filler_base_interface)
             filler_base_interface->set_bounding_box(bbox_object);
         filler_support->set_bounding_box(bbox_object);
+        if (filler_support_y)
+            filler_support_y->set_bounding_box(bbox_object);
         for (size_t support_layer_id = range.begin(); support_layer_id < range.end(); ++ support_layer_id)
         {
             SupportLayer &support_layer = *support_layers[support_layer_id];
@@ -1934,9 +1943,13 @@ void generate_support_toolpaths(
                                 support_params.raft_interface_angle(support_layer.interface_id()) :
                                 support_interface_angle;
                     // ORCA: pick density based on interface type.
+                    const bool interface_base_y = interface_as_base && support_params.has_custom_spacing_y &&
+                        angles.size() > 1 && (support_layer_id % angles.size()) == 1;
                     double density = raft_contact ? support_params.raft_interface_density :
-                        interface_as_base ? support_params.support_density :
+                        interface_as_base ? (interface_base_y ? support_params.support_density_y : support_params.support_density) :
                         bottom_interface ? support_params.bottom_interface_density : support_params.top_interface_density;
+                    if (interface_base_y && filler_support_y && filler == filler_interface.get() && support_params.contact_fill_pattern == ipSupportBase)
+                        filler = filler_support_y.get();
                     filler->spacing = raft_contact ? support_params.raft_interface_flow.spacing() :
                         interface_as_base ? support_params.support_material_flow.spacing() : support_params.support_material_interface_flow.spacing();
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
@@ -2020,15 +2033,28 @@ void generate_support_toolpaths(
 
             // Base support or flange.
             if (! base_layer.empty() && ! base_layer.polygons_to_extrude().empty()) {
-                Fill             *filler          = filler_support.get();
+                // Optional minimum support area filter for non-organic supports (organic filters in TreeSupport3D).
+                if (support_params.min_support_area > 0.0 && support_params.support_style != SupportMaterialStyle::smsTreeOrganic) {
+                    const double min_area_scaled = scaled<double>(scaled<double>(support_params.min_support_area));
+                    Polygons filtered;
+                    filtered.reserve(base_layer.polygons_to_extrude().size());
+                    for (const Polygon &p : base_layer.polygons_to_extrude())
+                        if (std::abs(p.area()) >= min_area_scaled)
+                            filtered.push_back(p);
+                    base_layer.set_polygons_to_extrude(std::move(filtered));
+                }
+            }
+            if (! base_layer.empty() && ! base_layer.polygons_to_extrude().empty()) {
+                const bool use_y_axis_spacing = support_params.has_custom_spacing_y && angles.size() > 1 && (support_layer_id % angles.size()) == 1;
+                Fill             *filler          = (use_y_axis_spacing && filler_support_y) ? filler_support_y.get() : filler_support.get();
                 filler->angle = angles[support_layer_id % angles.size()];
                 // We don't use $base_flow->spacing because we need a constant spacing
                 // value that guarantees that all layers are correctly aligned.
                 assert(! base_layer.layer->bridging);
                 auto flow = support_params.support_material_flow.with_height(float(base_layer.layer->height));
                 filler->spacing = support_params.support_material_flow.spacing();
-                filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / support_params.support_density));
-                float density = float(support_params.support_density);
+                float density = float(use_y_axis_spacing ? support_params.support_density_y : support_params.support_density);
+                filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
                 bool  sheath  = support_params.with_sheath;
                 bool  no_sort = false;
                 bool  done    = false;
@@ -2048,6 +2074,16 @@ void generate_support_toolpaths(
                     // use the proper spacing for first layer as we don't need to align
                     // its pattern to the other layers
                     //FIXME When paralellizing, each thread shall have its own copy of the fillers.
+                    filler->spacing = flow.spacing();
+                    filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
+                    sheath  = true;
+                    no_sort = true;
+                } else if (! is_belt_printer && support_params.support_base_thickness > EPSILON &&
+                           base_layer.layer->print_z <= support_params.support_base_thickness + EPSILON) {
+                    // S3: Dense base-foot layers above layer 0 up to support_base_thickness.
+                    filler = filler_first_layer;
+                    filler->angle = (support_layer_id & 1) ? support_params.base_angle : support_params.interface_angle;
+                    density = float(config.raft_first_layer_density.value * 0.01);
                     filler->spacing = flow.spacing();
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
                     sheath  = true;

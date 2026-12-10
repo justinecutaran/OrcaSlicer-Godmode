@@ -88,13 +88,19 @@ struct TreeSupportMeshGroupSettings {
         this->support_xy_distance       = scaled<coord_t>(config.support_object_xy_distance.value);
         this->support_xy_distance_1st_layer = scaled<coord_t>(config.support_object_first_layer_gap.value);
         // Separation of interfaces, it is likely smaller than support_xy_distance.
-        this->support_xy_distance_overhang = std::min(this->support_xy_distance, scaled<coord_t>(0.5 * external_perimeter_width));
+        this->support_xy_distance_overhang = config.support_xy_distance_overhang.value > 0.0 ?
+            scaled<coord_t>(config.support_xy_distance_overhang.value) :
+            std::min(this->support_xy_distance, scaled<coord_t>(0.5 * external_perimeter_width));
         this->support_top_distance      = scaled<coord_t>(slicing_params.gap_support_object);
         this->support_bottom_distance   = scaled<coord_t>(slicing_params.gap_object_support);
+        this->support_interface_skip_height = scaled<coord_t>(config.support_interface_skip_height.value);
         this->support_roof_enable       = config.support_interface_top_layers.value > 0;
         this->support_roof_layers       = config.support_interface_top_layers.value;
         this->support_floor_enable      = bottom_interface_layers > 0;
         this->support_floor_layers      = bottom_interface_layers;
+        this->minimum_roof_area         = scaled<double>(scaled<double>(std::max(0.0, double(config.support_min_roof_area.value))));
+        this->minimum_support_area      = scaled<double>(scaled<double>(std::max(0.0, double(config.support_min_area.value))));
+        this->support_bottom_offset     = scaled<coord_t>(config.support_bottom_offset.value);
         this->support_roof_pattern      = config.support_interface_pattern;
         this->support_pattern           = config.support_base_pattern;
         this->support_line_spacing      = scaled<coord_t>(config.support_base_pattern_spacing.value);
@@ -108,6 +114,14 @@ struct TreeSupportMeshGroupSettings {
         this->support_tree_top_rate       = config.tree_support_top_rate.value; // percent
     //    this->support_tree_tip_diameter = this->support_line_width;
         this->support_tree_tip_diameter = std::clamp(scaled<coord_t>(config.tree_support_tip_diameter.value), (coord_t)0, this->support_tree_branch_diameter);
+        // --- S3: Advanced tree support tuning ---
+        this->support_base_thickness            = scaled<coord_t>(std::max(0.0, double(config.support_base_thickness.value)));
+        this->support_tree_branch_split_ratio   = std::clamp(config.tree_support_branch_split_ratio.value * 0.01, 0.1, 3.0);
+        this->support_tree_collision_extra_gap  = std::max(0.0, double(config.tree_support_collision_extra_gap.value));
+        this->support_tree_smoothing_factor     = std::clamp(config.tree_support_smoothing_factor.value * 0.01, 0.0, 1.0);
+        this->support_tree_bp_diameter          = scaled<coord_t>(std::max(0.0, double(config.tree_support_bp_diameter.value)));
+        this->support_tree_min_height_to_model  = scaled<coord_t>(std::max(0.0, double(config.tree_support_min_height_to_model.value)));
+        this->support_tree_max_diameter_increase_by_merges_when_support_to_model = scaled<coord_t>(std::max(0.0, double(config.tree_support_max_diameter_increase_to_model.value)));
     }
 
 /*********************************************************************/
@@ -205,7 +219,7 @@ struct TreeSupportMeshGroupSettings {
     coord_t                         support_roof_line_distance              { scaled<coord_t>(0.4) };
     // Minimum Support Area
     // Minimum area size for support polygons. Polygons which have an area smaller than this value will not be generated.
-    coord_t                         minimum_support_area                    { scaled<coord_t>(0.) };
+    double                          minimum_support_area                    { 0. };
     // Minimum Support Floor Area
     // Minimum area size for the floors of the support. Polygons which have an area smaller than this value will be printed as normal support.
     coord_t                         minimum_bottom_area                     { scaled<coord_t>(1.0) };
@@ -270,6 +284,12 @@ struct TreeSupportMeshGroupSettings {
     // minimum: min_wall_line_width, minimum warning: min_wall_line_width+0.05, maximum_value: support_tree_branch_diameter, value: support_line_width
     coord_t                         support_tree_tip_diameter               { scaled<coord_t>(0.4) };
 
+    // --- S3: Advanced tree support tuning ---
+    coord_t                         support_base_thickness                  { 0 };
+    double                          support_tree_branch_split_ratio         { 1.0 };
+    double                          support_tree_collision_extra_gap        { 0.1 };
+    double                          support_tree_smoothing_factor           { 0.5 };
+
     // Support Interface Priority
     // How support interface and support will interact when they overlap. Currently only implemented for support roof.
     //enum                           support_interface_priority { support_lines_overwrite_interface_area };
@@ -316,12 +336,30 @@ public:
           resolution(mesh_group_settings.resolution),
           support_roof_line_distance(mesh_group_settings.support_roof_line_distance), // in the end the actual infill has to be calculated to subtract interface from support areas according to interface_preference.
           settings(mesh_group_settings),
-          min_feature_size(mesh_group_settings.min_feature_size)
+          min_feature_size(mesh_group_settings.min_feature_size),
+          support_base_thickness(mesh_group_settings.support_base_thickness),
+          branch_split_ratio(mesh_group_settings.support_tree_branch_split_ratio),
+          collision_extra_gap(mesh_group_settings.support_tree_collision_extra_gap),
+          smoothing_factor(mesh_group_settings.support_tree_smoothing_factor)
     {
         // At least one tip layer must be defined.
         assert(tip_layers > 0);
-    
+
+        if (std::abs(branch_split_ratio - 1.0) > EPSILON) {
+            const coord_t min_slow = std::max<coord_t>(1, maximum_move_distance_slow / 10);
+            maximum_move_distance_slow = std::clamp<coord_t>(
+                coord_t(std::round(double(maximum_move_distance_slow) * branch_split_ratio)),
+                min_slow, maximum_move_distance);
+        }
+
         layer_start_bp_radius = (bp_radius - branch_radius) / bp_radius_increase_per_layer;
+        if (support_base_thickness > 0 && layer_height > 0) {
+            const LayerIndex min_bp_layers = LayerIndex(std::ceil(double(support_base_thickness) / double(layer_height)));
+            if (min_bp_layers > layer_start_bp_radius) {
+                layer_start_bp_radius = min_bp_layers;
+                bp_radius = std::max(bp_radius, coord_t(branch_radius + layer_start_bp_radius * bp_radius_increase_per_layer));
+            }
+        }
     
         if (TreeSupportSettings::zero_top_z_gap) {
             // safeOffsetInc can only work in steps of the size xy_min_distance in the worst case => xy_min_distance has to be a bit larger than 0 in this worst case and should be large enough for performance to not suffer extremely
@@ -514,6 +552,12 @@ public:
      */
     coord_t min_feature_size;
 
+    // --- S3: Advanced tree support tuning ---
+    coord_t support_base_thickness { 0 };
+    double  branch_split_ratio     { 1.0 };
+    double  collision_extra_gap    { 0.1 };
+    double  smoothing_factor       { 0.5 };
+
     // Extra raft layers below the object.
     std::vector<coordf_t> raft_layers;
 
@@ -532,6 +576,13 @@ public:
                increase_radius_until_radius == other.increase_radius_until_radius && support_bottom_layers == other.support_bottom_layers && layer_height == other.layer_height && z_distance_top_layers == other.z_distance_top_layers && resolution == other.resolution && // Infill generation depends on deviation and resolution.
                support_roof_line_distance == other.support_roof_line_distance && interface_preference == other.interface_preference
                && min_feature_size == other.min_feature_size // interface_preference should be identical to ensure the tree will correctly interact with the roof.
+               && support_base_thickness == other.support_base_thickness
+               && branch_split_ratio == other.branch_split_ratio
+               && collision_extra_gap == other.collision_extra_gap
+               && smoothing_factor == other.smoothing_factor
+               && settings.minimum_roof_area == other.settings.minimum_roof_area
+               && settings.minimum_support_area == other.settings.minimum_support_area
+               && settings.support_interface_skip_height == other.settings.support_interface_skip_height
                // The infill class now wants the settings object and reads a lot of settings, and as the infill class is used to calculate support roof lines for interface-preference. Not all of these may be required to be identical, but as I am not sure, better safe than sorry
 #if 0
                 && (interface_preference == InterfacePreference::InterfaceAreaOverwritesSupport || interface_preference == InterfacePreference::SupportAreaOverwritesInterface

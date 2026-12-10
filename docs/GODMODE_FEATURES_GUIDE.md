@@ -62,6 +62,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
   28. [Preserve Per-Object Overrides on Assemble](#28-preserve-per-object-overrides-on-assemble)
   29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
+  30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
 
 ---
 
@@ -505,6 +506,33 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 - Unnecessary retractions and Z-hops between adjacent strands of the same bridge are suppressed while standard retractions are preserved when entering or leaving a bridge island.
 - Preserves sparse-before-bridge ordering when `unsupported_wall_last` or narrow bridge-sliver filters are active, and produces byte-identical G-code when disabled.  
 *(Full design doc: [`docs/HLSD/bridge-ordering.md`](HLSD/bridge-ordering.md))*
+
+---
+
+### 30. Configurable Support & Tree-Support Parameters (`Advanced support tuning`)
+
+**Problem solved:** Normal and tree support generators previously hardcoded key parameters such as dense base-foot thickness, secondary-axis grid spacing, tree branch split timing, interface smoothing, overhang XY clearances, minimum areas, and relaxation smoothing—forcing compromises on tricky overhangs or tall slender trees.
+
+#### Settings (`Support → Advanced support tuning`, `comAdvanced`; also available per-object & per-plate)
+| UI Label | Config Key | Stock Default | Range | Purpose |
+|---|---|---|---|---|
+| **Support base foot thickness** | `support_base_thickness` | `0.0 mm` | `0 – 20 mm` | Solid/dense base-foot height at the build plate for normal supports (dense bottom layers) and tree supports (trunk foot flare + dense base). |
+| **Base pattern spacing (Y axis)** | `support_base_xy_spacing_y` | `0.0 mm` | `0 – 50 mm` | Optional secondary-axis spacing for normal `Rectilinear Grid` supports (`0` = match primary spacing). |
+| **Tree branch split ratio** | `tree_support_branch_split_ratio` | `100%` | `10 – 300%` | Controls branch split height across Organic and Classic/Slim/Strong/Hybrid trees (`<100%` splits lower with taller individual branches; `>100%` stays trunked higher). |
+| **Support XY distance at overhangs** | `support_xy_distance_overhang` | `0.0 mm` (auto) | `0 – 20 mm` | Minimum XY clearance from overhangs (`0` = stock `min(xy, 0.5 * outer_wall_width)`). |
+| **Interface clipping step height** | `support_interface_skip_height` | `0.3 mm` | `0 – 5 mm` | Vertical sampling step when clipping interface layers against the model. |
+| **Minimum support roof area** | `support_min_roof_area` | `1.0 mm²` | `0 – 1000 mm²` | Minimum polygon area for top support roof islands. |
+| **Minimum support area** | `support_min_area` | `0.0 mm²` | `0 – 1000 mm²` | Filters out support islands smaller than this area (`0` = disabled). |
+| **Bottom interface horizontal offset** | `support_bottom_offset` | `0.0 mm` | `-10 – 20 mm` | Horizontal expansion/contraction applied to bottom support interface floors. |
+| **Support interface smoothing** | `support_interface_smoothing` | `100%` | `0 – 300%` | Scales interface closing/outward smoothing relative to `1.5 × spacing` (`0%` disables smoothing to preserve sharp corners). |
+| **Tree collision avoidance extra gap** | `tree_support_collision_extra_gap` | `0.1 mm` | `0 – 5 mm` | Extra clearance added when nudging organic tree branches away from model collisions. |
+| **Tree branch smoothing factor** | `tree_support_smoothing_factor` | `50%` | `0 – 100%` | Laplacian smoothing blend weight per relaxation iteration for organic tree branches. |
+| **Tree trunk build-plate diameter** | `tree_support_bp_diameter` | `7.5 mm` | `0 – 50 mm` | Target build-plate flare diameter for organic tree trunks. |
+| **Tree min branch height on model** | `tree_support_min_height_to_model` | `1.0 mm` | `0 – 20 mm` | Minimum height for an organic tree branch resting on the model. |
+| **Tree max diameter increase on model** | `tree_support_max_diameter_increase_to_model` | `1.0 mm` | `0 – 20 mm` | Maximum diameter growth allowed when merging build-plate branches into model-resting branches. |
+
+**Backward compatibility:** Every setting defaults to its exact prior hardcoded constant, producing byte-identical support polygons and G-code when unchanged.  
+*(Full audit & design doc: [`docs/HLSD/support-parameters.md`](HLSD/support-parameters.md))*
 
 ---
 

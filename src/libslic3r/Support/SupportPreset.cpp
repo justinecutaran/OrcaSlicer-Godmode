@@ -161,4 +161,123 @@ void reset_support_preset_on_config(DynamicPrintConfig &dst)
     dst.set_key_value("dont_slow_down_support", new ConfigOptionBool(false));
 }
 
+const std::vector<std::string>& support_island_overridable_keys()
+{
+    static const std::vector<std::string> keys = {
+        "support_base_pattern",
+        "support_base_pattern_spacing",
+        "support_base_xy_spacing_y",
+        "support_interface_pattern",
+        "support_interface_spacing",
+        "support_bottom_interface_spacing",
+        "support_speed",
+        "support_interface_speed",
+        "small_support_perimeter_speed",
+        "small_support_perimeter_threshold",
+        "support_line_width",
+        "support_flow_ratio",
+        "support_acceleration",
+        "support_jerk",
+    };
+    return keys;
+}
+
+const std::vector<std::string>& support_island_geometry_keys()
+{
+    static const std::vector<std::string> keys = {
+        "support_type",
+        "support_style",
+        "support_on_build_plate_only",
+        "support_threshold_angle",
+        "support_object_xy_distance",
+        "support_object_first_layer_gap",
+        "support_xy_distance_overhang",
+        "support_top_z_distance",
+        "support_bottom_z_distance",
+        "support_interface_top_layers",
+        "support_interface_bottom_layers",
+        "support_expansion",
+        "support_base_thickness",
+        "support_interface_skip_height",
+        "support_min_roof_area",
+        "support_min_area",
+        "support_bottom_offset",
+        "support_interface_smoothing",
+        "tree_support_branch_angle",
+        "tree_support_branch_angle_organic",
+        "tree_support_angle_slow",
+        "tree_support_branch_distance",
+        "tree_support_branch_distance_organic",
+        "tree_support_top_rate",
+        "tree_support_tip_diameter",
+        "tree_support_branch_diameter",
+        "tree_support_branch_diameter_organic",
+        "tree_support_branch_diameter_angle",
+        "tree_support_wall_count",
+        "tree_support_auto_brim",
+        "tree_support_brim_width",
+        "tree_support_with_infill",
+        "tree_support_branch_split_ratio",
+        "tree_support_collision_extra_gap",
+        "tree_support_smoothing_factor",
+        "tree_support_bp_diameter",
+        "tree_support_min_height_to_model",
+        "tree_support_max_diameter_increase_to_model",
+    };
+    return keys;
+}
+
+const std::vector<std::string>& support_affecting_keys()
+{
+    static const std::vector<std::string> keys = []() {
+        std::vector<std::string> out = {
+            "enable_support",
+            "support_angle",
+            "support_threshold_overlap",
+            "support_critical_regions_only",
+            "support_remove_small_overhang",
+            "support_interface_loop_pattern",
+            "support_interface_not_for_body",
+            "support_filament",
+            "support_interface_filament",
+            "support_ironing",
+            "support_ironing_pattern",
+            "support_ironing_flow",
+            "support_ironing_spacing",
+            "bridge_no_support",
+            "max_bridge_length",
+            "independent_support_layer_height",
+            "enforce_support_layers",
+            "raft_layers",
+            "raft_contact_distance",
+            "raft_expansion",
+            "raft_first_layer_density",
+            "raft_first_layer_expansion",
+            "raft_corner_radius",
+            "raft_circular",
+            "raft_first_layer_relief",
+            "raft_first_layer_relief_margin",
+            "raft_first_layer_relief_slot_width",
+            "raft_contact_style",
+            "raft_strut_width",
+            "raft_strut_spacing",
+            "combine_overlapping_supports",
+            "support_process_preset",
+            "support_process_preset_scope",
+            "support_interface_acceleration",
+            "support_max_volumetric_speed",
+            "dont_slow_down_support",
+        };
+        auto append_unique = [&out](const std::vector<std::string> &src) {
+            for (const std::string &k : src)
+                if (std::find(out.begin(), out.end(), k) == out.end())
+                    out.push_back(k);
+        };
+        append_unique(support_island_overridable_keys());
+        append_unique(support_island_geometry_keys());
+        return out;
+    }();
+    return keys;
+}
+
 } // namespace Slic3r

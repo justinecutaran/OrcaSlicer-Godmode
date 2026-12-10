@@ -1776,18 +1776,21 @@ void TreeSupport::generate_toolpaths()
                     else {
                         // base_areas
                         bool support_base_on_bed = (layer_id == 0 && m_raft_layers == 0 && !belt_floor_active);
+                        bool support_dense_foot  = !belt_floor_active &&
+                            (layer_id == 0 || (m_support_params.support_base_thickness > EPSILON &&
+                                               ts_layer->print_z <= m_support_params.support_base_thickness + EPSILON));
                         Flow flow = support_base_on_bed ? m_support_params.first_layer_flow : support_flow;
                         bool need_infill = with_infill;
                         if(m_object_config->support_base_pattern==smpDefault)
                             need_infill &= area_group.need_infill;
-                        // Orca: Use rectilinear for support base on the bed
-                        const InfillPattern base_fill_pattern = support_base_on_bed ? ipRectilinear : m_support_params.base_fill_pattern;
+                        // Orca: Use rectilinear for support base on the bed (and optional S3 dense base foot)
+                        const InfillPattern base_fill_pattern = (support_base_on_bed || support_dense_foot) ? ipRectilinear : m_support_params.base_fill_pattern;
                         std::shared_ptr<Fill> filler_support = std::shared_ptr<Fill>(Fill::new_from_type(base_fill_pattern));
                         filler_support->set_bounding_box(bbox_object);
 
                         filler_support->spacing =
-                            support_base_on_bed ?
-                            flow.spacing() : // Orca: On the bed-contacting support base layer, use first-layer flow spacing directly.
+                            (support_base_on_bed || support_dense_foot) ?
+                            flow.spacing() : // Orca: On the bed-contacting support base layer, use flow spacing directly.
                             support_spacing * support_density; // constant spacing to align support infill lines
                         filler_support->angle = Geometry::deg2rad(object_config.support_angle.value);
 
@@ -1796,7 +1799,7 @@ void TreeSupport::generate_toolpaths()
                         std::unique_ptr<ExtrusionEntityCollection> base_eec = std::make_unique<ExtrusionEntityCollection>();
                         base_eec->no_sort = true;
                         ExtrusionEntitiesPtr &base_dst = base_eec->entities;
-                        if (layer_id == 0 && !belt_floor_active) {
+                        if (support_dense_foot) {
                             float density = float(m_object_config->raft_first_layer_density.value * 0.01);
                             fill_expolygons_with_sheath_generate_paths(base_dst, loops, filler_support.get(), density, erSupportMaterial, flow,
                                                                        m_support_params, true, false);
@@ -2878,7 +2881,10 @@ void TreeSupport::drop_nodes()
     const bool has_belt_floor = std::abs(m_slicing_params.belt_floor_shear_factor) > EPSILON;
     const size_t bottom_interface_layers = number_of_support_interface_bottom_layers(config);
     SupportNode::diameter_angle_scale_factor = diameter_angle_scale_factor;
-    float        DO_NOT_MOVER_UNDER_MM       = is_slim ? 0 : 5;                     // do not move contact points under 5mm
+    const double split_ratio = m_support_params.tree_support_branch_split_ratio;
+    const bool   has_custom_split = std::abs(split_ratio - 1.0) > EPSILON;
+    const double merge_dist_sq_scale = has_custom_split ? std::clamp(split_ratio * split_ratio, 0.04, 9.0) : 1.0;
+    float        DO_NOT_MOVER_UNDER_MM       = is_slim ? 0 : (has_custom_split ? float(5.0 / split_ratio) : 5.f); // do not move contact points under 5mm (scaled by branch split ratio)
 
     auto get_max_move_dist = [this, tan_angle, support_extrusion_width](const SupportNode *node, int power = 1) {
         if (node->max_move_dist == 0) {
@@ -3088,7 +3094,7 @@ void TreeSupport::drop_nodes()
                             neighbour_node->valid = false;
                         }
                     }
-                } else if (neighbours.size() == 1 && vsize2_with_unscale(neighbours[0] - node.position) < get_max_move_dist(p_node, 2) &&
+                } else if (neighbours.size() == 1 && vsize2_with_unscale(neighbours[0] - node.position) < get_max_move_dist(p_node, 2) * merge_dist_sq_scale &&
                            mst.adjacent_nodes(neighbours[0]).size() == 1 &&
                            nodes_this_part[neighbours[0]]->type!=ePolygon) // We have just two nodes left, and they're very close, and the only neighbor is not ePolygon
                 {
@@ -3138,7 +3144,7 @@ void TreeSupport::drop_nodes()
                     //Remove all neighbours that are too close and merge them into this node.
                     for (const Point& neighbour : neighbours)
                     {
-                        if (vsize2_with_unscale(neighbour - node.position) < get_max_move_dist(&node,2))
+                        if (vsize2_with_unscale(neighbour - node.position) < get_max_move_dist(&node,2) * merge_dist_sq_scale)
                         {
                             SupportNode* neighbour_node = nodes_this_part[neighbour];
                             if (neighbour_node->type == ePolygon) continue;
@@ -3271,6 +3277,8 @@ void TreeSupport::drop_nodes()
                         coordf_t branch_bottom_radius = calc_radius(node.dist_mm_to_top + node.print_z);
                         coordf_t neighbour_bottom_radius = calc_radius(neighbour_node->dist_mm_to_top + neighbour_node->print_z);
                         double max_converge_distance = tan_angle * (p_node->print_z - DO_NOT_MOVER_UNDER_MM) + std::max(branch_bottom_radius, neighbour_bottom_radius);
+                        if (has_custom_split)
+                            max_converge_distance *= split_ratio;
                         if (dist2_to_neighbor > max_converge_distance * max_converge_distance) continue;
 
                         if (is_line_cut_by_contour(node.position, neighbour)) continue;
@@ -3809,8 +3817,9 @@ void TreeSupport::generate_contact_points()
                     overhangs_regular = ExPolygons{overhang_part};
                 }
 
+                const double min_roof_area_scaled = scaled<double>(scaled<double>(m_support_params.min_roof_area));
                 for (auto &overhang : overhangs_regular) {
-                    bool add_interface = area(overhang) > minimum_roof_area && !is_sharp_tail;
+                    bool add_interface = area(overhang) > min_roof_area_scaled && !is_sharp_tail;
                     BoundingBox overhang_bounds = get_extents(overhang);
                     double      radius          = std::clamp(unscale_(overhang_bounds.radius()), MIN_BRANCH_RADIUS, base_radius);
                     // add supports at corners for both auto and manual overhangs, github #2008

@@ -220,6 +220,27 @@ struct SupportParameters {
                 support_style = smsGrid;
             }
         }
+
+        // --- S3: Advanced support tuning ---
+        this->support_base_thickness = std::max(0.0, double(object_config.support_base_thickness.value));
+        this->has_custom_spacing_y = object_config.support_base_xy_spacing_y.value > 0.0;
+        this->support_spacing_y = this->has_custom_spacing_y ?
+            (object_config.support_base_xy_spacing_y.value + this->support_material_flow.spacing()) :
+            this->support_spacing;
+        this->support_density_y = this->has_custom_spacing_y ?
+            std::min(1., this->support_material_flow.spacing() / this->support_spacing_y) :
+            this->support_density;
+        this->tree_support_branch_split_ratio = std::clamp(object_config.tree_support_branch_split_ratio.value * 0.01, 0.1, 3.0);
+        this->xy_distance_overhang = object_config.support_xy_distance_overhang.value > 0.0 ?
+            double(object_config.support_xy_distance_overhang.value) :
+            std::min(this->gap_xy, 0.5 * external_perimeter_width);
+        this->interface_skip_height = std::max(0.0, double(object_config.support_interface_skip_height.value));
+        this->min_roof_area = std::max(0.0, double(object_config.support_min_roof_area.value));
+        this->min_support_area = std::max(0.0, double(object_config.support_min_area.value));
+        this->bottom_offset = double(object_config.support_bottom_offset.value);
+        this->interface_smoothing_ratio = std::max(0.0, object_config.support_interface_smoothing.value * 0.01);
+        this->tree_collision_extra_gap = std::max(0.0, double(object_config.tree_support_collision_extra_gap.value));
+        this->tree_smoothing_factor = std::clamp(object_config.tree_support_smoothing_factor.value * 0.01, 0.0, 1.0);
     }
     // Zero-gap interface flags for top / bottom contact.
     bool                    zero_gap_interface_top;
@@ -334,6 +355,21 @@ struct SupportParameters {
     Flow          ironing_flow; // Flow at the interface ironing.
     InfillPattern ironing_pattern;
     float         ironing_spacing;
+
+    // --- S3: Advanced support tuning ---
+    coordf_t      support_base_thickness          { 0.0 };
+    bool          has_custom_spacing_y            { false };
+    coordf_t      support_spacing_y               { 0.0 };
+    coordf_t      support_density_y               { 0.0 };
+    double        tree_support_branch_split_ratio { 1.0 };
+    coordf_t      xy_distance_overhang            { 0.0 };
+    coordf_t      interface_skip_height           { 0.3 };
+    double        min_roof_area                   { 1.0 };
+    double        min_support_area                { 0.0 };
+    coordf_t      bottom_offset                   { 0.0 };
+    double        interface_smoothing_ratio       { 1.0 };
+    double        tree_collision_extra_gap        { 0.1 };
+    double        tree_smoothing_factor           { 0.5 };
 };
 
 } // namespace Slic3r

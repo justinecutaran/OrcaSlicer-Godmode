@@ -2165,6 +2165,13 @@ static bool merge_influence_areas_two_elements(
     if (merging_gracious_and_non_gracious || merging_min_and_regular_xy)
         return false;
 
+    // S3: tree_support_branch_split_ratio < 1.0 delays branch merging closer to the build plate (taller individual branches).
+    if (config.branch_split_ratio < 1.0 - EPSILON) {
+        const size_t min_merge_dtt = size_t(std::round((1.0 - config.branch_split_ratio) * std::max<double>(double(config.tip_layers) * 2.0, 20.0)));
+        if (std::min(dst.state.distance_to_top, src.state.distance_to_top) < min_merge_dtt)
+            return false;
+    }
+
     const bool dst_radius_bigger = support_element_collision_radius(config, dst.state) > support_element_collision_radius(config, src.state);
     const SupportElementMerging &smaller_rad = dst_radius_bigger ? src : dst;
     const SupportElementMerging &bigger_rad  = dst_radius_bigger ? dst : src;
@@ -2517,6 +2524,8 @@ static void create_layer_pathing(const TreeModelVolumes &volumes, const TreeSupp
 
     // Ensures at least one merge operation per 3mm height, 50 layers, 1 mm movement of slow speed or 5mm movement of fast speed (whatever is lowest). Values were guessed.
     size_t max_merge_every_x_layers = std::min(std::min(5000 / (std::max(config.maximum_move_distance, coord_t(100))), 1000 / std::max(config.maximum_move_distance_slow, coord_t(20))), 3000 / config.layer_height);
+    if (config.branch_split_ratio > 1.0 + EPSILON)
+        max_merge_every_x_layers = 1;
     size_t merge_every_x_layers = 1;
     // Calculate the influence areas for each layer below (Top down)
     // This is done by first increasing the influence area by the allowed movement distance, and merging them with other influence areas if possible
@@ -3207,10 +3216,11 @@ static void organic_smooth_branches_avoid_collisions(
 
     throw_on_cancel();
 
-    static constexpr const double collision_extra_gap = 0.1;
+    const double collision_extra_gap = config.collision_extra_gap;
     static constexpr const double max_nudge_collision_avoidance = 0.5;
     static constexpr const double max_nudge_smoothing = 0.2;
     static constexpr const size_t num_iter = 100; // 1000;
+    const double smoothing_factor = config.smoothing_factor;
 
     // Orca: 
     // Collision and Laplacian smoothing run iteratively; keep each candidate reachable from linked upper/lower layers to avoid accumulated drift.
@@ -3264,7 +3274,7 @@ static void organic_smooth_branches_avoid_collisions(
             collision_sphere.prev_position = collision_sphere.position;
         std::atomic<size_t> num_moved{ 0 };
         tbb::parallel_for(tbb::blocked_range<size_t>(0, collision_spheres.size()),
-            [&collision_spheres, &layer_collision_cache, &slicing_params, &config, &linear_data_layers, &num_moved, &throw_on_cancel, &limit_candidate_to_linked_layers](const tbb::blocked_range<size_t> range) {
+            [&collision_spheres, &layer_collision_cache, &slicing_params, &config, &linear_data_layers, &num_moved, &throw_on_cancel, &limit_candidate_to_linked_layers, collision_extra_gap, smoothing_factor](const tbb::blocked_range<size_t> range) {
             for (size_t collision_sphere_id = range.begin(); collision_sphere_id < range.end(); ++ collision_sphere_id)
                 if (CollisionSphere &collision_sphere = collision_spheres[collision_sphere_id]; ! collision_sphere.locked) {
                     // Calculate collision of multiple 2D layers against a collision sphere.
@@ -3317,7 +3327,6 @@ static void organic_smooth_branches_avoid_collisions(
                         weight += w;
                     }
                     avg /= weight;
-                    static constexpr const double smoothing_factor = 0.5;
                     Vec2d old_pos = to_2d(collision_sphere.position).cast<double>();
                     Vec2d new_pos = (1. - smoothing_factor) * old_pos + smoothing_factor * avg;
                     Vec2d shift   = new_pos - old_pos;
@@ -3429,7 +3438,7 @@ static void organic_smooth_branches_avoid_collisions(
                 }
                 //avg /= double(cnt);
                 avg /= weight;
-                static constexpr const double smoothing_factor = 0.5;
+                const double smoothing_factor = config.smoothing_factor;
                 Vec2d old_pos{ pts[i].x(), pts[i].y() };
                 Vec2d new_pos = (1. - smoothing_factor) * old_pos + smoothing_factor * avg;
                 Vec2d shift = new_pos - old_pos;

@@ -1659,8 +1659,23 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "tree_support_branch_angle"
             || opt_key == "tree_support_branch_angle_organic"
             || opt_key == "tree_support_angle_slow"
-            || opt_key == "tree_support_wall_count") {
+            || opt_key == "tree_support_wall_count"
+            || opt_key == "support_base_thickness"
+            || opt_key == "support_base_xy_spacing_y"
+            || opt_key == "tree_support_branch_split_ratio"
+            || opt_key == "support_xy_distance_overhang"
+            || opt_key == "support_interface_skip_height"
+            || opt_key == "support_min_roof_area"
+            || opt_key == "support_min_area"
+            || opt_key == "support_bottom_offset"
+            || opt_key == "support_interface_smoothing"
+            || opt_key == "tree_support_collision_extra_gap"
+            || opt_key == "tree_support_smoothing_factor"
+            || opt_key == "tree_support_bp_diameter"
+            || opt_key == "tree_support_min_height_to_model"
+            || opt_key == "tree_support_max_diameter_increase_to_model") {
             steps.emplace_back(posSupportMaterial);
+            steps.emplace_back(posSimplifySupportPath);
         } else if (
                opt_key == "bottom_shell_layers"
             || opt_key == "top_shell_layers"

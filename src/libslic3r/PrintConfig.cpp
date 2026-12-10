@@ -8956,6 +8956,147 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("This setting specifies whether to add infill inside large hollows of tree support.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
+
+    // --- S3: Configurable support & tree-support tuning ---
+    def = this->add("support_base_thickness", coFloat);
+    def->label = L("Support base foot thickness");
+    def->category = L("Support");
+    def->tooltip = L("Height of the solid/dense base foot at the build plate for both normal supports (dense bottom layers) and tree supports (trunk foot flare height). Set to 0 mm for stock behavior.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_base_xy_spacing_y", coFloat);
+    def->label = L("Base pattern spacing (Y axis)");
+    def->category = L("Support");
+    def->tooltip = L("Optional secondary-axis line spacing in mm for normal Rectilinear Grid / cross-hatched supports. Set to 0 mm (stock default) to match Base pattern spacing.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("tree_support_branch_split_ratio", coPercent);
+    def->label = L("Tree branch split ratio");
+    def->category = L("Support");
+    def->tooltip = L("Controls how early or late tree support branches split/merge (stock default: 100%). Values below 100% split lower with taller individual branches; values above 100% stay trunked higher and split closer to overhangs.");
+    def->sidetext = "%";
+    def->min = 10.;
+    def->max = 300.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100.));
+
+    def = this->add("support_xy_distance_overhang", coFloat);
+    def->label = L("Support XY distance at overhangs");
+    def->category = L("Support");
+    def->tooltip = L("Minimum XY clearance in mm between support structures and steep overhangs. Set to 0 mm (stock default) to use the automatic formula min(XY distance, 0.5 * outer wall width).");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_interface_skip_height", coFloat);
+    def->label = L("Interface clipping step height");
+    def->category = L("Support");
+    def->tooltip = L("Vertical sampling step in mm used when clipping support interface layers against model geometry (stock default: 0.3 mm). Lower values are more accurate at the cost of slicing time.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 5.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.3));
+
+    def = this->add("support_min_roof_area", coFloat);
+    def->label = L("Minimum support roof area");
+    def->category = L("Support");
+    def->tooltip = L("Minimum area in mm^2 required for a top support interface (roof) region; smaller islands fall back to normal support (stock default: 1.0 mm^2).");
+    def->sidetext = L("mm²");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("support_min_area", coFloat);
+    def->label = L("Minimum support area");
+    def->category = L("Support");
+    def->tooltip = L("Minimum area in mm^2 for generated support regions; smaller support islands are omitted (stock default: 0.0 mm^2, disabled).");
+    def->sidetext = L("mm²");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_bottom_offset", coFloat);
+    def->label = L("Bottom interface horizontal offset");
+    def->category = L("Support");
+    def->tooltip = L("Horizontal expansion/contraction in mm applied to bottom support interface (floor) polygons (stock default: 0.0 mm).");
+    def->sidetext = L("mm");
+    def->min = -10.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("support_interface_smoothing", coPercent);
+    def->label = L("Support interface smoothing");
+    def->category = L("Support");
+    def->tooltip = L("Scale factor for support interface polygon closing and outward smoothing relative to 1.5x interface spacing (stock default: 100%). Set to 0% to disable smoothing and preserve sharp corners.");
+    def->sidetext = "%";
+    def->min = 0.;
+    def->max = 300.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(100.));
+
+    def = this->add("tree_support_collision_extra_gap", coFloat);
+    def->label = L("Tree collision avoidance extra gap");
+    def->category = L("Support");
+    def->tooltip = L("Additional clearance in mm added when nudging organic tree branches away from model collisions during relaxation (stock default: 0.1 mm).");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 5.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.1));
+
+    def = this->add("tree_support_smoothing_factor", coPercent);
+    def->label = L("Tree branch smoothing factor");
+    def->category = L("Support");
+    def->tooltip = L("Laplacian smoothing blend weight per relaxation iteration for organic tree support branches (stock default: 50%). Set to 0% to disable smoothing.");
+    def->sidetext = "%";
+    def->min = 0.;
+    def->max = 100.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(50.));
+
+    def = this->add("tree_support_bp_diameter", coFloat);
+    def->label = L("Tree trunk build-plate diameter");
+    def->category = L("Support");
+    def->tooltip = L("Target diameter in mm that organic tree trunks flare toward when reaching the build plate for bed adhesion (stock default: 7.5 mm).");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(7.5));
+
+    def = this->add("tree_support_min_height_to_model", coFloat);
+    def->label = L("Tree min branch height on model");
+    def->category = L("Support");
+    def->tooltip = L("Minimum height in mm required for an organic tree branch resting on the model (stock default: 1.0 mm). Prevents tiny support blobs.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("tree_support_max_diameter_increase_to_model", coFloat);
+    def->label = L("Tree max diameter increase on model");
+    def->category = L("Support");
+    def->tooltip = L("Maximum diameter increase in mm allowed when a build-plate branch merges into a branch resting on the model (stock default: 1.0 mm).");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
     
     def = this->add("support_ironing", coBool);
     def->label = L("Ironing Support Interface");

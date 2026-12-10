@@ -25,4 +25,12 @@ void apply_support_preset_to_config(DynamicPrintConfig       &dst,
 // back to their inert defaults (0 / false).
 void reset_support_preset_on_config(DynamicPrintConfig &dst);
 
+// Cross-spec key classification tables (S3/S4/S6/S8/S9/S10).
+// - support_affecting_keys(): all keys whose change invalidates support geometry or preview.
+// - support_island_overridable_keys(): fill/extrusion-level keys overridable per support island.
+// - support_island_geometry_keys(): geometry/type-level keys requiring partitioned generator runs.
+const std::vector<std::string>& support_affecting_keys();
+const std::vector<std::string>& support_island_overridable_keys();
+const std::vector<std::string>& support_island_geometry_keys();
+
 } // namespace Slic3r

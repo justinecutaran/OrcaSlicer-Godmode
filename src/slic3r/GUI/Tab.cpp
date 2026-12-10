@@ -3522,6 +3522,22 @@ void TabPrint::build()
         optgroup->append_single_option_line("tree_support_auto_brim", "support_settings_tree#auto-brim-width");
         optgroup->append_single_option_line("tree_support_brim_width", "support_settings_tree#tree-support-brim-width");
 
+        optgroup = page->new_optgroup(L("Advanced support tuning"), L"param_advanced");
+        optgroup->append_single_option_line("support_base_thickness", "support_settings_advanced");
+        optgroup->append_single_option_line("support_base_xy_spacing_y", "support_settings_advanced");
+        optgroup->append_single_option_line("support_xy_distance_overhang", "support_settings_advanced");
+        optgroup->append_single_option_line("support_interface_skip_height", "support_settings_advanced");
+        optgroup->append_single_option_line("support_min_roof_area", "support_settings_advanced");
+        optgroup->append_single_option_line("support_min_area", "support_settings_advanced");
+        optgroup->append_single_option_line("support_bottom_offset", "support_settings_advanced");
+        optgroup->append_single_option_line("support_interface_smoothing", "support_settings_advanced");
+        optgroup->append_single_option_line("tree_support_branch_split_ratio", "support_settings_tree");
+        optgroup->append_single_option_line("tree_support_collision_extra_gap", "support_settings_tree");
+        optgroup->append_single_option_line("tree_support_smoothing_factor", "support_settings_tree");
+        optgroup->append_single_option_line("tree_support_bp_diameter", "support_settings_tree");
+        optgroup->append_single_option_line("tree_support_min_height_to_model", "support_settings_tree");
+        optgroup->append_single_option_line("tree_support_max_diameter_increase_to_model", "support_settings_tree");
+
     page = add_options_page(L("Multimaterial"), "custom-gcode_multi_material"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Prime tower"), L"param_tower");
         optgroup->append_single_option_line("enable_prime_tower", "multimaterial_settings_prime_tower");

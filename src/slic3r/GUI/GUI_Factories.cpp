@@ -122,7 +122,12 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"support_bottom_z_distance", "",26},{"support_top_z_distance", "",27},{"support_base_pattern", "",28},{"support_base_pattern_spacing", "",29},
                     {"support_interface_top_layers", "",30},{"support_interface_bottom_layers", "",31},{"support_interface_spacing", "",32},{"support_bottom_interface_spacing", "",33},
                     {"support_object_xy_distance", "",34}, {"bridge_no_support", "",35},{"max_bridge_length", "",36},{"support_critical_regions_only", "",37},{"support_remove_small_overhang","",38},
-                    {"support_object_first_layer_gap","",39}
+                    {"support_object_first_layer_gap","",39},
+                    {"support_base_thickness","",40},{"support_base_xy_spacing_y","",41},{"tree_support_branch_split_ratio","",42},
+                    {"support_xy_distance_overhang","",43},{"support_interface_skip_height","",44},{"support_min_roof_area","",45},
+                    {"support_min_area","",46},{"support_bottom_offset","",47},{"support_interface_smoothing","",48},
+                    {"tree_support_collision_extra_gap","",49},{"tree_support_smoothing_factor","",50},
+                    {"tree_support_bp_diameter","",51},{"tree_support_min_height_to_model","",52},{"tree_support_max_diameter_increase_to_model","",53}
                     }},
     { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
                   }}
