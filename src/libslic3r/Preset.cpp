@@ -1489,6 +1489,7 @@ static std::vector<std::string> s_Preset_print_options{
     "wipe_inward_distance",
     "wipe_before_external_loop",
     "bridge_density",
+    "bridge_print_together",
     "internal_bridge_density",
     "enable_length_tiered_bridges",
     "bridge_tier_apply_to_internal",

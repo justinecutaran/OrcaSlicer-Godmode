@@ -787,6 +787,9 @@ protected:
     AvoidCrossingPerimeters             m_avoid_crossing_perimeters;
     ExclusionVolumeTravelAvoidance      m_exclusion_volume_travel_avoidance;
     RetractWhenCrossingPerimeters       m_retract_when_crossing_perimeters;
+    // Transient safe-travel region active only between consecutive strands of an atomic bridge collection
+    // (bridge_print_together). Always reset to nullptr when leaving the collection.
+    const ExPolygons                   *m_active_atomic_bridge_region{ nullptr };
     TimelapsePosPicker                  m_timelapse_pos_picker;
     bool                                m_timelapse_uses_pos{ false };
     bool                                m_timelapse_uses_clear_to_x0{ false };

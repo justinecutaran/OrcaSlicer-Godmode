@@ -61,6 +61,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   26. [Cross-Object Modifier Drag-Copy in Objects List](#26-cross-object-modifier-drag-copy-in-objects-list)
   27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
   28. [Preserve Per-Object Overrides on Assemble](#28-preserve-per-object-overrides-on-assemble)
+  29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
 
 ---
 
@@ -488,6 +489,22 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 - Existing modifiers, negative parts, and support volumes from every source object retain their full configs.
 - Object-only (`PrintObjectConfig`) keys prefer non-default values (first selected object wins on disagreement), overlapping height ranges merge non-conflicting keys, and any dropped conflicts are reported via a clear warning notification.
 - Full Undo/Redo (`Ctrl+Z`) restores the original separate objects and configs.
+
+---
+
+### 29. Always Print Bridges Together (`bridge_print_together`)
+
+**Problem solved:** On layers containing multiple infill patches, stepped length-tiered bridges, or split bridge surfaces, the default infill path planner can leave a bridge half-finished to print nearby sparse or solid infill before returning—causing uneven cooling, droop seams, and extra mid-bridge retractions.
+
+| UI Label | UI Path | Config Key | Default | Scope |
+|---|---|---|---|---|
+| **Always print bridges together** | `Quality → Bridging` | `bridge_print_together` | `false` | Global, Plate, Object, Modifier, Height Range |
+
+**How it works:**
+- Connected bridge strands (`Bridge` and `Internal Bridge`) on the same layer, region, and extruder are grouped into a single atomic block and printed monotonically strand-by-strand without interleaving non-bridge features—even when a single bridge spans Short, Medium, and Long length tiers under `enable_length_tiered_bridges`.
+- Unnecessary retractions and Z-hops between adjacent strands of the same bridge are suppressed while standard retractions are preserved when entering or leaving a bridge island.
+- Preserves sparse-before-bridge ordering when `unsupported_wall_last` or narrow bridge-sliver filters are active, and produces byte-identical G-code when disabled.  
+*(Full design doc: [`docs/HLSD/bridge-ordering.md`](HLSD/bridge-ordering.md))*
 
 ---
 

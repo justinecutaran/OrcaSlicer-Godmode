@@ -1715,6 +1715,7 @@ bool PrintObject::invalidate_state_by_config_options(
             //BBS
             || opt_key == "bridge_line_width"
             || opt_key == "bridge_density"
+            || opt_key == "bridge_print_together"
             || opt_key == "internal_bridge_density"
             || opt_key == "enable_length_tiered_bridges"
             || opt_key == "bridge_tier_apply_to_internal"

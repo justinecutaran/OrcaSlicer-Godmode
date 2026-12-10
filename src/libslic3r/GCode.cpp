@@ -9566,6 +9566,70 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
         return ee->role() == erInternalInfill;
     };
 
+    auto contains_only_bridge_roles = [](auto &&self, const ExtrusionEntity *ee) -> bool {
+        if (!ee)
+            return false;
+        if (const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+            bool saw_any = false;
+            for (const ExtrusionEntity *child : eec->entities) {
+                if (!child)
+                    continue;
+                saw_any = true;
+                if (!self(self, child))
+                    return false;
+            }
+            return saw_any;
+        }
+        const ExtrusionRole role = ee->role();
+        return role == erBridgeInfill || role == erInternalBridgeInfill;
+    };
+
+    auto is_atomic_bridge_collection = [&contains_only_bridge_roles](const ExtrusionEntity *ee) -> bool {
+        const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee);
+        return eec != nullptr && eec->no_sort && contains_only_bridge_roles(contains_only_bridge_roles, eec);
+    };
+
+    auto build_atomic_bridge_safe_zone = [](const ExtrusionEntityCollection &coll) -> ExPolygons {
+        Polylines lines;
+        coord_t max_w = scale_(0.45);
+        auto collect = [&](auto &&self, const ExtrusionEntity *ee) -> void {
+            if (!ee)
+                return;
+            if (const auto *sub = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+                for (const ExtrusionEntity *c : sub->entities)
+                    self(self, c);
+            } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(ee)) {
+                if (!path->polyline.empty())
+                    lines.push_back(path->polyline.to_polyline());
+                max_w = std::max(max_w, coord_t(scale_(path->width)));
+            } else if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(ee)) {
+                for (const ExtrusionPath &p : mp->paths) {
+                    if (!p.polyline.empty())
+                        lines.push_back(p.polyline.to_polyline());
+                    max_w = std::max(max_w, coord_t(scale_(p.width)));
+                }
+            } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(ee)) {
+                for (const ExtrusionPath &p : loop->paths) {
+                    if (!p.polyline.empty())
+                        lines.push_back(p.polyline.to_polyline());
+                    max_w = std::max(max_w, coord_t(scale_(p.width)));
+                }
+            }
+        };
+        collect(collect, &coll);
+        if (lines.empty())
+            return {};
+        const float anchor_band = float(std::max(max_w * 2, coord_t(scale_(1.0))));
+        return union_ex(offset(lines, anchor_band));
+    };
+
+    struct ScopedAtomicBridgeRegion {
+        const ExPolygons *&slot;
+        const ExPolygons  *prev;
+        ScopedAtomicBridgeRegion(const ExPolygons *&s, const ExPolygons *val) : slot(s), prev(s) { slot = val; }
+        ~ScopedAtomicBridgeRegion() { slot = prev; }
+    };
+
     const bool use_physics_cost = (m_config.travel_opt_mode.value == TravelOptMode::TimeAndRetraction);
     TravelCostModel cost_model;
     if (use_physics_cost) {
@@ -9583,7 +9647,7 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
     }
     const TravelCostModel *cost_ptr = use_physics_cost ? &cost_model : nullptr;
 
-    auto emit_group = [&](std::vector<const ExtrusionEntity*> &group, const Point *group_end_near) {
+    auto emit_group = [&](std::vector<const ExtrusionEntity*> &group, const Point *group_end_near, bool keep_bridges_together) {
         if (group.empty())
             return;
         reversed.clear();
@@ -9598,7 +9662,8 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
             if (eec) {
                 // A reversed copy is owned here and can be moved from.
                 ExtrusionEntityCollection chained = own_copy ? std::move(static_cast<ExtrusionEntityCollection&>(*own_copy)) : ExtrusionEntityCollection(*eec);
-                if (!chained.no_sort) {
+                const bool atomic_bridge = keep_bridges_together && is_atomic_bridge_collection(&chained);
+                if (!chained.no_sort && !atomic_bridge) {
                     Point next_target_pt;
                     const Point *inner_end = nullptr;
                     if (use_physics_cost) {
@@ -9611,8 +9676,18 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                     }
                     chain_and_reorder_extrusion_entities(chained.entities, m_last_pos.to_point(), inner_end, cost_ptr);
                 }
-                for (ExtrusionEntity *ee : chained.entities)
-                    gcode += this->extrude_entity(*ee, extrusion_name);
+                if (atomic_bridge && chained.entities.size() > 1) {
+                    const ExPolygons bridge_safe_zone = build_atomic_bridge_safe_zone(chained);
+                    // Entry move into strand 0 keeps stock retraction; subsequent inter-strand moves
+                    // inside the bridge + anchor envelope suppress unnecessary retraction / Z-hop.
+                    gcode += this->extrude_entity(*chained.entities[0], extrusion_name);
+                    ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
+                    for (size_t ci = 1; ci < chained.entities.size(); ++ci)
+                        gcode += this->extrude_entity(*chained.entities[ci], extrusion_name);
+                } else {
+                    for (ExtrusionEntity *ee : chained.entities)
+                        gcode += this->extrude_entity(*ee, extrusion_name);
+                }
             } else
                 gcode += this->extrude_entity(*fill, extrusion_name);
         }
@@ -9630,6 +9705,7 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                 const PrintRegionConfig &region_cfg = print.get_print_region(reg_idx).config();
                 m_config.apply(region_cfg);
                 const Point *reg_end = (reg_idx + 1 == by_region.size()) ? end_near : nullptr;
+                const bool keep_bridges_together = !ironing && region_cfg.bridge_print_together.value;
                 if (!ironing && (region_cfg.unsupported_wall_last.value
                                  || region_cfg.min_external_bridge_sliver_width.value > 0.0
                                  || region_cfg.min_internal_bridge_sliver_width.value > 0.0)) {
@@ -9647,13 +9723,13 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                             solid_bridge_group.emplace_back(ee);
                     }
                     if (!sparse_group.empty() && !solid_bridge_group.empty()) {
-                        emit_group(sparse_group, nullptr);
-                        emit_group(solid_bridge_group, reg_end);
+                        emit_group(sparse_group, nullptr, false);
+                        emit_group(solid_bridge_group, reg_end, keep_bridges_together);
                     } else {
-                        emit_group(extrusions, reg_end);
+                        emit_group(extrusions, reg_end, keep_bridges_together);
                     }
                 } else {
-                    emit_group(extrusions, reg_end);
+                    emit_group(extrusions, reg_end, keep_bridges_together);
                 }
             }
         }
@@ -11566,6 +11642,15 @@ bool GCode::needs_retraction(const Polyline &travel, ExtrusionRole role, LiftTyp
                 if (area.contains(travel))
                     return false;
     }
+    // Atomic bridge grouping (bridge_print_together): suppress unnecessary retraction/Z-hop between
+    // consecutive strands when the straight travel stays inside the bridge + anchor envelope.
+    if (m_active_atomic_bridge_region != nullptr &&
+        (role == erBridgeInfill || role == erInternalBridgeInfill)) {
+        for (const ExPolygon &bridge_poly : *m_active_atomic_bridge_region)
+            if (bridge_poly.contains(travel))
+                return false;
+    }
+
     //BBS: need retract when long moving to print perimeter to avoid dropping of material
     if (!is_perimeter(role) && m_config.reduce_infill_retraction && m_layer != nullptr &&
         m_config.sparse_infill_density.value > 0 && m_retract_when_crossing_perimeters.travel_inside_internal_regions(*m_layer, travel))

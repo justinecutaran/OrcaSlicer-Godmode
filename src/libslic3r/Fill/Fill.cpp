@@ -1454,6 +1454,24 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
 	}
 #endif /* SLIC3R_DEBUG_SLICE_PROCESSING */
 
+    bool any_bridge_print_together = false;
+    for (const LayerRegion *layerm : m_regions) {
+        if (layerm->region().config().bridge_print_together.value) {
+            any_bridge_print_together = true;
+            break;
+        }
+    }
+
+    struct BridgePiece {
+        size_t              region_id = 0;
+        uint16_t            extruder = 0;
+        coord_t             touch_margin = 0;
+        ExPolygon           poly;
+        BoundingBox         bbox;
+        std::vector<size_t> entity_indices;
+    };
+    std::vector<BridgePiece> bridge_pieces;
+
     for (SurfaceFill &surface_fill : surface_fills) {
         // Create the filler object.
         std::unique_ptr<Fill> f = std::unique_ptr<Fill>(Fill::new_from_type(surface_fill.params.pattern));
@@ -1651,7 +1669,173 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
                 for (size_t ei = prev_entity_count; ei < entities.size(); ++ei)
                     tag_entity(tag_entity, entities[ei], surface_fill.params.bridge_tier);
             }
+            if (any_bridge_print_together &&
+                m_regions[surface_fill.region_id]->region().config().bridge_print_together.value &&
+                (surface_fill.params.extrusion_role == erBridgeInfill || surface_fill.params.extrusion_role == erInternalBridgeInfill)) {
+                auto &entities = m_regions[surface_fill.region_id]->fills.entities;
+                if (entities.size() > prev_entity_count) {
+                    BridgePiece piece;
+                    piece.region_id    = surface_fill.region_id;
+                    piece.extruder     = surface_fill.params.extruder;
+                    piece.touch_margin = std::max(surface_fill.params.flow.scaled_width(), coord_t(scale_(0.5)));
+                    piece.poly         = surface_fill.surface.expolygon;
+                    piece.bbox         = get_extents(piece.poly);
+                    piece.bbox.offset(piece.touch_margin);
+                    for (size_t ei = prev_entity_count; ei < entities.size(); ++ei)
+                        piece.entity_indices.push_back(ei);
+                    bridge_pieces.emplace_back(std::move(piece));
+                }
+            }
 		}
+    }
+
+    if (!bridge_pieces.empty()) {
+        // Group connected bridge pieces (including length-tiered sub-spans) per region and extruder
+        // into atomic ExtrusionEntityCollections with no_sort = true, ordered sequentially across the span.
+        auto extract_leaves_owned = [](auto &&self, ExtrusionEntity *entity, ExtrusionEntitiesPtr &leaves) -> void {
+            if (!entity)
+                return;
+            if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(entity)) {
+                for (ExtrusionEntity *child : coll->entities)
+                    self(self, child, leaves);
+                coll->entities.clear();
+                delete coll;
+            } else {
+                leaves.push_back(entity);
+            }
+        };
+
+        auto is_only_bridge_roles = [](auto &&self, const ExtrusionEntity *entity) -> bool {
+            if (!entity)
+                return false;
+            if (const auto *coll = dynamic_cast<const ExtrusionEntityCollection *>(entity)) {
+                bool saw_any = false;
+                for (const ExtrusionEntity *child : coll->entities) {
+                    if (!child)
+                        continue;
+                    saw_any = true;
+                    if (!self(self, child))
+                        return false;
+                }
+                return saw_any;
+            }
+            const ExtrusionRole r = entity->role();
+            return r == erBridgeInfill || r == erInternalBridgeInfill;
+        };
+
+        std::vector<bool> visited(bridge_pieces.size(), false);
+        std::vector<std::vector<bool>> region_drop(m_regions.size());
+        for (size_t r = 0; r < m_regions.size(); ++r)
+            region_drop[r].assign(m_regions[r]->fills.entities.size(), false);
+
+        for (size_t i = 0; i < bridge_pieces.size(); ++i) {
+            if (visited[i])
+                continue;
+            const size_t   reg_id   = bridge_pieces[i].region_id;
+            const uint16_t extruder = bridge_pieces[i].extruder;
+            std::vector<size_t> comp;
+            std::vector<size_t> queue{ i };
+            visited[i] = true;
+            while (!queue.empty()) {
+                const size_t cur = queue.back();
+                queue.pop_back();
+                comp.push_back(cur);
+                const BridgePiece &a = bridge_pieces[cur];
+                for (size_t j = 0; j < bridge_pieces.size(); ++j) {
+                    if (visited[j] || bridge_pieces[j].region_id != reg_id || bridge_pieces[j].extruder != extruder)
+                        continue;
+                    const BridgePiece &b = bridge_pieces[j];
+                    if (!a.bbox.overlap(b.bbox))
+                        continue;
+                    const float margin = float(std::max(a.touch_margin, b.touch_margin));
+                    if (!intersection(offset(a.poly, margin), offset(b.poly, margin)).empty()) {
+                        visited[j] = true;
+                        queue.push_back(j);
+                    }
+                }
+            }
+
+            std::vector<size_t> comp_entity_indices;
+            for (size_t pi : comp)
+                for (size_t ei : bridge_pieces[pi].entity_indices)
+                    if (is_only_bridge_roles(is_only_bridge_roles, m_regions[reg_id]->fills.entities[ei]))
+                        comp_entity_indices.push_back(ei);
+            if (comp_entity_indices.empty())
+                continue;
+            std::sort(comp_entity_indices.begin(), comp_entity_indices.end());
+            comp_entity_indices.erase(std::unique(comp_entity_indices.begin(), comp_entity_indices.end()), comp_entity_indices.end());
+
+            auto &reg_entities = m_regions[reg_id]->fills.entities;
+            if (comp_entity_indices.size() == 1) {
+                if (auto *coll = dynamic_cast<ExtrusionEntityCollection *>(reg_entities[comp_entity_indices.front()]))
+                    coll->no_sort = true;
+                continue;
+            }
+
+            ExtrusionEntitiesPtr leaves;
+            for (size_t ei : comp_entity_indices) {
+                extract_leaves_owned(extract_leaves_owned, reg_entities[ei], leaves);
+                reg_entities[ei] = nullptr;
+                region_drop[reg_id][ei] = true;
+            }
+
+            // Order merged bridge strands sequentially across the bridge span (perpendicular to dominant strand axis).
+            double sum_cos = 0.0;
+            double sum_sin = 0.0;
+            for (const ExtrusionEntity *leaf : leaves) {
+                const Point d = leaf->last_point() - leaf->first_point();
+                const double len = std::hypot(double(d.x()), double(d.y()));
+                if (len > EPSILON) {
+                    const double ang = std::atan2(double(d.y()), double(d.x()));
+                    sum_cos += len * std::cos(2.0 * ang);
+                    sum_sin += len * std::sin(2.0 * ang);
+                }
+            }
+            const double theta = (std::hypot(sum_cos, sum_sin) > EPSILON) ? 0.5 * std::atan2(sum_sin, sum_cos) : 0.0;
+            const double tx = std::cos(theta);
+            const double ty = std::sin(theta);
+            const double nx = -ty;
+            const double ny = tx;
+
+            std::stable_sort(leaves.begin(), leaves.end(), [nx, ny, tx, ty](const ExtrusionEntity *a, const ExtrusionEntity *b) {
+                const Point pa = a->first_point();
+                const Point qa = a->last_point();
+                const Point pb = b->first_point();
+                const Point qb = b->last_point();
+                const double amx = 0.5 * (double(pa.x()) + double(qa.x()));
+                const double amy = 0.5 * (double(pa.y()) + double(qa.y()));
+                const double bmx = 0.5 * (double(pb.x()) + double(qb.x()));
+                const double bmy = 0.5 * (double(pb.y()) + double(qb.y()));
+                const double an = amx * nx + amy * ny;
+                const double bn = bmx * nx + bmy * ny;
+                if (std::abs(an - bn) > double(SCALED_EPSILON))
+                    return an < bn;
+                return (amx * tx + amy * ty) < (bmx * tx + bmy * ty);
+            });
+
+            for (size_t li = 1; li < leaves.size(); ++li) {
+                ExtrusionEntity *leaf = leaves[li];
+                if (!leaf->can_reverse())
+                    continue;
+                const Point prev_end = leaves[li - 1]->last_point();
+                const Vec2d df = (leaf->first_point() - prev_end).cast<double>();
+                const Vec2d dl = (leaf->last_point() - prev_end).cast<double>();
+                if (dl.squaredNorm() < df.squaredNorm())
+                    leaf->reverse();
+            }
+
+            auto *merged = new ExtrusionEntityCollection();
+            merged->no_sort = true;
+            merged->entities = std::move(leaves);
+            const size_t first_slot = comp_entity_indices.front();
+            reg_entities[first_slot] = merged;
+            region_drop[reg_id][first_slot] = false;
+        }
+
+        for (size_t r = 0; r < m_regions.size(); ++r) {
+            auto &reg_entities = m_regions[r]->fills.entities;
+            reg_entities.erase(std::remove(reg_entities.begin(), reg_entities.end(), nullptr), reg_entities.end());
+        }
     }
 
     // add thin fill regions

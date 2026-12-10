@@ -1840,6 +1840,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(100));
 
+    def = this->add("bridge_print_together", coBool);
+    def->label = L("Always print bridges together");
+    def->category = L("Quality");
+    def->tooltip = L("Print all lines of each connected bridge region consecutively without travelling to other features in between, so adjacent bridge strands bond before cooling.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("internal_bridge_density", coPercent);
     def->label = L("Internal bridge density");
     def->category = L("Strength");

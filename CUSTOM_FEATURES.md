@@ -41,6 +41,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 26. [Cross-Object Modifier Drag-Copy in Objects List](#26-cross-object-modifier-drag-copy-in-objects-list)
 27. [Plate-Level Modifiers, Height Ranges & Full Process Overrides](#27-plate-level-modifiers-height-ranges--full-process-overrides)
 28. [Preserve Per-Object Overrides on Assemble (`merge(true)`)](#28-preserve-per-object-overrides-on-assemble-mergetrue)
+29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -499,6 +500,20 @@ Fixes **Assemble** (`ObjectList::merge(true)`) silently discarding per-object ov
   - Stock `merge(false)` behavior and Undo/Redo snapshots remain unchanged.
 - Key files: `src/libslic3r/ObjectVolumeTransfer.hpp`, `src/slic3r/GUI/GUI_ObjectList.cpp`.
 - Tests: `tests/libslic3r/test_object_volume_transfer.cpp` (`[ObjectVolumeTransfer]`).
+
+---
+
+## 29. Always Print Bridges Together (`bridge_print_together`)
+
+Prevents the toolhead from leaving a connected bridge region mid-span to print sparse/solid infill or distant features before returning, and suppresses unnecessary inter-strand retractions while stepping across strands of the same bridge:
+- **Setting:** `Quality → Bridging → Always print bridges together` (`bridge_print_together`, `bool`, default `false`, `comAdvanced`; available globally, per-object, per-plate, per-modifier, and in height ranges).
+- **Pipeline (`Fill.cpp`, `GCode.hpp`, `GCode.cpp`):**
+  - Inert fast-path when disabled (`false`), producing byte-identical executable G-code compared to stock OrcaSlicer.
+  - When enabled, `Layer::make_fills()` clusters connected `erBridgeInfill` / `erInternalBridgeInfill` collections per `(region, extruder)` (expanding footprints by `max(flow.scaled_width(), 0.5 mm)`), locks single-collection bridge islands with `no_sort = true`, and merges multi-collection connected bridges (including span-partitioned `enable_length_tiered_bridges` sub-regions) into one atomic `no_sort` `ExtrusionEntityCollection` sorted monotonically across the bridge scan axis with alternating nearest-endpoint orientation while preserving each leaf's `bridge_tier`, flow, and role.
+  - `GCode::extrude_infill()` emits every atomic bridge collection completely without inner re-sorting or interleaving other infill/solid regions (preserving `sparse_group`-before-`solid_bridge_group` ordering under `unsupported_wall_last` and narrow bridge-sliver thresholds).
+  - `GCode::needs_retraction()` suppresses avoidable inter-strand retractions/Z-hops for travels fully inside the active bridge region's expanded safe zone (`max(2 * width, 1.0 mm)`), while keeping standard entry retractions and retractions when leaving the bridge island.
+- Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/GCode.hpp`, `src/libslic3r/GCode.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/bridge-ordering.md`.
+- Tests: `tests/fff_print/test_bridge_print_together.cpp` (`[BridgePrintTogether]`).
 
 ---
 
