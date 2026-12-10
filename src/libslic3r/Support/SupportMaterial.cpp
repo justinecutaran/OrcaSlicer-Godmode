@@ -1918,16 +1918,30 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
 
         // Contact layer will be printed with a normal flow, but
         // it will support layers printed with a bridging flow.
-        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer) && print_config.independent_support_layer_height) {
+        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer)) {
             coordf_t bridging_height = 0.;
             for (const LayerRegion* region : layer.regions())
                 bridging_height += region->region().bridging_height_avg(print_config);
             bridging_height /= coordf_t(layer.regions().size());
-            // BBS: align bridging height
-            if (!print_config.independent_support_layer_height)
-                bridging_height = std::ceil(bridging_height / object_config.layer_height - EPSILON) * object_config.layer_height;
-            coordf_t bridging_print_z = layer.print_z - bridging_height - slicing_params.gap_support_object;
-            if (bridging_print_z >= min_print_z) {
+            coordf_t bridging_print_z = 0.;
+            coordf_t bridging_layer_height = 0.;
+            if (print_config.independent_support_layer_height) {
+                bridging_print_z = layer.print_z - bridging_height - slicing_params.gap_support_object;
+            } else if (bridging_height > layer.height + EPSILON) {
+                // BBS/ORCA: Sync thick-bridge contact layer to the object layer grid while ensuring
+                // print_z stays below the thick-bridge bottom minus gap so trim_support_layers_by_object
+                // does not erase the bridge top contact layer.
+                const coordf_t total_gap = (bridging_height - layer.height) + slicing_params.gap_support_object;
+                Layer *synced_layer = sync_gap_with_object_layer(layer, total_gap, true);
+                const coordf_t max_allowed_z = layer.print_z - bridging_height - slicing_params.gap_support_object;
+                while (synced_layer && synced_layer->print_z > max_allowed_z + EPSILON && synced_layer->lower_layer)
+                    synced_layer = synced_layer->lower_layer;
+                if (synced_layer) {
+                    bridging_print_z = synced_layer->print_z;
+                    bridging_layer_height = synced_layer->height;
+                }
+            }
+            if (bridging_print_z >= min_print_z - EPSILON) {
                 // Not below the first layer height means this layer is printable.
                 if (print_z < min_print_z + support_layer_height_min) {
                     // Align the layer with the 1st layer height or the raft contact layer.
@@ -1938,13 +1952,13 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
                     bridging_layer = &layer_storage.allocate(SupporLayerType::TopContact);
                     bridging_layer->idx_object_layer_above = layer_id;
                     bridging_layer->print_z = bridging_print_z;
-                    if (bridging_print_z == slicing_params.first_print_layer_height) {
+                    if (std::abs(bridging_print_z - slicing_params.first_print_layer_height) < EPSILON) {
                         bridging_layer->bottom_z = 0;
                         bridging_layer->height = slicing_params.first_print_layer_height;
                     } else {
-                        // BBS: if independent_support_layer_height is not enabled, the support layer_height should be the same as layer height.
-                        // Note that for this case, adaptive layer height must be disabled.
-                        bridging_layer->height = print_config.independent_support_layer_height ? 0. : object_config.layer_height;
+                        // BBS: if independent_support_layer_height is not enabled, the support layer_height should match the synced object layer height.
+                        bridging_layer->height = print_config.independent_support_layer_height ? 0. :
+                            (bridging_layer_height > EPSILON ? bridging_layer_height : object_config.layer_height);
                         // Don't know the height yet.
                         bridging_layer->bottom_z = bridging_print_z - bridging_layer->height;
                     }

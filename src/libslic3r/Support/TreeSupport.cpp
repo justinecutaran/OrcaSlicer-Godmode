@@ -2412,9 +2412,6 @@ void TreeSupport::draw_circles()
                 if (!base_areas.empty() && !m_object_config->support_on_build_plate_only.value &&
                     (bottom_gap_height > EPSILON || bottom_interface_layers > 0))
                 {
-                    const coordf_t interface_height =
-                        bottom_interface_layers > 0 ? coordf_t(bottom_interface_layers) * m_slicing_params.layer_height : 0.0;
-
                     const coordf_t layer_top_z = ts_layer->print_z;
                     const coordf_t layer_bottom_z = ts_layer->bottom_z();
                     ExPolygons new_base_areas;
@@ -2473,39 +2470,47 @@ void TreeSupport::draw_circles()
                                 comp_poly = diff_ex(comp_poly, band.surfaces);
                             }
 
-                            // Overlaps interface band
-                            if (bottom_interface_layers > 0 &&
-                                layer_bottom_z >= band_iface_start - EPSILON &&
-                                layer_bottom_z < band_iface_start + interface_height - EPSILON) {
-                                if (!interface_id_set) {
-                                    size_t first_interface_layer = layer_nr;
-                                    while (first_interface_layer > 0) {
-                                        if (m_ts_data->layer_heights[first_interface_layer - 1].print_z <= band_iface_start + EPSILON)
-                                            break;
-                                        --first_interface_layer;
-                                    }
-                                    // ORCA: Use support-layer index for base-interface selection (robust with independent heights).
-                                    if (m_support_params.num_bottom_base_interface_layers > 0) {
-                                        const int bottom_interface_idx =
-                                            std::max(0, int(layer_nr) - int(first_interface_layer));
-                                        const int bottom_base_start_idx =
-                                            std::max(0, int(bottom_interface_layers) - int(m_support_params.num_bottom_base_interface_layers));
-                                        floor_interface_as_base = bottom_interface_idx >= bottom_base_start_idx;
-                                    }
-                                    interface_id_set = true;
+                            // Overlaps interface band: count actual support layers starting at band_iface_start
+                            // so independent support layer heights produce the exact requested bottom interface stack
+                            // and never miscount gap-cleared layers as part of the interface stack.
+                            if (bottom_interface_layers > 0 && layer_bottom_z >= band_iface_start - EPSILON) {
+                                int bottom_interface_idx = 0;
+                                for (size_t prev_idx = layer_nr; prev_idx-- > 0;) {
+                                    const LayerHeightData &prev_lh = m_ts_data->layer_heights[prev_idx];
+                                    if (prev_lh.height < EPSILON)
+                                        continue;
+                                    if (prev_lh.print_z - prev_lh.height < band_iface_start - EPSILON)
+                                        break;
+                                    ++bottom_interface_idx;
+                                    if (bottom_interface_idx >= int(bottom_interface_layers))
+                                        break;
                                 }
+                                if (bottom_interface_idx < int(bottom_interface_layers)) {
+                                    if (!interface_id_set) {
+                                        if (m_support_params.num_bottom_base_interface_layers > 0) {
+                                            const int bottom_base_start_idx =
+                                                std::max(0, int(bottom_interface_layers) - int(m_support_params.num_bottom_base_interface_layers));
+                                            floor_interface_as_base = bottom_interface_idx >= bottom_base_start_idx;
+                                        }
+                                        interface_id_set = true;
+                                    }
 
-                                ExPolygons band_ex = union_ex(band.surfaces);
-                                if (!band_ex.empty()) {
-                                    const coordf_t margin = scale_(m_support_params.support_extrusion_width);
-                                    ExPolygons comp_margin = offset_ex(comp_poly, margin);
-                                    ExPolygons band_clipped = intersection_ex(band_ex, comp_margin);
-                                    band_ex = std::move(band_clipped);
-                                }
-                                ExPolygons comp_interface = band_ex.empty() ? ExPolygons {} : intersection_ex(comp_poly, band_ex);
-                                if (!comp_interface.empty()) {
-                                    append(new_floor_areas, comp_interface);
-                                    comp_poly = diff_ex(comp_poly, offset_ex(comp_interface, 10));
+                                    ExPolygons band_ex = union_ex(band.surfaces);
+                                    if (!band_ex.empty()) {
+                                        const coordf_t margin = scale_(m_support_params.support_extrusion_width);
+                                        ExPolygons comp_margin = offset_ex(comp_poly, margin);
+                                        ExPolygons band_clipped = intersection_ex(band_ex, comp_margin);
+                                        band_ex = std::move(band_clipped);
+                                    }
+                                    ExPolygons comp_interface = band_ex.empty() ? ExPolygons {} : intersection_ex(comp_poly, band_ex);
+                                    if (!comp_interface.empty()) {
+                                        append(new_floor_areas, comp_interface);
+                                        comp_poly = diff_ex(comp_poly, offset_ex(comp_interface, 10));
+                                    } else {
+                                        BOOST_LOG_TRIVIAL(debug) << "TreeSupport bottom interface discarded at print_z="
+                                            << ts_layer->print_z << " (area_before=" << unscale<double>(unscale<double>(area(comp_poly)))
+                                            << " mm^2, area_after=0, reason=empty_intersection_with_contact_band)";
+                                    }
                                 }
                             }
 

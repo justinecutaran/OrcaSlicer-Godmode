@@ -249,6 +249,7 @@ std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interfa
                     union_safety_offset(std::move(polys));
             };
             // ORCA: apply independent smoothing to bottom vs top.
+            const double area_before_mm2 = unscale<double>(unscale<double>(area(bottom) + area(top)));
             Polygons bottom_polys = regularize(std::move(bottom), minimum_island_radius_bottom);
             Polygons top_polys = regularize(std::move(top), minimum_island_radius_top);
             append(bottom_polys, std::move(top_polys));
@@ -271,13 +272,24 @@ std::pair<SupportGeneratorLayersPtr, SupportGeneratorLayersPtr> generate_interfa
                     layer_new.bridging   = intermediate_layer.bridging;
                     // Subtract the interface from the base regions.
                     intermediate_layer.polygons = diff(intermediate_layer.polygons, layer_new.polygons);
-                    if (subtract)
+                    if (subtract) {
+                        const double pre_sub_mm2 = unscale<double>(unscale<double>(area(layer_new.polygons)));
                         // Trim the base interface layer with the interface layer.
                         layer_new.polygons = diff(std::move(layer_new.polygons), *subtract);
+                        if (layer_new.polygons.empty() && pre_sub_mm2 > 0.0) {
+                            BOOST_LOG_TRIVIAL(debug) << "generate_interface_layers: base-interface discarded at print_z="
+                                << intermediate_layer.print_z << " (area_before=" << pre_sub_mm2
+                                << " mm^2, area_after=0, reason=covered_by_interface_layer)";
+                        }
+                    }
                     //FIXME filter layer_new.polygons islands by a minimum area?
         //                  $interface_area = [ grep abs($_->area) >= $area_threshold, @$interface_area ];
                     return &layer_new;
                 }
+            } else if (area_before_mm2 > 0.0) {
+                BOOST_LOG_TRIVIAL(debug) << "generate_interface_layers: interface layer discarded at print_z="
+                    << intermediate_layer.print_z << " (area_before=" << area_before_mm2
+                    << " mm^2, area_after=0, reason=empty_intersection_with_intermediate_layer)";
             }
             return nullptr;
         };
@@ -1940,11 +1952,50 @@ void generate_support_toolpaths(
                 }
             };
             extrude_interface(top_contact_layer,    raft_layer ? InterfaceLayerType::RaftContact : top_interfaces ? InterfaceLayerType::TopContact : InterfaceLayerType::InterfaceAsBase);
+            // If a thin top-contact strip (e.g. snug support on a sloped overhang with 1 interface layer)
+            // produced zero extrusions because it is narrower than the interface flow width, expand it
+            // strictly inside the already-trimmed base support footprint on the same layer so the
+            // requested top interface is actually extruded.
+            if (top_interfaces && !raft_layer && !top_contact_layer.empty() && !top_contact_layer.polygons_to_extrude().empty() &&
+                top_contact_layer.extrusions.empty() && !base_layer.empty() && !base_layer.polygons_to_extrude().empty()) {
+                const Polygons &orig_contact = top_contact_layer.polygons_to_extrude();
+                const double area_before = unscale<double>(unscale<double>(area(orig_contact)));
+                const coord_t min_pattern_width = support_params.top_interface_density > EPSILON ?
+                    coord_t(support_params.support_material_interface_flow.scaled_spacing() / support_params.top_interface_density) :
+                    support_params.support_material_interface_flow.scaled_width();
+                const coord_t expand_dist = std::max(
+                    support_params.support_material_interface_flow.scaled_width() * 2,
+                    min_pattern_width);
+                Polygons available = union_(orig_contact, base_layer.polygons_to_extrude());
+                Polygons widened = intersection(offset(orig_contact, float(expand_dist), SUPPORT_SURFACES_OFFSET_PARAMETERS), available);
+                if (!widened.empty()) {
+                    top_contact_layer.set_polygons_to_extrude(Polygons(widened));
+                    extrude_interface(top_contact_layer, InterfaceLayerType::TopContact);
+                    if (!top_contact_layer.extrusions.empty()) {
+                        base_layer.set_polygons_to_extrude(diff(base_layer.polygons_to_extrude(), widened));
+                    } else {
+                        BOOST_LOG_TRIVIAL(debug) << "generate_support_toolpaths: top_contact_layer produced 0 extrusions even after widening at print_z="
+                            << support_layer.print_z << " (area_before=" << area_before
+                            << " mm^2, area_after=" << unscale<double>(unscale<double>(area(widened)))
+                            << " mm^2, reason=narrower_than_interface_extrusion_width)";
+                    }
+                }
+            } else if (top_interfaces && !raft_layer && !top_contact_layer.empty() && !top_contact_layer.polygons_to_extrude().empty() &&
+                       top_contact_layer.extrusions.empty()) {
+                BOOST_LOG_TRIVIAL(debug) << "generate_support_toolpaths: top_contact_layer produced 0 extrusions at print_z="
+                    << support_layer.print_z << " (area=" << unscale<double>(unscale<double>(area(top_contact_layer.polygons_to_extrude())))
+                    << " mm^2, reason=no_extrusions_generated)";
+            }
             if (!organic_tree)
                 extrude_interface(bottom_contact_layer, bottom_interfaces ? InterfaceLayerType::BottomContact : InterfaceLayerType::InterfaceAsBase);
             const bool interface_layer_enabled = !interface_layer.empty() &&
                 (interface_layer.layer->layer_type == SupporLayerType::BottomInterface ? bottom_interfaces : top_interfaces);
             extrude_interface(interface_layer,      interface_layer_enabled ? InterfaceLayerType::Interface : InterfaceLayerType::InterfaceAsBase);
+            if (interface_layer_enabled && !interface_layer.polygons_to_extrude().empty() && interface_layer.extrusions.empty()) {
+                BOOST_LOG_TRIVIAL(debug) << "generate_support_toolpaths: interface_layer produced 0 extrusions at print_z="
+                    << support_layer.print_z << " (area=" << unscale<double>(unscale<double>(area(interface_layer.polygons_to_extrude())))
+                    << " mm^2, reason=no_extrusions_generated)";
+            }
             // Base interface layers under soluble interfaces
             if ( ! base_interface_layer.empty() && ! base_interface_layer.polygons_to_extrude().empty()) {
                 Fill *filler = filler_base_interface.get();
