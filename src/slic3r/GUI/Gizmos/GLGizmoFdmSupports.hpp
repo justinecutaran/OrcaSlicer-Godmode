@@ -3,6 +3,7 @@
 
 #include "GLGizmoPainterBase.hpp"
 //BBS
+#include "libslic3r/Geometry/SupportPaintSelector.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ObjectID.hpp"
 #include "slic3r/GUI/3DScene.hpp"
@@ -65,6 +66,45 @@ private:
     PainterGizmoType get_painter_type() const override;
 
     void select_facets_by_angle(float threshold, bool block);
+    void apply_batch_face_selection(bool flat_ceilings_only, bool block);
+    void ensure_paint_mesh_caches();
+    void render_edge_corner_hover_preview();
+
+    // S11: Virtual hooks from GLGizmoPainterBase for FACE_SELECT & EDGE_SELECT.
+    bool on_custom_tool_hover(const ProjectedMousePosition &hit,
+                              const Transform3d            &trafo_matrix,
+                              const Transform3d            &trafo_no_translate,
+                              bool                          alt_down) override;
+    bool on_custom_tool_click(const ProjectedMousePosition &hit,
+                              const Transform3d            &trafo_matrix,
+                              const Transform3d            &trafo_no_translate,
+                              EnforcerBlockerType           new_state,
+                              bool                          alt_down) override;
+    bool on_custom_tool_wheel(bool wheel_down) override;
+    void clear_custom_tool_hover() override;
+
+    // S11: Tool IDs (Unicode PUA, distinct from ImGui::*Icon codepoints)
+    static constexpr wchar_t k_tool_face_select = 0xE901;
+    static constexpr wchar_t k_tool_edge_select = 0xE902;
+
+    // S11: Per-volume lazily built topology caches & FACE_SELECT / EDGE_SELECT parameters
+    std::vector<SupportPaintMeshCache> m_paint_mesh_caches;
+    float          m_face_coplanar_angle_deg  { 15.0f };
+    bool           m_face_undersides_only     { true };
+    float          m_face_overhang_angle_deg  { 45.0f };
+    EdgeCornerMode m_edge_corner_mode         { EdgeCornerMode::Auto };
+    bool           m_edge_chain_smooth        { true };
+    bool           m_edge_overhang_only       { true };
+    float          m_edge_crease_angle_deg    { 35.0f };
+    float          m_edge_paint_width_mm      { 1.2f };
+    float          m_corner_paint_radius_mm   { 1.5f };
+
+    // S11: Live hover state for EDGE_SELECT OpenGL overlay
+    EdgeCornerPickResult m_edge_hover_pick;
+    Transform3d          m_edge_hover_trafo   { Transform3d::Identity() };
+    int                  m_edge_hover_mesh_id { -1 };
+    bool                 m_edge_hover_loop    { false };
+
     // BBS
     int get_selection_support_threshold_angle();
 
@@ -106,6 +146,8 @@ private:
     std::vector<std::pair<wxString, wxString>> m_shortcuts_bucket_fill;
     // Contains all shortcuts in the format of {shortcut, description}, e.g. {alt + _L("Left mouse button"), _L("Part_selection")}
     std::vector<std::pair<wxString, wxString>> m_shortcuts_gap_fill;
+    std::vector<std::pair<wxString, wxString>> m_shortcuts_face_select;
+    std::vector<std::pair<wxString, wxString>> m_shortcuts_edge_select;
 };
 
 

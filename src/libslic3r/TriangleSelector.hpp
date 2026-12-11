@@ -419,6 +419,10 @@ public:
     // For all triangles, remove the flag indicating that the triangle was selected by seed fill.
     void seed_fill_unselect_all_triangles();
 
+    // S11: Select an explicit list of original mesh facets in the seed-fill hover preview buffer
+    // (recursing into leaf sub-triangles when an original facet was previously split).
+    void seed_fill_select_facets(const std::vector<int> &facets);
+
     // Shift all triangle states >= threshold by delta (used when inserting filaments)
     void shift_states_above(EnforcerBlockerType threshold, int delta);
 

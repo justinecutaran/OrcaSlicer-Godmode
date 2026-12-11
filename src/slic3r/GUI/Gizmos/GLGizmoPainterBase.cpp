@@ -779,6 +779,13 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
                 m_parent.set_as_dirty();
                 return true;
             }
+
+            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
+                if (this->on_custom_tool_wheel(action == SLAGizmoEventType::MouseWheelDown)) {
+                    m_parent.set_as_dirty();
+                    return true;
+                }
+            }
         }
     }
 
@@ -907,7 +914,14 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
 
             assert(mesh_idx < int(m_triangle_selectors.size()));
             const TriangleSelector::ClippingPlane &clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
-            if (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER)) {
+            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
+                if (action != SLAGizmoEventType::Dragging && !projected_mouse_positions.empty()) {
+                    if (this->on_custom_tool_click(projected_mouse_positions.front(), trafo_matrix, trafo_matrix_not_translate, new_state, alt_down))
+                        m_triangle_selectors[mesh_idx]->request_update_render_data(true);
+                }
+                m_last_mouse_click = _mouse_position;
+                return true;
+            } else if (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER)) {
                 for(const ProjectedMousePosition &projected_mouse_position : projected_mouse_positions) {
                     assert(projected_mouse_position.mesh_idx == mesh_idx);
                     const Vec3f mesh_hit = projected_mouse_position.mesh_hit;
@@ -952,7 +966,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
         return true;
     }
 
-    if (action == SLAGizmoEventType::Moving && (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER))) {
+    if (action == SLAGizmoEventType::Moving && (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER))) {
         if (m_triangle_selectors.empty())
             return false;
 
@@ -996,6 +1010,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
         if (m_rr.mesh_id == -1) {
             // Clean selected by seed fill for all triangles in all meshes when a mouse isn't pointing on any mesh.
             seed_fill_unselect_all();
+            this->clear_custom_tool_hover();
             m_seed_fill_last_mesh_id = -1;
 
             // In case we have no valid hit, we can return.
@@ -1011,7 +1026,14 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
 
         assert(m_rr.mesh_id < int(m_triangle_selectors.size()));
         const TriangleSelector::ClippingPlane &clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
-        if (m_tool_type == ToolType::SMART_FILL)
+        if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
+            ProjectedMousePosition hit_pos { m_rr.hit, m_rr.mesh_id, m_rr.facet };
+            this->on_custom_tool_hover(hit_pos, trafo_matrix, trafo_matrix_not_translate, alt_down);
+            m_triangle_selectors[m_rr.mesh_id]->request_update_render_data();
+            m_seed_fill_last_mesh_id = m_rr.mesh_id;
+            m_parent.set_as_dirty();
+            return true;
+        } else if (m_tool_type == ToolType::SMART_FILL)
             m_triangle_selectors[m_rr.mesh_id]->seed_fill_select_triangles(m_rr.hit, int(m_rr.facet), trafo_matrix_not_translate, clp, m_smart_fill_angle,
                                                                            m_paint_on_overhangs_only ? get_highlight_angle_limit_deg() : 0.f, get_tilt_up_direction(), false);
         else if (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER)
@@ -1070,8 +1092,11 @@ bool GLGizmoPainterBase::on_mouse(const wxMouseEvent &mouse_event)
             // to do anything more
             return true;
     } else if (mouse_event.RightDown()){
+        const bool pass_mods = (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT);
         if (!control_down && selected_object_idx != -1 &&
-            gizmo_event(SLAGizmoEventType::RightDown, mouse_pos, false, false, false)) 
+            gizmo_event(SLAGizmoEventType::RightDown, mouse_pos,
+                        pass_mods ? mouse_event.ShiftDown() : false,
+                        pass_mods ? mouse_event.AltDown() : false, false))
             // event was taken care of
             return true;
     } else if (mouse_event.Dragging()) {

@@ -340,6 +340,8 @@ set(lisbslic3r_sources
     Geometry.hpp
     Geometry/MedialAxis.cpp
     Geometry/MedialAxis.hpp
+    Geometry/SupportPaintSelector.cpp
+    Geometry/SupportPaintSelector.hpp
     Geometry/Voronoi.cpp
     Geometry/Voronoi.hpp
     Geometry/VoronoiOffset.cpp

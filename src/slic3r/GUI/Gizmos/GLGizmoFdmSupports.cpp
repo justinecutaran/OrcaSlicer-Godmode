@@ -43,6 +43,8 @@
 #include <memory>
 #include <mutex>
 #include "slic3r/GUI/GLModel.hpp"
+#include "slic3r/GUI/GLShader.hpp"
+#include "slic3r/GUI/Camera.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "slic3r/GUI/3DScene.hpp"
 #include <wx/event.h>
@@ -89,6 +91,8 @@ void GLGizmoFdmSupports::on_shutdown()
     m_print_instance.model_instance = NULL;
 
     m_highlight_by_angle_threshold_deg = 0.f;
+    m_paint_mesh_caches.clear();
+    clear_custom_tool_hover();
     m_parent.use_slope(false);
     m_parent.toggle_model_objects_visibility(true);
 }
@@ -156,6 +160,24 @@ bool GLGizmoFdmSupports::on_init()
         {ctrl + _L("Mouse wheel"), _L("Gap area")}
     };
 
+    const wxString alt = GUI::shortkey_alt_prefix();
+    m_shortcuts_face_select = {
+        enforce_shortcut,
+        block_shortcut,
+        remove_shortcut,
+        {shift + _L("Right mouse button"), _L("Erase")},
+        {ctrl + _L("Mouse wheel"), _L("Coplanar angle")}
+    };
+
+    m_shortcuts_edge_select = {
+        enforce_shortcut,
+        block_shortcut,
+        remove_shortcut,
+        {shift + _L("Right mouse button"), _L("Erase")},
+        {alt + _L("Click"), _L("Select full edge loop")},
+        {ctrl + _L("Mouse wheel"), _L("Edge strip width / Corner radius")}
+    };
+
     m_print_instance = PrintInstance();
     return true;
 }
@@ -179,6 +201,7 @@ void GLGizmoFdmSupports::render_painter_gizmo()
     m_c->object_clipper()->render_cut();
     m_c->instances_hider()->render_cut();
     render_cursor();
+    render_edge_corner_hover_preview();
 
     glsafe(::glDisable(GL_BLEND));
 }
@@ -227,6 +250,7 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     // when support painting tool is on, reset highlight threshold angle
     if (m_support_threshold_angle == -1) {
         m_highlight_by_angle_threshold_deg = support_threshold_angle;
+        m_face_overhang_angle_deg = (support_threshold_angle > 0) ? float(support_threshold_angle) : 45.f;
         m_parent.set_slope_normal_angle(90.f - m_highlight_by_angle_threshold_deg);
     }
     m_support_threshold_angle = support_threshold_angle;
@@ -278,18 +302,29 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
 
     ImGui::AlignTextToFramePadding();
     m_imgui->text(m_desc.at("tool_type"));
-    std::array<wchar_t, 4> tool_ids = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
+    std::array<wchar_t, 6> tool_ids = {
+        ImGui::CircleButtonIcon,
+        ImGui::SphereButtonIcon,
+        ImGui::FillButtonIcon,
+        ImGui::GapFillIcon,
+        k_tool_face_select,
+        k_tool_edge_select
+    };
     std::array<wchar_t, 4> icons;
     if (m_is_dark_mode)
         icons = { ImGui::CircleButtonDarkIcon, ImGui::SphereButtonDarkIcon, ImGui::FillButtonDarkIcon, ImGui::GapFillDarkIcon };
     else
         icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
 
-    std::array<wxString, 4> tool_tips = { _L("Circle"), _L("Sphere"), _L("Fill"), _L("Gap Fill") };
-    for (int i = 0; i < tool_ids.size(); i++) {
-        //std::string  str_label = std::string("##");
-        //std::wstring btn_name = icons[i] + boost::nowide::widen(str_label);
-
+    std::array<wxString, 6> tool_tips = {
+        _L("Circle"),
+        _L("Sphere"),
+        _L("Fill"),
+        _L("Gap Fill"),
+        _L("Underside / Face Select"),
+        _L("Corner / Edge Select")
+    };
+    for (int i = 0; i < int(tool_ids.size()); i++) {
         if (i != 0) ImGui::SameLine((empty_button_width + m_imgui->scaled(1.75f)) * i + m_imgui->scaled(1.3f));
 
         bool is_active = m_current_tool == tool_ids[i];
@@ -302,12 +337,51 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
         ImGui::PushStyleColor(ImGuiCol_ButtonActive , is_active ? ImVec4(0.f, .59f, .53f, .30f) : ImVec4(0,0,0,0));         // ORCA
         ImGui::PushStyleColor(ImGuiCol_Border       , is_active ? ImGuiWrapper::COL_ORCA        : ImVec4(0,0,0,0));         // ORCA
         ImGui::PushStyleColor(ImGuiCol_BorderActive , is_active ? ImGuiWrapper::COL_ORCA        : ImVec4(0,0,0,0));         // ORCA matched color for fixing flicker on click
-        bool btn_clicked = m_imgui->glyph_button(icons[i], ImVec2(16.f  * scale, 16.f  * scale)); // ORCA glyph_button for fixing unequal paddings
+
+        bool btn_clicked = false;
+        if (i < 4) {
+            btn_clicked = m_imgui->glyph_button(icons[i], ImVec2(16.f * scale, 16.f * scale)); // ORCA glyph_button for fixing unequal paddings
+        } else {
+            const ImVec2 btn_sz(24.f * scale, 24.f * scale);
+            const char *btn_id = (tool_ids[i] == k_tool_face_select) ? "##s11_face_select_btn" : "##s11_edge_select_btn";
+            btn_clicked = ImGui::Button(btn_id, btn_sz);
+            const ImVec2 p0 = ImGui::GetItemRectMin();
+            const ImVec2 p1 = ImGui::GetItemRectMax();
+            const ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+            const float r = 7.0f * scale;
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const ImU32 fg = m_is_dark_mode ? IM_COL32(235, 240, 245, 255) : IM_COL32(45, 52, 60, 255);
+            const ImU32 accent = IM_COL32(0, 174, 155, 255);
+            if (tool_ids[i] == k_tool_face_select) {
+                // Crisp underside plane diamond + downward indicator arrow
+                const ImVec2 pts[4] = {
+                    ImVec2(c.x, c.y - r * 0.75f),
+                    ImVec2(c.x + r, c.y - r * 0.15f),
+                    ImVec2(c.x, c.y + r * 0.45f),
+                    ImVec2(c.x - r, c.y - r * 0.15f)
+                };
+                dl->AddConvexPolyFilled(pts, 4, IM_COL32(0, 174, 155, 110));
+                dl->AddPolyline(pts, 4, is_active ? accent : fg, ImDrawFlags_Closed, 1.5f * scale);
+                dl->AddLine(ImVec2(c.x, c.y + r * 0.45f), ImVec2(c.x, c.y + r * 0.95f), is_active ? accent : fg, 1.5f * scale);
+            } else {
+                // Crisp angled crease edge chain with glowing corner vertices
+                const ImVec2 e0(c.x - r * 0.9f, c.y + r * 0.55f);
+                const ImVec2 e1(c.x, c.y - r * 0.55f);
+                const ImVec2 e2(c.x + r * 0.9f, c.y + r * 0.35f);
+                dl->AddLine(e0, e1, is_active ? accent : fg, 1.8f * scale);
+                dl->AddLine(e1, e2, is_active ? accent : fg, 1.8f * scale);
+                dl->AddCircleFilled(e0, 2.2f * scale, accent);
+                dl->AddCircleFilled(e1, 2.5f * scale, accent);
+                dl->AddCircleFilled(e2, 2.2f * scale, accent);
+            }
+        }
+
         ImGui::PopStyleColor(6);
         ImGui::PopStyleVar(3);
 
         if (btn_clicked && m_current_tool != tool_ids[i]) {
             m_current_tool = tool_ids[i];
+            clear_custom_tool_hover();
             for (auto& triangle_selector : m_triangle_selectors) {
                 triangle_selector->seed_fill_unselect_all_triangles();
                 triangle_selector->request_update_render_data();
@@ -416,9 +490,115 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
             update_model_object();
             m_parent.set_as_dirty();
         }
+    } else if (m_current_tool == k_tool_face_select) {
+        m_tool_type   = ToolType::FACE_SELECT;
+        m_cursor_type = TriangleSelector::CursorType::POINTER;
+
+        std::string deg_fmt = std::string("%.f") + I18N::translate_utf8("°", "Face angle threshold, placed after the number with no whitespace in between.");
+
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Coplanar angle"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        m_imgui->bbl_slider_float_style("##s11_coplanar_angle", &m_face_coplanar_angle_deg, 0.f, 90.f, deg_fmt.data(), 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        ImGui::BBLDragFloat("##s11_coplanar_angle_input", &m_face_coplanar_angle_deg, 0.5f, 0.f, 90.f, "%.1f");
+
+        m_imgui->bbl_checkbox(_L("Undersides only"), m_face_undersides_only);
+
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Overhang angle"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        if (m_imgui->bbl_slider_float_style("##s11_face_overhang_angle", &m_face_overhang_angle_deg, 0.f, 89.f, deg_fmt.data(), 1.0f, true)) {
+            m_highlight_by_angle_threshold_deg = m_face_overhang_angle_deg;
+            m_parent.set_slope_normal_angle(90.f - m_highlight_by_angle_threshold_deg);
+            if (!m_parent.is_using_slope())
+                m_parent.use_slope(true);
+            m_parent.set_as_dirty();
+        }
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        if (ImGui::BBLDragFloat("##s11_face_overhang_angle_input", &m_face_overhang_angle_deg, 0.5f, 0.f, 89.f, "%.1f")) {
+            m_highlight_by_angle_threshold_deg = m_face_overhang_angle_deg;
+            m_parent.set_slope_normal_angle(90.f - m_highlight_by_angle_threshold_deg);
+            m_parent.set_as_dirty();
+        }
+
+        if (m_imgui->button(_L("Select all undersides")))
+            apply_batch_face_selection(/*flat_ceilings_only=*/false, /*block=*/false);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            apply_batch_face_selection(/*flat_ceilings_only=*/false, /*block=*/true);
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Left-click: enforce all undersides matching overhang angle. Right-click: block."), max_tooltip_width);
+
+        ImGui::SameLine();
+        if (m_imgui->button(_L("Select flat ceilings")))
+            apply_batch_face_selection(/*flat_ceilings_only=*/true, /*block=*/false);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            apply_batch_face_selection(/*flat_ceilings_only=*/true, /*block=*/true);
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Left-click: enforce horizontal undersides (within 5°). Right-click: block."), max_tooltip_width);
+    } else if (m_current_tool == k_tool_edge_select) {
+        m_tool_type   = ToolType::EDGE_SELECT;
+        m_cursor_type = TriangleSelector::CursorType::POINTER;
+
+        // Mode selector: Auto / Edges only / Corners only
+        auto mode_btn = [&](const wxString &label, EdgeCornerMode mode) {
+            const bool active = (m_edge_corner_mode == mode);
+            ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.f, .59f, .53f, .35f) : ImVec4(.4f, .4f, .4f, .15f));
+            if (m_imgui->button(label)) {
+                m_edge_corner_mode = mode;
+                clear_custom_tool_hover();
+            }
+            ImGui::PopStyleColor();
+        };
+        mode_btn(_L("Auto"), EdgeCornerMode::Auto);
+        ImGui::SameLine();
+        mode_btn(_L("Edges only"), EdgeCornerMode::EdgesOnly);
+        ImGui::SameLine();
+        mode_btn(_L("Corners only"), EdgeCornerMode::CornersOnly);
+
+        m_imgui->bbl_checkbox(_L("Chain along smooth edges"), m_edge_chain_smooth);
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Trace connected crease edges automatically. Hold Alt while hovering or clicking to select a full closed edge loop."), max_tooltip_width);
+
+        m_imgui->bbl_checkbox(_L("Overhang edges/corners only"), m_edge_overhang_only);
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Snap only to edges and corners touching overhangs or bottom rims (ignores top rims)."), max_tooltip_width);
+
+        std::string deg_fmt = std::string("%.f") + I18N::translate_utf8("°", "Face angle threshold, placed after the number with no whitespace in between.");
+
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Crease angle"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        m_imgui->bbl_slider_float_style("##s11_crease_angle", &m_edge_crease_angle_deg, 5.f, 120.f, deg_fmt.data(), 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        ImGui::BBLDragFloat("##s11_crease_angle_input", &m_edge_crease_angle_deg, 0.5f, 5.f, 120.f, "%.1f");
+
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Edge strip width"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        m_imgui->bbl_slider_float_style("##s11_edge_width", &m_edge_paint_width_mm, 0.2f, 10.0f, "%.1f mm", 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        ImGui::BBLDragFloat("##s11_edge_width_input", &m_edge_paint_width_mm, 0.1f, 0.2f, 10.0f, "%.2f");
+
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Corner radius"));
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        m_imgui->bbl_slider_float_style("##s11_corner_radius", &m_corner_paint_radius_mm, 0.3f, 10.0f, "%.1f mm", 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5 * slider_icon_width);
+        ImGui::BBLDragFloat("##s11_corner_radius_input", &m_corner_paint_radius_mm, 0.1f, 0.3f, 10.0f, "%.2f");
     }
 
-    if (m_current_tool != ImGui::GapFillIcon) {
+    if (m_current_tool != ImGui::GapFillIcon && m_current_tool != k_tool_face_select) {
         m_imgui->bbl_checkbox(m_desc["on_overhangs_only"], m_paint_on_overhangs_only);
         if (ImGui::IsItemHovered())
             m_imgui->tooltip(format_wxstr(_L("Allows painting only on facets selected by: \"%1%\""), m_desc["highlight_by_angle"]),
@@ -443,6 +623,7 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     ImGui::PushItemWidth(sliders_width);
     wxString tooltip = _L("Highlight faces according to overhang angle.");
     if (m_imgui->bbl_slider_float_style("##angle_threshold_deg", &m_highlight_by_angle_threshold_deg, 0.f, 90.f, format_str.data(), 1.0f, true, tooltip)) {
+        m_face_overhang_angle_deg = std::clamp(m_highlight_by_angle_threshold_deg, 0.f, 89.f);
         m_parent.set_slope_normal_angle(90.f - m_highlight_by_angle_threshold_deg);
         if (!m_parent.is_using_slope()) {
             m_parent.use_slope(true);
@@ -521,6 +702,10 @@ void GLGizmoFdmSupports::render_tooltip_button(float x, float y) {
                 return m_shortcuts_bucket_fill;
             case ImGui::GapFillIcon:
                 return m_shortcuts_gap_fill;
+            case k_tool_face_select:
+                return m_shortcuts_face_select;
+            case k_tool_edge_select:
+                return m_shortcuts_edge_select;
             default:
                 return {};
         }
@@ -596,6 +781,305 @@ void GLGizmoFdmSupports::select_facets_by_angle(float threshold_deg, bool block)
     m_parent.set_as_dirty();
 }
 
+void GLGizmoFdmSupports::ensure_paint_mesh_caches()
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo)
+        return;
+
+    size_t part_count = 0;
+    for (const ModelVolume *mv : mo->volumes)
+        if (mv->is_model_part())
+            ++part_count;
+
+    if (m_paint_mesh_caches.size() == part_count) {
+        bool all_valid = true;
+        size_t idx = 0;
+        for (const ModelVolume *mv : mo->volumes) {
+            if (!mv->is_model_part())
+                continue;
+            if (m_paint_mesh_caches[idx].its != &mv->mesh().its) {
+                all_valid = false;
+                break;
+            }
+            ++idx;
+        }
+        if (all_valid)
+            return;
+    }
+
+    m_paint_mesh_caches.clear();
+    m_paint_mesh_caches.resize(part_count);
+    size_t idx = 0;
+    for (const ModelVolume *mv : mo->volumes) {
+        if (!mv->is_model_part())
+            continue;
+        m_paint_mesh_caches[idx].build(mv->mesh().its);
+        ++idx;
+    }
+}
+
+void GLGizmoFdmSupports::apply_batch_face_selection(bool flat_ceilings_only, bool block)
+{
+    ensure_paint_mesh_caches();
+    const Selection &selection = m_parent.get_selection();
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo || mo->instances.empty())
+        return;
+    const ModelInstance *mi = mo->instances[selection.get_instance_idx()];
+    const Vec3f up_dir = get_tilt_up_direction();
+    const EnforcerBlockerType state = block ? EnforcerBlockerType::BLOCKER : EnforcerBlockerType::ENFORCER;
+
+    int mesh_id = -1;
+    bool any_changed = false;
+    for (const ModelVolume *mv : mo->volumes) {
+        if (!mv->is_model_part())
+            continue;
+        ++mesh_id;
+        if (mesh_id >= int(m_paint_mesh_caches.size()) || mesh_id >= int(m_triangle_selectors.size()))
+            continue;
+
+        const Transform3d trafo_no_translate = mi->get_matrix_no_offset() * mv->get_matrix_no_offset();
+        const std::vector<int> facets = flat_ceilings_only
+            ? select_all_flat_ceilings(m_paint_mesh_caches[mesh_id], trafo_no_translate, up_dir, 5.0f)
+            : select_all_underside_faces(m_paint_mesh_caches[mesh_id], trafo_no_translate, up_dir, m_face_overhang_angle_deg);
+
+        if (!facets.empty()) {
+            paint_face_patch_into_selector(*m_triangle_selectors[mesh_id], facets, state);
+            m_triangle_selectors[mesh_id]->request_update_render_data(true);
+            any_changed = true;
+        }
+    }
+
+    if (any_changed) {
+        const std::string snap_name = flat_ceilings_only
+            ? (block ? "Block flat ceilings" : "Enforce flat ceilings")
+            : (block ? "Block all undersides" : "Enforce all undersides");
+        Plater::TakeSnapshot snapshot(wxGetApp().plater(), snap_name, UndoRedo::SnapshotType::GizmoAction);
+        update_model_object();
+        m_parent.set_as_dirty();
+    }
+}
+
+void GLGizmoFdmSupports::clear_custom_tool_hover()
+{
+    m_edge_hover_pick    = {};
+    m_edge_hover_mesh_id = -1;
+    m_edge_hover_loop    = false;
+}
+
+bool GLGizmoFdmSupports::on_custom_tool_hover(
+    const ProjectedMousePosition &hit,
+    const Transform3d            &trafo_matrix,
+    const Transform3d            &trafo_no_translate,
+    bool                          alt_down)
+{
+    ensure_paint_mesh_caches();
+    if (hit.mesh_idx < 0 || hit.mesh_idx >= int(m_paint_mesh_caches.size()) || hit.mesh_idx >= int(m_triangle_selectors.size()))
+        return false;
+
+    const Vec3f up_dir = get_tilt_up_direction();
+    if (m_tool_type == ToolType::FACE_SELECT) {
+        clear_custom_tool_hover();
+        const std::vector<int> facets = select_face_patch(
+            m_paint_mesh_caches[hit.mesh_idx],
+            int(hit.facet_idx),
+            trafo_no_translate,
+            up_dir,
+            m_face_coplanar_angle_deg,
+            m_face_undersides_only,
+            m_face_overhang_angle_deg);
+        m_triangle_selectors[hit.mesh_idx]->seed_fill_select_facets(facets);
+        return !facets.empty();
+    }
+
+    if (m_tool_type == ToolType::EDGE_SELECT) {
+        m_triangle_selectors[hit.mesh_idx]->seed_fill_unselect_all_triangles();
+        EdgeCornerPickParams params;
+        params.mode                   = m_edge_corner_mode;
+        params.search_radius_mm       = std::max(3.5f, 3.0f * std::max(m_edge_paint_width_mm, m_corner_paint_radius_mm));
+        params.crease_angle_deg       = m_edge_crease_angle_deg;
+        params.corner_break_angle_deg = m_edge_crease_angle_deg;
+        params.chain_smooth_edges     = m_edge_chain_smooth;
+        params.loop_select            = alt_down;
+        params.overhang_edges_only    = m_edge_overhang_only;
+        params.overhang_angle_deg     = m_face_overhang_angle_deg;
+
+        m_edge_hover_pick    = pick_edge_or_corner(m_paint_mesh_caches[hit.mesh_idx], hit.mesh_hit, int(hit.facet_idx), trafo_matrix, up_dir, params);
+        m_edge_hover_trafo   = trafo_matrix;
+        m_edge_hover_mesh_id = hit.mesh_idx;
+        m_edge_hover_loop    = alt_down;
+        return m_edge_hover_pick.valid();
+    }
+
+    return false;
+}
+
+bool GLGizmoFdmSupports::on_custom_tool_click(
+    const ProjectedMousePosition &hit,
+    const Transform3d            &trafo_matrix,
+    const Transform3d            &trafo_no_translate,
+    EnforcerBlockerType           new_state,
+    bool                          alt_down)
+{
+    ensure_paint_mesh_caches();
+    if (hit.mesh_idx < 0 || hit.mesh_idx >= int(m_paint_mesh_caches.size()) || hit.mesh_idx >= int(m_triangle_selectors.size()))
+        return false;
+
+    const Vec3f up_dir = get_tilt_up_direction();
+    if (m_tool_type == ToolType::FACE_SELECT) {
+        const std::vector<int> facets = select_face_patch(
+            m_paint_mesh_caches[hit.mesh_idx],
+            int(hit.facet_idx),
+            trafo_no_translate,
+            up_dir,
+            m_face_coplanar_angle_deg,
+            m_face_undersides_only,
+            m_face_overhang_angle_deg);
+        if (facets.empty())
+            return false;
+        paint_face_patch_into_selector(*m_triangle_selectors[hit.mesh_idx], facets, new_state);
+        m_triangle_selectors[hit.mesh_idx]->seed_fill_select_facets(facets);
+        return true;
+    }
+
+    if (m_tool_type == ToolType::EDGE_SELECT) {
+        EdgeCornerPickParams params;
+        params.mode                   = m_edge_corner_mode;
+        params.search_radius_mm       = std::max(3.5f, 3.0f * std::max(m_edge_paint_width_mm, m_corner_paint_radius_mm));
+        params.crease_angle_deg       = m_edge_crease_angle_deg;
+        params.corner_break_angle_deg = m_edge_crease_angle_deg;
+        params.chain_smooth_edges     = m_edge_chain_smooth;
+        params.loop_select            = alt_down;
+        params.overhang_edges_only    = m_edge_overhang_only;
+        params.overhang_angle_deg     = m_face_overhang_angle_deg;
+
+        const EdgeCornerPickResult pick = pick_edge_or_corner(
+            m_paint_mesh_caches[hit.mesh_idx], hit.mesh_hit, int(hit.facet_idx), trafo_matrix, up_dir, params);
+        if (!pick.valid())
+            return false;
+
+        const TriangleSelector::ClippingPlane clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
+        const float ovh_limit = m_paint_on_overhangs_only ? get_highlight_angle_limit_deg() : 0.0f;
+
+        if (pick.kind == EdgeCornerPickResult::Kind::Corner) {
+            paint_corner_into_selector(
+                *m_triangle_selectors[hit.mesh_idx],
+                m_paint_mesh_caches[hit.mesh_idx],
+                pick,
+                new_state,
+                trafo_matrix,
+                trafo_no_translate,
+                clp,
+                m_corner_paint_radius_mm,
+                m_paint_on_overhangs_only,
+                ovh_limit,
+                up_dir);
+        } else {
+            paint_edge_chain_into_selector(
+                *m_triangle_selectors[hit.mesh_idx],
+                m_paint_mesh_caches[hit.mesh_idx],
+                pick,
+                new_state,
+                trafo_matrix,
+                trafo_no_translate,
+                clp,
+                m_edge_paint_width_mm,
+                m_paint_on_overhangs_only,
+                ovh_limit,
+                up_dir);
+        }
+
+        m_edge_hover_pick    = pick;
+        m_edge_hover_trafo   = trafo_matrix;
+        m_edge_hover_mesh_id = hit.mesh_idx;
+        m_edge_hover_loop    = alt_down;
+        return true;
+    }
+
+    return false;
+}
+
+bool GLGizmoFdmSupports::on_custom_tool_wheel(bool wheel_down)
+{
+    if (m_tool_type == ToolType::FACE_SELECT) {
+        m_face_coplanar_angle_deg = std::clamp(m_face_coplanar_angle_deg + (wheel_down ? -1.0f : 1.0f), 0.0f, 90.0f);
+        return true;
+    }
+    if (m_tool_type == ToolType::EDGE_SELECT) {
+        if (m_edge_corner_mode == EdgeCornerMode::CornersOnly)
+            m_corner_paint_radius_mm = std::clamp(m_corner_paint_radius_mm + (wheel_down ? -0.2f : 0.2f), 0.3f, 10.0f);
+        else
+            m_edge_paint_width_mm = std::clamp(m_edge_paint_width_mm + (wheel_down ? -0.2f : 0.2f), 0.2f, 10.0f);
+        return true;
+    }
+    return false;
+}
+
+void GLGizmoFdmSupports::render_edge_corner_hover_preview()
+{
+    if (m_tool_type != ToolType::EDGE_SELECT || !m_edge_hover_pick.valid())
+        return;
+
+    const Camera &camera = wxGetApp().plater()->get_camera();
+    const Transform3d &view_mat = camera.get_view_matrix();
+    const Transform3d &proj_mat = camera.get_projection_matrix();
+
+    const ColorRGBA glow_color = m_edge_hover_loop
+        ? ColorRGBA(1.0f, 0.72f, 0.12f, 0.95f)  // amber for Alt full-loop hover
+        : ColorRGBA(0.0f, 0.92f, 0.85f, 0.95f); // cyan for normal edge/corner hover
+
+    glsafe(::glDisable(GL_DEPTH_TEST));
+
+    if (m_edge_hover_pick.kind == EdgeCornerPickResult::Kind::Corner) {
+        if (GLShaderProgram *shader = wxGetApp().get_shader("gouraud_light")) {
+            const Vec3d world_pos = m_edge_hover_trafo * m_edge_hover_pick.corner_pos.cast<double>();
+            GLModel sphere;
+            sphere.init_from(smooth_sphere(16, m_corner_paint_radius_mm));
+            sphere.set_color(ColorRGBA(glow_color.r(), glow_color.g(), glow_color.b(), 0.45f));
+
+            const Transform3d model_mat = Geometry::translation_transform(world_pos);
+            const Transform3d mv = view_mat * model_mat;
+            shader->start_using();
+            shader->set_uniform("view_model_matrix", mv);
+            shader->set_uniform("projection_matrix", proj_mat);
+            const Matrix3d view_normal_matrix = mv.matrix().block(0, 0, 3, 3).inverse().transpose();
+            shader->set_uniform("view_normal_matrix", view_normal_matrix);
+            sphere.render();
+            shader->stop_using();
+        }
+    } else if (m_edge_hover_pick.preview_polyline.size() >= 2) {
+        if (GLShaderProgram *shader = wxGetApp().get_shader("flat")) {
+            GLModel::Geometry line_geom;
+            line_geom.format = { GLModel::Geometry::EPrimitiveType::Lines, GLModel::Geometry::EVertexLayout::P3 };
+            line_geom.color  = glow_color;
+
+            const size_t n = m_edge_hover_pick.preview_polyline.size();
+            line_geom.reserve_vertices(n);
+            line_geom.reserve_indices((n - 1) * 2);
+            for (size_t i = 0; i < n; ++i) {
+                const Vec3f wp = (m_edge_hover_trafo * m_edge_hover_pick.preview_polyline[i].cast<double>()).cast<float>();
+                line_geom.add_vertex(wp);
+            }
+            for (size_t i = 0; i + 1 < n; ++i)
+                line_geom.add_line(uint32_t(i), uint32_t(i + 1));
+
+            GLModel line_model;
+            line_model.init_from(std::move(line_geom));
+
+            shader->start_using();
+            shader->set_uniform("view_model_matrix", view_mat);
+            shader->set_uniform("projection_matrix", proj_mat);
+            glsafe(::glLineWidth(3.5f));
+            line_model.render();
+            glsafe(::glLineWidth(1.0f));
+            shader->stop_using();
+        }
+    }
+
+    glsafe(::glEnable(GL_DEPTH_TEST));
+}
+
 //BBS: remove const
 void GLGizmoFdmSupports::update_model_object()
 {
@@ -631,6 +1115,8 @@ void GLGizmoFdmSupports::update_from_model_object(bool first_update)
 
     const ModelObject* mo = m_c->selection_info()->model_object();
     m_triangle_selectors.clear();
+    m_paint_mesh_caches.clear();
+    clear_custom_tool_hover();
     //BBS: add timestamp logic
     m_volume_timestamps.clear();
 

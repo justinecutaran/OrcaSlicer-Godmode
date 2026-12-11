@@ -2059,6 +2059,30 @@ void TriangleSelector::seed_fill_unselect_all_triangles()
             triangle.unselect_by_seed_fill();
 }
 
+void TriangleSelector::seed_fill_select_facets(const std::vector<int> &facets)
+{
+    seed_fill_unselect_all_triangles();
+    const int n_orig = int(m_mesh.its.indices.size());
+    auto mark_recursive = [&](auto &self, int tr_idx) -> void {
+        if (tr_idx < 0 || tr_idx >= int(m_triangles.size()))
+            return;
+        Triangle &tr = m_triangles[tr_idx];
+        if (!tr.valid())
+            return;
+        if (!tr.is_split()) {
+            tr.select_by_seed_fill();
+            return;
+        }
+        const int n_children = tr.number_of_split_sides() + 1;
+        for (int i = 0; i < n_children; ++i)
+            self(self, tr.children[i]);
+    };
+    for (int f : facets) {
+        if (f >= 0 && f < n_orig)
+            mark_recursive(mark_recursive, f);
+    }
+}
+
 void TriangleSelector::shift_states_above(EnforcerBlockerType threshold, int delta)
 {
     for (Triangle &triangle : m_triangles) {

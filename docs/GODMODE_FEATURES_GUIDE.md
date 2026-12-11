@@ -67,6 +67,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   32. [Live Rough Preview in Prepare (Supports, Brim/Raft, Infill)](#32-live-rough-preview-in-prepare-supports-brimraft-infill)
   33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
   34. [Per-Island Support Type & Geometry Overrides (Mixed Normal + Tree Zones)](#34-per-island-support-type--geometry-overrides-mixed-normal--tree-zones)
+  35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
 
 ---
 
@@ -644,6 +645,23 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 - **Partitioned zones & collision-free merge:** Each geometry-overridden island runs its own isolated support generator pass (`TreeSupport` / `TreeSupport3D` or `PrintObjectSupportMaterial`) on its partitioned overhang zone, then merges all zones into strictly Z-ascending layers with automatic XY overlap clipping (overridden islands take priority over default Zone 0; support interfaces always take priority over support bases) and shared-raft deduplication.
 
 *(Full design doc: [`docs/HLSD/support-island-geometry-zones.md`](HLSD/support-island-geometry-zones.md))*
+
+---
+
+### 35. Manual Support Painting: Underside/Face & Corner/Edge Selection
+
+**Problem solved:** Freehand brushing precise support strips along sharp bottom edges, corners, or recessed flat ceilings takes tedious camera orbiting and steady dragging. Two new precision tools in the **Support Painting** gizmo let you hover and click once to enforce, block, or erase entire underside faces, edge chains, closed perimeter loops, or sharp corners—with live 3D hover previews and 100% `.3mf` backward compatibility.
+
+#### New Tools in Support Painting (`GLGizmoFdmSupports`)
+1. **Underside / Face Select**
+   - Hover over any underside or planar face to see the exact patch highlighted live on the model, then **Left-click** to enforce, **Right-click** to block, or **`Shift + Click`** to erase.
+   - **Controls:** `Coplanar angle` (`0°–90°`, default `15°`), `Undersides only` (default `on`), `Overhang angle` (`0°–89°`, synced with highlight angle), plus one-click **`Select all undersides`** and **`Select flat ceilings`** (`≤ 5°` horizontal undersides — Left-click enforces, Right-click blocks).
+2. **Corner / Edge Select**
+   - Hover near any sharp bottom rim, overhang crease, edge chain, or downward corner/tip to see a glowing **cyan** edge line (or **amber** closed loop while holding **`Alt`**) or a translucent **corner radius sphere** before clicking.
+   - **Controls:** Mode selector (`Auto`, `Edges only`, `Corners only`), `Chain along smooth edges` (default `on`; hold **`Alt`** for full closed perimeter loop), `Overhang edges/corners only` (default `on` — automatically ignores top rims), `Crease angle` (`5°–120°`, default `35°`), `Edge strip width` (`0.2–10.0 mm`, default `1.2 mm`), and `Corner radius` (`0.3–10.0 mm`, default `1.5 mm`).
+   - **Shortcuts:** `Left-click` enforce · `Right-click` block · `Shift + Left/Right-click` erase · `Alt + Click` closed loop · `Ctrl + Mouse wheel` adjust angle / width / radius.
+
+*(Full design doc: [`docs/HLSD/manual-support-selection.md`](HLSD/manual-support-selection.md))*
 
 ---
 

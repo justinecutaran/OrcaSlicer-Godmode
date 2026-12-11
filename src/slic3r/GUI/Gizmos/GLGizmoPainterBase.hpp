@@ -277,6 +277,9 @@ protected:
         SMART_FILL,
         // BBS
         GAP_FILL,
+        // S11: Manual support underside/face & corner/edge selection tools
+        FACE_SELECT,
+        EDGE_SELECT,
     };
 
     struct ProjectedMousePosition
@@ -301,6 +304,19 @@ protected:
     bool     m_paint_on_overhangs_only          = false;
     float    m_highlight_by_angle_threshold_deg = 0.f;
     float    get_highlight_angle_limit_deg() const;
+
+    // S11: Virtual hooks for specialized selection tools (FACE_SELECT / EDGE_SELECT).
+    virtual bool on_custom_tool_hover(const ProjectedMousePosition & /*hit*/,
+                                      const Transform3d            & /*trafo_matrix*/,
+                                      const Transform3d            & /*trafo_no_translate*/,
+                                      bool                           /*alt_down*/) { return false; }
+    virtual bool on_custom_tool_click(const ProjectedMousePosition & /*hit*/,
+                                      const Transform3d            & /*trafo_matrix*/,
+                                      const Transform3d            & /*trafo_no_translate*/,
+                                      EnforcerBlockerType            /*new_state*/,
+                                      bool                           /*alt_down*/) { return false; }
+    virtual bool on_custom_tool_wheel(bool /*wheel_down*/) { return false; }
+    virtual void clear_custom_tool_hover() {}
 
     // Returns the up direction accounting for build plate tilt (default: UnitZ)
     Vec3f get_tilt_up_direction() const;

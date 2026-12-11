@@ -634,6 +634,22 @@ Unlocks full per-island support geometry, type, and style overrides on any `Supp
 
 ---
 
+## 35. Manual Support Painting: Underside/Face & Corner/Edge Selection
+
+Upgrades the `Support Painting` gizmo (`GLGizmoFdmSupports`) with two precision selection tools alongside the existing Circle, Sphere, Fill, and Gap Fill brushes—writing directly into standard `ModelVolume::supported_facets` (`TriangleSelector`) with 100% `.3mf` backward compatibility:
+- **Pure Geometry Engine (`src/libslic3r/Geometry/SupportPaintSelector.{hpp,cpp}`):**
+  - `SupportPaintMeshCache` lazily precomputes per-volume topology (`its_face_neighbors`, normals, centroids, unique undirected edges with dihedral angles, per-vertex incident edges/facets, and vertex angle sums for Gaussian curvature), while evaluating crease angle, overhang angle, object transforms, and build-plate tilt (`up_dir`) dynamically without rebuilding the cache.
+  - **Underside / Face Patch Selector (`select_face_patch`, `select_all_underside_faces`, `select_all_flat_ceilings`):** Dihedral-angle BFS flood-fill (`0°–90°`, default `15°`) restricted by default to downward-facing overhangs (`undersides_only = true`), plus one-click `"Select all undersides"` and `"Select flat ceilings"` (`≤ 5°` from `-up_dir`) batch buttons.
+  - **Corner / Edge / Loop Picker (`pick_edge_or_corner`):** Detects crease edges, overhang-boundary edges, sharp corners (`≥ 3` crease edges, downward local-Z tips, or high discrete Gaussian curvature), traces smooth edge chains (or full closed perimeter loops when `Alt` is held), and filters to supportable overhangs / lower rims by default (`overhang_edges_only = true`) so top rims are ignored.
+  - **Clean `TriangleSelector` painting:** Face patches use `set_facet()` directly (crisp exact boundaries); edge chains sweep `DoublePointCursor` (`SPHERE`, configurable strip width `0.2–10.0 mm`, default `1.2 mm`); corners paint via `SinglePointCursor` (`SPHERE`, configurable radius `0.3–10.0 mm`, default `1.5 mm`).
+- **UI & Live Hover Previews (`GLGizmoPainterBase.{hpp,cpp}`, `GLGizmoFdmSupports.{hpp,cpp}`, `TriangleSelector.{hpp,cpp}`):**
+  - Adds `ToolType::FACE_SELECT` (live hover highlight via `TriangleSelector::seed_fill_select_facets()`) and `ToolType::EDGE_SELECT` (live glowing OpenGL edge polyline / `Alt` amber loop / corner radius sphere marker).
+  - Consistent controls: `Left-click` enforces, `Right-click` blocks, `Shift + Left/Right-click` erases, `Alt + Click` selects closed edge loops, `Ctrl + Scroll` adjusts coplanar angle or strip width/corner radius. Every action records an Undo/Redo snapshot and refreshes Live Rough Preview Tier 1.
+- Key files: `src/libslic3r/Geometry/SupportPaintSelector.{hpp,cpp}`, `src/libslic3r/TriangleSelector.{hpp,cpp}`, `src/libslic3r/CMakeLists.txt`, `src/slic3r/GUI/Gizmos/GLGizmoPainterBase.{hpp,cpp}`, `src/slic3r/GUI/Gizmos/GLGizmoFdmSupports.{hpp,cpp}`, `docs/HLSD/manual-support-selection.md`.
+- Tests: `tests/libslic3r/test_support_paint_selector.cpp` (`[support][paint]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
