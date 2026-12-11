@@ -10,6 +10,7 @@
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 #include "libslic3r/Support/SupportPreset.hpp"
 
 #include "Search.hpp"
@@ -5214,6 +5215,116 @@ void TabPrintLayer::update_custom_dirty(std::vector<std::string> &dirty_options,
         else if (config.second->opt_float(layer_height) == option->getFloat()) {
             dirty_options.erase(std::remove(dirty_options.begin(), dirty_options.end(), layer_height), dirty_options.end());
             nonsys_options.erase(std::remove(nonsys_options.begin(), nonsys_options.end(), layer_height), nonsys_options.end());
+        }
+    }
+}
+
+namespace {
+std::vector<std::string> build_support_island_tab_keys()
+{
+    std::vector<std::string> keys = support_island_overridable_keys();
+    auto append_unique = [&keys](const std::string &k) {
+        if (std::find(keys.begin(), keys.end(), k) == keys.end())
+            keys.push_back(k);
+    };
+    append_unique("support_process_preset");
+    append_unique("support_process_preset_scope");
+    append_unique("support_interface_acceleration");
+    append_unique("support_max_volumetric_speed");
+    append_unique("support_disable_cooling");
+    for (const std::string &gk : support_island_geometry_keys())
+        append_unique(gk);
+    return keys;
+}
+
+bool is_support_island_geometry_key(const std::string &key)
+{
+    const auto &gkeys = support_island_geometry_keys();
+    return std::find(gkeys.begin(), gkeys.end(), key) != gkeys.end();
+}
+} // namespace
+
+TabPrintSupportIsland::TabPrintSupportIsland(ParamsPanel* parent) :
+    TabPrintModel(parent, build_support_island_tab_keys())
+{
+    m_parent_tab = wxGetApp().get_model_tab();
+}
+
+void TabPrintSupportIsland::set_island_context(ModelObject* parent_object, uint32_t override_id)
+{
+    m_parent_object = parent_object;
+    m_override_id   = override_id;
+    m_island_model_config.reset();
+
+    if (m_parent_object && m_override_id != 0) {
+        if (SupportIslandOverride *ov = find_support_island_override(m_parent_object->support_island_overrides, m_override_id)) {
+            m_island_model_config.assign_config(ov->config);
+            if (!ov->support_preset_name.empty() && !m_island_model_config.has("support_process_preset")) {
+                m_island_model_config.set_key_value("support_process_preset", new ConfigOptionString(ov->support_preset_name));
+                m_island_model_config.set_key_value("support_process_preset_scope", new ConfigOptionEnum<SupportPresetScope>(ov->support_preset_scope));
+            }
+        }
+    }
+}
+
+void TabPrintSupportIsland::apply_s9_geometry_key_gating()
+{
+    if (!m_active_page)
+        return;
+    const wxString s10_reason = _L("Geometry and support-type island overrides are enabled in S10.");
+    for (const std::string &gk : support_island_geometry_keys())
+        toggle_option(gk, false, -1, s10_reason);
+}
+
+void TabPrintSupportIsland::activate_selected_page(std::function<void()> throw_if_canceled)
+{
+    TabPrintModel::activate_selected_page(throw_if_canceled);
+    apply_s9_geometry_key_gating();
+}
+
+void TabPrintSupportIsland::update()
+{
+    TabPrintModel::update();
+    apply_s9_geometry_key_gating();
+}
+
+void TabPrintSupportIsland::on_value_change(const std::string& opt_key, const boost::any& value)
+{
+    // S9: Geometry/support-type keys are gated (read-only until S10).
+    std::string base_key = opt_key;
+    if (const auto pos = base_key.find('#'); pos != std::string::npos)
+        base_key = base_key.substr(0, pos);
+    if (is_support_island_geometry_key(base_key))
+        return;
+    TabPrintModel::on_value_change(opt_key, value);
+}
+
+void TabPrintSupportIsland::notify_changed(ObjectBase * /*object*/)
+{
+    if (!m_parent_object || m_override_id == 0)
+        return;
+    if (SupportIslandOverride *ov = find_support_island_override(m_parent_object->support_island_overrides, m_override_id)) {
+        ov->config = m_island_model_config.get();
+        if (const auto *opt = ov->config.option<ConfigOptionString>("support_process_preset"))
+            ov->support_preset_name = opt->value;
+        else
+            ov->support_preset_name.clear();
+
+        if (const auto *opt = ov->config.option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
+            ov->support_preset_scope = opt->value;
+        else
+            ov->support_preset_scope = SupportPresetScope::SpeedsAndDynamics;
+
+        // Keep preset metadata in dedicated fields rather than duplicating in explicit config keys.
+        ov->config.erase("support_process_preset");
+        ov->config.erase("support_process_preset_scope");
+    }
+
+    if (Plater *plater = wxGetApp().plater()) {
+        plater->changed_object(*m_parent_object);
+        if (LivePreviewService *lp = plater->live_preview()) {
+            lp->refresh_island_highlights_and_orphans();
+            lp->on_model_changed(to_tier_mask(LivePreviewTier::Supports));
         }
     }
 }

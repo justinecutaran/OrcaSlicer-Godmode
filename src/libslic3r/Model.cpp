@@ -1282,6 +1282,7 @@ ModelObject& ModelObject::assign_copy(const ModelObject &rhs)
     this->sla_drain_holes             = rhs.sla_drain_holes;
     this->brim_points                 = rhs.brim_points;
     this->buttress_lines              = rhs.buttress_lines;
+    this->support_island_overrides    = rhs.support_island_overrides;
     this->layer_config_ranges         = rhs.layer_config_ranges;
     this->layer_height_profile        = rhs.layer_height_profile;
     this->printable                   = rhs.printable;
@@ -1324,6 +1325,7 @@ ModelObject& ModelObject::assign_copy(ModelObject &&rhs)
     this->sla_drain_holes             = std::move(rhs.sla_drain_holes);
     this->brim_points                 = std::move(rhs.brim_points);
     this->buttress_lines              = std::move(rhs.buttress_lines);
+    this->support_island_overrides    = std::move(rhs.support_island_overrides);
     this->layer_config_ranges         = std::move(rhs.layer_config_ranges);
     this->layer_height_profile        = std::move(rhs.layer_height_profile);
     this->printable                   = std::move(rhs.printable);
@@ -4338,6 +4340,17 @@ bool model_buttress_lines_data_changed(const ModelObject& mo, const ModelObject&
         return true;
     for (size_t i = 0; i < mo.buttress_lines.size(); ++i) {
         if (mo.buttress_lines[i] != mo_new.buttress_lines[i])
+            return true;
+    }
+    return false;
+}
+
+bool model_support_island_overrides_data_changed(const ModelObject& mo, const ModelObject& mo_new)
+{
+    if (mo.support_island_overrides.size() != mo_new.support_island_overrides.size())
+        return true;
+    for (size_t i = 0; i < mo.support_island_overrides.size(); ++i) {
+        if (mo.support_island_overrides[i] != mo_new.support_island_overrides[i])
             return true;
     }
     return false;

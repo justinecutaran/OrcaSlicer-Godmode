@@ -679,6 +679,7 @@ public:
     Tab*            get_plate_tab();
     Tab*            get_model_tab(bool part = false);
     Tab*            get_layer_tab();
+    Tab*            get_support_island_tab();
     ConfigOptionMode get_saved_mode();
     ConfigOptionMode get_mode();
     std::string     get_saved_mode_str();

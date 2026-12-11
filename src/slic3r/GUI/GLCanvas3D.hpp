@@ -798,6 +798,7 @@ private:
     // IMEX ghost hover state (plate-owned transparent ghost volumes).
     int m_hover_ghost_head  { -1 };  // physical head index, -1 when not hovering a ghost
     int m_hover_ghost_plate { -1 };  // plate index for the hovered ghost, -1 when none
+    int m_hover_live_preview_support_id { -1 }; // S9: LivePreviewSupport raycaster id under cursor
     //BBS if explosion_ratio is changed, need to update volume bounding box
     mutable float m_explosion_ratio = 1.0;
     std::optional<Vec3d>  m_active_orbit_pivot;
@@ -1363,6 +1364,7 @@ public:
     int get_move_volume_id() const { return m_mouse.drag.move_volume_idx; }
     int get_first_hover_volume_idx() const { return m_hover_volume_idxs.empty() ? -1 : m_hover_volume_idxs.front(); }
     int get_hover_ghost_head()  const { return m_hover_ghost_head; }
+    bool show_live_preview_support_island_menu(int raycaster_id);
     int get_hover_ghost_plate() const { return m_hover_ghost_plate; }
     void set_selected_extruder(int extruder) { m_selected_extruder = extruder;}
 

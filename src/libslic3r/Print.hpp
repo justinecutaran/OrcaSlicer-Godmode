@@ -376,6 +376,14 @@ public:
     bool                         has_effective_support_overlay() const { return m_has_effective_support_overlay; }
     bool                         is_support_preset_missing() const { return m_support_preset_missing; }
     bool                         effective_independent_support_layer_height() const { return m_effective_independent_support_layer_height; }
+    // S9/S10: Per-island resolved support configs keyed by SupportIslandOverride::id.
+    const std::map<uint32_t, PrintObjectConfig>& island_support_configs() const { return m_island_support_configs; }
+    const PrintObjectConfig*     island_support_config(uint32_t island_id) const {
+        auto it = m_island_support_configs.find(island_id);
+        return it != m_island_support_configs.end() ? &it->second : nullptr;
+    }
+    const std::set<uint32_t>&    matched_island_override_ids() const { return m_matched_island_override_ids; }
+    void                         set_matched_island_override_ids(std::set<uint32_t> ids) const { m_matched_island_override_ids = std::move(ids); }
     // Godmode: effective PrintConfig for this object (per-object override if set, otherwise Print::config()).
     const PrintConfig&           print_config() const;
     bool                         has_print_config_override() const { return m_print_config_override != nullptr; }
@@ -588,6 +596,9 @@ public:
         m_support_preset_missing                     = preset_missing;
         m_effective_independent_support_layer_height = indep_lh;
     }
+    void                    set_island_support_configs(std::map<uint32_t, PrintObjectConfig> cfgs) {
+        m_island_support_configs = std::move(cfgs);
+    }
     void                    set_print_config_override(std::unique_ptr<PrintConfig> cfg, bool has_print_sequence_override) {
         m_print_config_override = std::move(cfg);
         m_has_print_sequence_override = has_print_sequence_override;
@@ -701,6 +712,8 @@ private:
     bool                                    m_has_effective_support_overlay { false };
     bool                                    m_support_preset_missing { false };
     bool                                    m_effective_independent_support_layer_height { true };
+    std::map<uint32_t, PrintObjectConfig>   m_island_support_configs;
+    mutable std::set<uint32_t>              m_matched_island_override_ids;
     std::unique_ptr<PrintConfig>            m_print_config_override;
     bool                                    m_has_print_sequence_override { false };
     // Translation in Z + Rotation + Scaling / Mirroring.

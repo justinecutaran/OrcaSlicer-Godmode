@@ -533,6 +533,7 @@ const std::string LEGACY_CAD_RECIPE_FILE = "Metadata/SnapOrca_cad.bin";
 const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/layer_config_ranges.xml";
 const std::string BRIM_EAR_POINTS_FILE = "Metadata/brim_ear_points.txt";
 const std::string BUTTRESS_LINES_FILE = "Metadata/vertical_buttress_lines.txt";
+const std::string SUPPORT_ISLAND_OVERRIDES_FILE = "Metadata/support_island_overrides.config";
 /*const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";*/
 const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/custom_gcode_per_layer.xml";
@@ -1313,6 +1314,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         typedef std::map<int, t_layer_config_ranges> IdToLayerConfigRangesMap;
         typedef std::map<int, BrimPoints>             IdToBrimPointsMap;
         typedef std::map<int, VerticalButtressLines>  IdToButtressLinesMap;
+        typedef std::map<int, SupportIslandOverrides> IdToSupportIslandOverridesMap;
         /*typedef std::map<int, std::vector<sla::SupportPoint>> IdToSlaSupportPointsMap;
         typedef std::map<int, std::vector<sla::DrainHole>> IdToSlaDrainHolesMap;*/
         using PathToEmbossShapeFileMap = std::map<std::string, std::shared_ptr<std::string>>;
@@ -1510,6 +1512,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         IdToLayerConfigRangesMap m_layer_config_ranges;
         IdToBrimPointsMap m_brim_ear_points;
         IdToButtressLinesMap m_buttress_lines;
+        IdToSupportIslandOverridesMap m_support_island_overrides;
         /*IdToSlaSupportPointsMap m_sla_support_points;
         IdToSlaDrainHolesMap    m_sla_drain_holes;*/
         PathToEmbossShapeFileMap m_path_to_emboss_shape_files;
@@ -1598,6 +1601,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         void _extract_sla_drain_holes_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_brim_ear_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_buttress_lines_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
+        void _extract_support_island_overrides_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, ConfigSubstitutionContext& config_substitutions);
 
         void _extract_custom_gcode_per_print_z_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_filament_sequence_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
@@ -1808,6 +1812,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_layer_config_ranges.clear();
         m_brim_ear_points.clear();
         m_buttress_lines.clear();
+        m_support_island_overrides.clear();
         //m_sla_support_points.clear();
         m_curr_metadata_name.clear();
         m_curr_characters.clear();
@@ -2328,6 +2333,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 else if (boost::algorithm::iequals(name, BUTTRESS_LINES_FILE)) {
                     _extract_buttress_lines_from_archive(archive, stat);
                 }
+                else if (boost::algorithm::iequals(name, SUPPORT_ISLAND_OVERRIDES_FILE)) {
+                    _extract_support_island_overrides_from_archive(archive, stat, config_substitutions);
+                }
                 //BBS: disable SLA related files currently
                 /*else if (boost::algorithm::iequals(name, SLA_SUPPORT_POINTS_FILE)) {
                     // extract sla support points file
@@ -2557,6 +2565,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             IdToButtressLinesMap::iterator obj_buttress_lines = m_buttress_lines.find(object.second + 1);
             if (obj_buttress_lines != m_buttress_lines.end())
                 model_object->buttress_lines = std::move(obj_buttress_lines->second);
+
+            IdToSupportIslandOverridesMap::iterator obj_island_overrides = m_support_island_overrides.find(object.second + 1);
+            if (obj_island_overrides != m_support_island_overrides.end())
+                model_object->support_island_overrides = std::move(obj_island_overrides->second);
 
             // m_sla_support_points are indexed by a 1 based model object index.
             /*IdToSlaSupportPointsMap::iterator obj_sla_support_points = m_sla_support_points.find(object.second + 1);
@@ -3573,6 +3585,116 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 if (!lines.empty())
                     m_buttress_lines.insert({ object_id, std::move(lines) });
             }
+        }
+    }
+
+    void _BBS_3MF_Importer::_extract_support_island_overrides_from_archive(
+        mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, ConfigSubstitutionContext& config_substitutions)
+    {
+        if (stat.m_uncomp_size == 0)
+            return;
+        std::string buffer(size_t(stat.m_uncomp_size), '\0');
+        if (!mz_zip_reader_extract_to_mem(&archive, stat.m_file_index, buffer.data(), buffer.size(), 0)) {
+            add_error("Unable to extract support island overrides file from archive");
+            return;
+        }
+        const size_t nl = buffer.find('\n');
+        if (nl == std::string::npos)
+            return;
+        std::string header = buffer.substr(0, nl);
+        if (!header.empty() && header.back() == '\r')
+            header.pop_back();
+        const std::string key("support_island_overrides_format_version=");
+        if (header.rfind(key, 0) != 0)
+            return;
+        const int version = std::atoi(header.substr(key.size()).c_str());
+        if (version != support_island_overrides_format_version)
+            return;
+
+        try {
+            const nlohmann::json root = nlohmann::json::parse(buffer.substr(nl + 1));
+            if (!root.is_object() || !root.contains("objects") || !root["objects"].is_array())
+                return;
+
+            for (const auto &obj_j : root["objects"]) {
+                if (!obj_j.is_object() || !obj_j.contains("object_id") || !obj_j.contains("overrides"))
+                    continue;
+                const int object_id = obj_j["object_id"].get<int>();
+                if (object_id <= 0 || m_support_island_overrides.count(object_id))
+                    continue;
+
+                SupportIslandOverrides overrides;
+                for (const auto &ov_j : obj_j["overrides"]) {
+                    if (!ov_j.is_object())
+                        continue;
+                    SupportIslandOverride ov;
+                    ov.id   = ov_j.value("id", uint32_t(0));
+                    ov.name = ov_j.value("name", std::string{});
+                    ov.support_preset_name = ov_j.value("support_preset_name", std::string{});
+                    const std::string scope_str = ov_j.value("support_preset_scope", std::string("speeds_and_dynamics"));
+                    ov.support_preset_scope = (scope_str == "full_support")
+                        ? SupportPresetScope::FullSupport
+                        : SupportPresetScope::SpeedsAndDynamics;
+
+                    if (ov_j.contains("config") && ov_j["config"].is_object()) {
+                        for (auto it = ov_j["config"].begin(); it != ov_j["config"].end(); ++it) {
+                            if (it.value().is_string()) {
+                                ov.config.set_deserialize(it.key(), it.value().get<std::string>(), config_substitutions);
+                            }
+                        }
+                    }
+
+                    if (ov_j.contains("seeds") && ov_j["seeds"].is_array()) {
+                        for (const auto &s_j : ov_j["seeds"]) {
+                            if (!s_j.is_object())
+                                continue;
+                            SupportIslandSeed seed;
+                            if (s_j.contains("seed_point_obj") && s_j["seed_point_obj"].is_array() && s_j["seed_point_obj"].size() == 3) {
+                                seed.seed_point_obj = Vec3d(
+                                    s_j["seed_point_obj"][0].get<double>(),
+                                    s_j["seed_point_obj"][1].get<double>(),
+                                    s_j["seed_point_obj"][2].get<double>());
+                            }
+                            if (s_j.contains("seed_normal_obj") && s_j["seed_normal_obj"].is_array() && s_j["seed_normal_obj"].size() == 3) {
+                                seed.seed_normal_obj = Vec3d(
+                                    s_j["seed_normal_obj"][0].get<double>(),
+                                    s_j["seed_normal_obj"][1].get<double>(),
+                                    s_j["seed_normal_obj"][2].get<double>());
+                            }
+                            seed.z_min = s_j.value("z_min", 0.0);
+                            seed.z_max = s_j.value("z_max", 0.0);
+                            if (s_j.contains("bbox_xy") && s_j["bbox_xy"].is_array() && s_j["bbox_xy"].size() == 4) {
+                                seed.bbox_xy = BoundingBoxf(
+                                    Vec2d(s_j["bbox_xy"][0].get<double>(), s_j["bbox_xy"][1].get<double>()),
+                                    Vec2d(s_j["bbox_xy"][2].get<double>(), s_j["bbox_xy"][3].get<double>()));
+                            }
+                            if (s_j.contains("overhang_footprint_xy") && s_j["overhang_footprint_xy"].is_array()) {
+                                for (const auto &poly_j : s_j["overhang_footprint_xy"]) {
+                                    if (!poly_j.is_array())
+                                        continue;
+                                    Polygon poly;
+                                    poly.points.reserve(poly_j.size());
+                                    for (const auto &pt_j : poly_j) {
+                                        if (pt_j.is_array() && pt_j.size() == 2)
+                                            poly.points.emplace_back(coord_t(pt_j[0].get<int64_t>()), coord_t(pt_j[1].get<int64_t>()));
+                                    }
+                                    if (!poly.empty())
+                                        seed.overhang_footprint_xy.emplace_back(std::move(poly));
+                                }
+                            }
+                            ov.seeds.emplace_back(std::move(seed));
+                        }
+                    }
+
+                    if (ov.id != 0)
+                        overrides.emplace_back(std::move(ov));
+                }
+
+                if (!overrides.empty())
+                    m_support_island_overrides.insert({ object_id, std::move(overrides) });
+            }
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(warning) << "Ignoring malformed " << SUPPORT_ISLAND_OVERRIDES_FILE << ": " << ex.what();
         }
     }
     /*
@@ -6690,6 +6812,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool _add_layer_config_ranges_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_brim_ear_points_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_buttress_lines_file_to_archive(mz_zip_archive& archive, Model& model);
+        bool _add_support_island_overrides_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_support_points_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_drain_holes_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_print_config_file_to_archive(mz_zip_archive& archive, const DynamicPrintConfig &config);
@@ -7124,6 +7247,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
 
             if (!_add_buttress_lines_file_to_archive(archive, model)) {
+                close_zip_writer(&archive);
+                return false;
+            }
+
+            if (!_add_support_island_overrides_file_to_archive(archive, model)) {
                 close_zip_writer(&archive);
                 return false;
             }
@@ -8529,6 +8657,71 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             out = std::string("buttress_lines_format_version=") + std::to_string(buttress_lines_format_version) + "\n" + out;
             if (!mz_zip_writer_add_mem(&archive, BUTTRESS_LINES_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
                 add_error("Unable to add vertical buttress lines file to archive");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool _BBS_3MF_Exporter::_add_support_island_overrides_file_to_archive(mz_zip_archive& archive, Model& model)
+    {
+        nlohmann::json objects_j = nlohmann::json::array();
+        unsigned int count = 0;
+        for (const ModelObject *object : model.objects) {
+            ++count;
+            if (!object || object->support_island_overrides.empty())
+                continue;
+
+            nlohmann::json overrides_j = nlohmann::json::array();
+            for (const SupportIslandOverride &ov : object->support_island_overrides) {
+                nlohmann::json cfg_j = nlohmann::json::object();
+                for (const t_config_option_key &k : ov.config.keys())
+                    cfg_j[k] = ov.config.opt_serialize(k);
+
+                nlohmann::json seeds_j = nlohmann::json::array();
+                for (const SupportIslandSeed &s : ov.seeds) {
+                    nlohmann::json fp_j = nlohmann::json::array();
+                    for (const Polygon &poly : s.overhang_footprint_xy) {
+                        nlohmann::json poly_j = nlohmann::json::array();
+                        for (const Point &pt : poly.points)
+                            poly_j.push_back({ int64_t(pt.x()), int64_t(pt.y()) });
+                        fp_j.push_back(std::move(poly_j));
+                    }
+                    nlohmann::json s_j = {
+                        { "seed_point_obj",  { s.seed_point_obj.x(), s.seed_point_obj.y(), s.seed_point_obj.z() } },
+                        { "seed_normal_obj", { s.seed_normal_obj.x(), s.seed_normal_obj.y(), s.seed_normal_obj.z() } },
+                        { "z_min", s.z_min },
+                        { "z_max", s.z_max },
+                        { "overhang_footprint_xy", std::move(fp_j) }
+                    };
+                    if (s.bbox_xy.defined)
+                        s_j["bbox_xy"] = { s.bbox_xy.min.x(), s.bbox_xy.min.y(), s.bbox_xy.max.x(), s.bbox_xy.max.y() };
+                    seeds_j.push_back(std::move(s_j));
+                }
+
+                overrides_j.push_back({
+                    { "id", ov.id },
+                    { "name", ov.name },
+                    { "support_preset_name", ov.support_preset_name },
+                    { "support_preset_scope", ov.support_preset_scope == SupportPresetScope::FullSupport ? "full_support" : "speeds_and_dynamics" },
+                    { "config", std::move(cfg_j) },
+                    { "seeds", std::move(seeds_j) }
+                });
+            }
+
+            objects_j.push_back({
+                { "object_id", count },
+                { "overrides", std::move(overrides_j) }
+            });
+        }
+
+        if (!objects_j.empty()) {
+            nlohmann::json root = { { "objects", std::move(objects_j) } };
+            std::string out = std::string("support_island_overrides_format_version=")
+                            + std::to_string(support_island_overrides_format_version)
+                            + "\n" + root.dump();
+            if (!mz_zip_writer_add_mem(&archive, SUPPORT_ISLAND_OVERRIDES_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
+                add_error("Unable to add support island overrides file to archive");
                 return false;
             }
         }

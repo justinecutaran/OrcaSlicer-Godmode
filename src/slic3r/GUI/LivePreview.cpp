@@ -4,12 +4,14 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 #include "libslic3r/Support/SupportPreset.hpp"
 #include "libslic3r/Tesselate.hpp"
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
 #include "slic3r/GUI/GLShader.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
+#include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
 #include "slic3r/GUI/NotificationManager.hpp"
@@ -339,12 +341,16 @@ void LivePreviewService::clear_overlays(GLCanvas3D *canvas)
     m_support_base_vol.reset();
     m_support_iface_vol.reset();
     m_support_buttress_vol.reset();
+    m_support_overridden_tint_vol.reset();
+    m_support_selected_highlight_vol.reset();
     m_brim_vol.reset();
     m_raft_vol.reset();
     m_infill_plane_vol.reset();
     m_infill_lines_model.reset();
     m_has_infill_lines = false;
+    m_supports_populated = false;
     m_islands_flat.clear();
+    m_ctrl_selected_islands.clear();
     unregister_island_raycasters(canvas ? canvas : m_raycaster_canvas);
 }
 
@@ -776,10 +782,12 @@ void LivePreviewService::upload_supports_to_gl(const LivePreviewSupportsResult &
                     continue;
 
                 IslandPickEntry entry;
-                entry.raycaster_id = next_raycaster_id++;
-                entry.info         = island;
-                entry.raycaster    = std::make_unique<MeshRaycaster>(std::make_shared<const TriangleMesh>(std::move(island_its)));
-                entry.item         = canvas.add_raycaster_for_picking(
+                entry.raycaster_id      = next_raycaster_id++;
+                entry.info              = island;
+                entry.instance_shift_mm = shift;
+                entry.layer_height_mm   = default_lh;
+                entry.raycaster         = std::make_unique<MeshRaycaster>(std::make_shared<const TriangleMesh>(std::move(island_its)));
+                entry.item              = canvas.add_raycaster_for_picking(
                     SceneRaycaster::EType::LivePreviewSupport, entry.raycaster_id, *entry.raycaster, Transform3d::Identity());
                 m_island_pick_entries.emplace_back(std::move(entry));
             }
@@ -789,6 +797,8 @@ void LivePreviewService::upload_supports_to_gl(const LivePreviewSupportsResult &
     m_support_base_vol     = make_overlay_volume(base_its,     ColorRGBA(0.15f, 0.75f, 0.35f, 0.52f));
     m_support_iface_vol    = make_overlay_volume(iface_its,    ColorRGBA(0.95f, 0.72f, 0.15f, 0.65f));
     m_support_buttress_vol = make_overlay_volume(buttress_its, ColorRGBA(0.20f, 0.72f, 0.95f, 0.60f));
+    m_supports_populated   = true;
+    refresh_island_highlights_and_orphans();
 }
 
 void LivePreviewService::upload_brim_raft_to_gl(const LivePreviewBrimRaftResult &res)
@@ -882,6 +892,8 @@ void LivePreviewService::render_overlays(GLCanvas3D &canvas)
         render_overlay_gl_volume(m_support_base_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_iface_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_buttress_vol.get(), shader, view_matrix, stale);
+        render_overlay_gl_volume(m_support_overridden_tint_vol.get(), shader, view_matrix, stale);
+        render_overlay_gl_volume(m_support_selected_highlight_vol.get(), shader, view_matrix, stale);
     }
     if (is_tier_enabled(LivePreviewTier::Infill)) {
         render_overlay_gl_volume(m_infill_plane_vol.get(), shader, view_matrix, stale);
@@ -1027,6 +1039,160 @@ const SupportIslandInfo *LivePreviewService::find_island(ObjectID model_object_i
             return &info;
     }
     return nullptr;
+}
+
+SupportIslandSeed LivePreviewService::make_seed_from_island_info(const SupportIslandInfo &info)
+{
+    SupportIslandSeed seed;
+    seed.seed_point_obj        = info.seed_point_obj;
+    seed.seed_normal_obj       = info.seed_normal_obj;
+    seed.z_min                 = info.z_min;
+    seed.z_max                 = info.z_max;
+    seed.bbox_xy               = info.bbox_xy;
+    seed.overhang_footprint_xy = info.overhang_footprint_xy;
+    return seed;
+}
+
+uint32_t LivePreviewService::match_island_info_to_override(const SupportIslandInfo &info, const ModelObject &mo)
+{
+    if (mo.support_island_overrides.empty())
+        return 0;
+
+    SupportIslandComponent comp;
+    comp.component_id = info.deterministic_id;
+    comp.z_min        = info.z_min;
+    comp.z_max        = info.z_max;
+    comp.bbox_xy      = info.bbox_xy;
+
+    BoundingBox raw_bb;
+    for (size_t li = 0; li < info.polygons_by_layer.size(); ++li) {
+        const Polygons &polys = info.polygons_by_layer[li].second;
+        if (polys.empty())
+            continue;
+        raw_bb.merge(get_extents(polys));
+        comp.polygons_by_layer.emplace_back(li, polys);
+    }
+
+    Vec2d center_offset_mm = Vec2d::Zero();
+    if (raw_bb.defined && info.bbox_xy.defined) {
+        center_offset_mm.x() = info.bbox_xy.min.x() - unscale<double>(raw_bb.min.x());
+        center_offset_mm.y() = info.bbox_xy.min.y() - unscale<double>(raw_bb.min.y());
+    }
+
+    return match_support_island_to_override(comp, center_offset_mm, mo.support_island_overrides);
+}
+
+bool LivePreviewService::toggle_ctrl_selected_island_by_raycaster_id(int raycaster_id)
+{
+    const SupportIslandInfo *info = find_island_by_raycaster_id(raycaster_id);
+    if (!info)
+        return false;
+
+    auto it = std::find_if(m_ctrl_selected_islands.begin(), m_ctrl_selected_islands.end(),
+        [info](const SupportIslandInfo &s) {
+            return s.model_object_id == info->model_object_id && s.deterministic_id == info->deterministic_id;
+        });
+    if (it != m_ctrl_selected_islands.end()) {
+        m_ctrl_selected_islands.erase(it);
+    } else {
+        // Restrict Ctrl multi-select to islands of the same ModelObject (matching S9 spec).
+        if (!m_ctrl_selected_islands.empty() && m_ctrl_selected_islands.front().model_object_id != info->model_object_id)
+            m_ctrl_selected_islands.clear();
+        m_ctrl_selected_islands.push_back(*info);
+    }
+
+    refresh_island_highlights_and_orphans();
+    if (GLCanvas3D *canvas = m_plater.canvas3D())
+        canvas->set_as_dirty();
+    return true;
+}
+
+void LivePreviewService::clear_ctrl_selected_islands()
+{
+    if (m_ctrl_selected_islands.empty())
+        return;
+    m_ctrl_selected_islands.clear();
+    refresh_island_highlights_and_orphans();
+    if (GLCanvas3D *canvas = m_plater.canvas3D())
+        canvas->set_as_dirty();
+}
+
+void LivePreviewService::set_active_override_highlight(ObjectID model_object_id, uint32_t override_id)
+{
+    if (m_active_override_obj_id == model_object_id && m_active_override_id == override_id)
+        return;
+    m_active_override_obj_id = model_object_id;
+    m_active_override_id     = override_id;
+    refresh_island_highlights_and_orphans();
+    if (GLCanvas3D *canvas = m_plater.canvas3D())
+        canvas->set_as_dirty();
+}
+
+void LivePreviewService::refresh_island_highlights_and_orphans()
+{
+    const Model &model = m_plater.model();
+
+    // Track matched override IDs per ModelObject so orphan flags stay accurate without silently deleting overrides.
+    std::map<ObjectID, std::set<uint32_t>> matched_per_obj;
+    std::set<ObjectID>                     objects_with_islands;
+
+    indexed_triangle_set overridden_its;
+    indexed_triangle_set selected_its;
+
+    auto is_ctrl_selected = [this](const SupportIslandInfo &info) -> bool {
+        return std::any_of(m_ctrl_selected_islands.begin(), m_ctrl_selected_islands.end(),
+            [&info](const SupportIslandInfo &s) {
+                return s.model_object_id == info.model_object_id && s.deterministic_id == info.deterministic_id;
+            });
+    };
+
+    for (const IslandPickEntry &entry : m_island_pick_entries) {
+        objects_with_islands.insert(entry.info.model_object_id);
+        const ModelObject *mo = nullptr;
+        for (const ModelObject *cand : model.objects) {
+            if (cand && cand->id() == entry.info.model_object_id) {
+                mo = cand;
+                break;
+            }
+        }
+
+        const uint32_t matched_id = mo ? match_island_info_to_override(entry.info, *mo) : 0;
+        if (matched_id != 0)
+            matched_per_obj[entry.info.model_object_id].insert(matched_id);
+
+        const bool is_selected = is_ctrl_selected(entry.info) ||
+            (m_active_override_id != 0 && entry.info.model_object_id == m_active_override_obj_id && matched_id == m_active_override_id);
+
+        if (is_selected || matched_id != 0) {
+            indexed_triangle_set &dst = is_selected ? selected_its : overridden_its;
+            for (const auto &[pz, polys] : entry.info.polygons_by_layer)
+                extrude_polygons_to_its(polys, std::max(0.0, pz - entry.layer_height_mm), pz, entry.instance_shift_mm, dst);
+        }
+    }
+
+    m_support_overridden_tint_vol    = make_overlay_volume(overridden_its, ColorRGBA(0.95f, 0.52f, 0.10f, 0.45f));
+    m_support_selected_highlight_vol = make_overlay_volume(selected_its,   ColorRGBA(0.10f, 0.90f, 1.00f, 0.72f));
+
+    // Only update orphan flags when Tier 1 supports are active & populated (avoid flagging everything orphaned when preview is off).
+    if (m_supports_populated && is_tier_enabled(LivePreviewTier::Supports)) {
+        ObjectList *obj_list = wxGetApp().obj_list();
+        for (size_t oi = 0; oi < model.objects.size(); ++oi) {
+            ModelObject *mo = model.objects[oi];
+            if (!mo || mo->support_island_overrides.empty())
+                continue;
+            const auto &matched_ids = matched_per_obj[mo->id()];
+            bool any_changed = false;
+            for (SupportIslandOverride &ov : mo->support_island_overrides) {
+                const bool now_orphaned = matched_ids.find(ov.id) == matched_ids.end();
+                if (ov.orphaned != now_orphaned) {
+                    ov.orphaned = now_orphaned;
+                    any_changed = true;
+                }
+            }
+            if (any_changed && obj_list)
+                obj_list->sync_support_islands_for_object(oi);
+        }
+    }
 }
 
 indexed_triangle_set LivePreviewService::build_support_preview_mesh_for_object(

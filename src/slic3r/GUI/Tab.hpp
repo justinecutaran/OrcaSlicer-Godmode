@@ -734,6 +734,28 @@ protected:
 	virtual void    update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
 };
 
+// S9: Per-support-island settings tab (child of ModelObject in Object List).
+class TabPrintSupportIsland : public TabPrintModel
+{
+public:
+	TabPrintSupportIsland(ParamsPanel* parent);
+	~TabPrintSupportIsland() {}
+	void            set_island_context(ModelObject* parent_object, uint32_t override_id);
+	ModelObject*    parent_object() const { return m_parent_object; }
+	uint32_t        override_id() const { return m_override_id; }
+	ModelConfig*    island_model_config() { return &m_island_model_config; }
+protected:
+	virtual void    activate_selected_page(std::function<void()> throw_if_canceled) override;
+	virtual void    on_value_change(const std::string& opt_key, const boost::any& value) override;
+	virtual void    update() override;
+	virtual void    notify_changed(ObjectBase* object) override;
+private:
+	void            apply_s9_geometry_key_gating();
+	ModelObject*    m_parent_object { nullptr };
+	uint32_t        m_override_id { 0 };
+	ModelConfig     m_island_model_config;
+};
+
 class TabFilament : public Tab
 {
 private:

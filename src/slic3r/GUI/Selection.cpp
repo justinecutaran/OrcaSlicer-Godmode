@@ -2160,8 +2160,9 @@ void Selection::copy_to_clipboard()
         dst_object->sla_support_points   = src_object->sla_support_points;
         dst_object->sla_points_status    = src_object->sla_points_status;
         dst_object->sla_drain_holes      = src_object->sla_drain_holes;
-        dst_object->brim_points          = src_object->brim_points;
-        dst_object->buttress_lines       = src_object->buttress_lines;
+        dst_object->brim_points              = src_object->brim_points;
+        dst_object->buttress_lines           = src_object->buttress_lines;
+        dst_object->support_island_overrides = src_object->support_island_overrides;
         dst_object->layer_config_ranges  = src_object->layer_config_ranges;     // #ys_FIXME_experiment
         dst_object->layer_height_profile.assign(src_object->layer_height_profile);
         dst_object->origin_translation   = src_object->origin_translation;

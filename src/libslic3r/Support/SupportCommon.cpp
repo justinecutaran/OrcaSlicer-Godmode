@@ -25,6 +25,7 @@
 #include <unordered_map>
 
 #include "SupportCommon.hpp"
+#include "SupportIslandOverride.hpp"
 #include "EngineeredRaft.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Polygon.hpp"
@@ -1297,6 +1298,38 @@ static void modulate_extrusion_by_overlapping_layers(
         // The extrusions do not overlap with any other extrusion.
         return;
 
+    // S9: Support per-island child ExtrusionEntityCollections cleanly by recursing on each collection.
+    bool has_collections = false;
+    for (const ExtrusionEntity *ee : extrusions_in_out) {
+        if (dynamic_cast<const ExtrusionEntityCollection*>(ee) != nullptr) {
+            has_collections = true;
+            break;
+        }
+    }
+    if (has_collections) {
+        ExtrusionEntitiesPtr flat_paths;
+        std::vector<ExtrusionEntityCollection*> child_cols;
+        for (ExtrusionEntity *ee : extrusions_in_out) {
+            if (auto *col = dynamic_cast<ExtrusionEntityCollection*>(ee))
+                child_cols.push_back(col);
+            else
+                flat_paths.push_back(ee);
+        }
+        extrusions_in_out.clear();
+        if (!flat_paths.empty()) {
+            modulate_extrusion_by_overlapping_layers(flat_paths, this_layer, overlapping_layers);
+            extrusions_in_out.insert(extrusions_in_out.end(), flat_paths.begin(), flat_paths.end());
+        }
+        for (ExtrusionEntityCollection *col : child_cols) {
+            modulate_extrusion_by_overlapping_layers(col->entities, this_layer, overlapping_layers);
+            if (!col->entities.empty())
+                extrusions_in_out.push_back(col);
+            else
+                delete col;
+        }
+        return;
+    }
+
     // Get the initial extrusion parameters.
     ExtrusionPath *extrusion_path_template = dynamic_cast<ExtrusionPath*>(extrusions_in_out.front());
     assert(extrusion_path_template != nullptr);
@@ -2047,7 +2080,8 @@ void generate_support_toolpaths(
     const SupportGeneratorLayersPtr     &intermediate_layers,
     const SupportGeneratorLayersPtr     &interface_layers,
     const SupportGeneratorLayersPtr     &base_interface_layers,
-    const std::vector<Polygons>         *projected_bridge_regions)
+    const std::vector<Polygons>         *projected_bridge_regions,
+    const PrintObject                   *print_object)
 {
     // loop_interface_processor with a given circle radius.
     LoopInterfaceProcessor loop_interface_processor(1.5 * support_params.support_material_interface_flow.scaled_width());
@@ -2176,9 +2210,87 @@ void generate_support_toolpaths(
     };
     std::vector<LayerCache>             layer_caches(support_layers.size());
 
+    // S9: Optional per-island fill/extrusion partitioning when SupportIslandOverrides exist on this object.
+    // Fast path: when no island overrides are present, island_masks_by_layer stays empty and stock code runs untouched.
+    struct IslandOverrideLayerMasks {
+        std::vector<std::pair<uint32_t, Polygons>> masks;
+    };
+    std::vector<IslandOverrideLayerMasks>        island_masks_by_layer;
+    std::map<uint32_t, SupportParameters>        island_support_params;
+    std::map<uint32_t, const PrintObjectConfig*> island_configs;
+    const bool has_island_overrides = (print_object != nullptr &&
+                                       print_object->model_object() != nullptr &&
+                                       !print_object->model_object()->support_island_overrides.empty() &&
+                                       !print_object->island_support_configs().empty() &&
+                                       support_layers.size() > n_raft_layers);
+    if (has_island_overrides) {
+        std::vector<SupportIslandLayerInput> layer_inputs;
+        layer_inputs.reserve(support_layers.size() - n_raft_layers);
+        size_t i_bc = size_t(-1), i_tc = size_t(-1), i_in = size_t(-1), i_if = size_t(-1), i_bi = size_t(-1);
+        for (size_t sl_id = n_raft_layers; sl_id < support_layers.size(); ++sl_id) {
+            const SupportLayer &sl = *support_layers[sl_id];
+            auto match_z = [&sl](const SupportGeneratorLayer *l) { return l->print_z >= sl.print_z - EPSILON; };
+            i_bc = idx_higher_or_equal(bottom_contacts,       i_bc, match_z);
+            i_tc = idx_higher_or_equal(top_contacts,          i_tc, match_z);
+            i_in = idx_higher_or_equal(intermediate_layers,   i_in, match_z);
+            i_if = idx_higher_or_equal(interface_layers,      i_if, match_z);
+            i_bi = idx_higher_or_equal(base_interface_layers, i_bi, match_z);
+
+            SupportIslandLayerInput inp;
+            inp.layer_index = sl_id;
+            inp.bottom_z    = sl.bottom_z();
+            inp.print_z     = sl.print_z;
+            auto append_at = [&](const SupportGeneratorLayersPtr &vec, size_t idx) {
+                if (idx < vec.size() && vec[idx]->print_z < sl.print_z + EPSILON)
+                    polygons_append(inp.polygons, vec[idx]->polygons);
+            };
+            append_at(bottom_contacts,       i_bc);
+            append_at(top_contacts,          i_tc);
+            append_at(intermediate_layers,   i_in);
+            append_at(interface_layers,      i_if);
+            append_at(base_interface_layers, i_bi);
+            layer_inputs.emplace_back(std::move(inp));
+        }
+
+        const Vec2d center_offset_mm(
+            unscale<double>(print_object->center_offset().x()),
+            unscale<double>(print_object->center_offset().y()));
+        const auto comps = group_support_island_components(layer_inputs, center_offset_mm);
+        std::vector<uint32_t> matched_ids;
+        const auto comp_to_ov = match_all_support_islands(
+            comps, center_offset_mm, print_object->model_object()->support_island_overrides, &matched_ids);
+        print_object->set_matched_island_override_ids(std::set<uint32_t>(matched_ids.begin(), matched_ids.end()));
+
+        island_masks_by_layer.resize(support_layers.size());
+        std::vector<std::map<uint32_t, Polygons>> per_layer_ov_polys(support_layers.size());
+        for (size_t ci = 0; ci < comps.size(); ++ci) {
+            const uint32_t ov_id = comp_to_ov[ci];
+            if (ov_id == 0)
+                continue;
+            const PrintObjectConfig *isl_cfg = print_object->island_support_config(ov_id);
+            if (!isl_cfg)
+                continue;
+            if (island_configs.find(ov_id) == island_configs.end()) {
+                island_configs[ov_id] = isl_cfg;
+                island_support_params.emplace(ov_id, SupportParameters(*print_object, *isl_cfg));
+            }
+            for (const auto &[sl_id, polys] : comps[ci].polygons_by_layer) {
+                if (sl_id < per_layer_ov_polys.size())
+                    polygons_append(per_layer_ov_polys[sl_id][ov_id], polys);
+            }
+        }
+        for (size_t sl_id = 0; sl_id < per_layer_ov_polys.size(); ++sl_id) {
+            for (auto &[ov_id, polys] : per_layer_ov_polys[sl_id]) {
+                if (!polys.empty())
+                    island_masks_by_layer[sl_id].masks.emplace_back(ov_id, union_(polys));
+            }
+        }
+    }
+
     tbb::parallel_for(tbb::blocked_range<size_t>(n_raft_layers, support_layers.size()),
         [&config, &slicing_params, &support_params, &support_layers, &bottom_contacts, &top_contacts, &intermediate_layers, &interface_layers, &base_interface_layers, &layer_caches, &loop_interface_processor,
-            &bbox_object, &angles, n_raft_layers, link_max_length_factor, projected_bridge_regions]
+            &bbox_object, &angles, n_raft_layers, link_max_length_factor, projected_bridge_regions,
+            &island_masks_by_layer, &island_support_params, &island_configs]
             (const tbb::blocked_range<size_t>& range) {
         // Indices of the 1st layer in their respective container at the support layer height.
         size_t idx_layer_bottom_contact   = size_t(-1);
@@ -2352,6 +2464,11 @@ void generate_support_toolpaths(
                 !(*projected_bridge_regions)[support_layer_id].empty()) ?
                 &(*projected_bridge_regions)[support_layer_id] : nullptr;
 
+            // S9: Optional per-island masks for this support layer (nullptr when no overrides apply here).
+            const auto *layer_island_masks = (support_layer_id < island_masks_by_layer.size() &&
+                !island_masks_by_layer[support_layer_id].masks.empty()) ?
+                &island_masks_by_layer[support_layer_id].masks : nullptr;
+
             // Top and bottom contacts, interface layers.
             enum class InterfaceLayerType { TopContact, BottomContact, RaftContact, Interface, InterfaceAsBase };
             auto extrude_interface = [&](SupportGeneratorLayerExtruded &layer_ex, InterfaceLayerType interface_layer_type) {
@@ -2361,79 +2478,135 @@ void generate_support_toolpaths(
                     // ORCA: detect bottom interface layers for density selection.
                     bool bottom_interface  = interface_layer_type == InterfaceLayerType::BottomContact ||
                         (interface_layer_type == InterfaceLayerType::Interface && layer_ex.layer->layer_type == SupporLayerType::BottomInterface);
-                    //FIXME Bottom interfaces are extruded with the briding flow. Some bridging layers have its height slightly reduced, therefore
-                    // the bridging flow does not quite apply. Reduce the flow to area of an ellipse? (A = pi * a * b)
-                    auto *filler = raft_contact ? filler_raft_contact : filler_interface.get();
-                    auto interface_flow = layer_ex.layer->bridging ?
-                        Flow::bridging_flow(layer_ex.layer->height, support_params.support_material_bottom_interface_flow.nozzle_diameter()) :
-                        (raft_contact ? &support_params.raft_interface_flow :
-                         interface_as_base ? &support_params.support_material_flow : &support_params.support_material_interface_flow)
-                            ->with_height(float(layer_ex.layer->height));
-                    filler->angle = interface_as_base ?
-                            // If zero interface layers are configured, use the same angle as for the base layers.
-                            angles[support_layer_id % angles.size()] :
-                            // Use interface angle for the interface layers.
-                            raft_contact ?
-                                support_params.raft_interface_angle(support_layer.interface_id()) :
-                                support_interface_angle;
-                    // ORCA: pick density based on interface type.
-                    const bool interface_base_y = interface_as_base && support_params.has_custom_spacing_y &&
-                        angles.size() > 1 && (support_layer_id % angles.size()) == 1;
-                    double density = raft_contact ? support_params.raft_interface_density :
-                        interface_as_base ? (interface_base_y ? support_params.support_density_y : support_params.support_density) :
-                        bottom_interface ? support_params.bottom_interface_density : support_params.top_interface_density;
-                    if (interface_base_y && filler_support_y && filler == filler_interface.get() && support_params.contact_fill_pattern == ipSupportBase)
-                        filler = filler_support_y.get();
-                    filler->spacing = raft_contact ? support_params.raft_interface_flow.spacing() :
-                        interface_as_base ? support_params.support_material_flow.spacing() : support_params.support_material_interface_flow.spacing();
-                    filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
 
-                    if (layer_bridge_polys != nullptr && !raft_contact &&
-                        (interface_as_base || support_params.bridge.interface_spacing >= 0.0)) {
-                        Polygons in_bridge = intersection(layer_ex.polygons_to_extrude(), *layer_bridge_polys);
-                        if (! in_bridge.empty()) {
-                            Polygons out_bridge = diff(layer_ex.polygons_to_extrude(), *layer_bridge_polys);
-                            if (! out_bridge.empty())
-                                fill_expolygons_generate_paths(
-                                    layer_ex.extrusions,
-                                    union_safety_offset_ex(out_bridge),
-                                    filler, float(density),
-                                    interface_as_base ? ExtrusionRole::erSupportMaterial : ExtrusionRole::erSupportMaterialInterface, interface_flow);
-                            if (interface_as_base) {
-                                fill_bridge_base_paths(
-                                    layer_ex.extrusions,
-                                    in_bridge,
-                                    support_layer_id,
-                                    support_layer.print_z,
-                                    bbox_object,
-                                    angles,
-                                    interface_flow,
-                                    support_params,
-                                    link_max_length_factor,
-                                    false,
-                                    false);
-                            } else {
-                                const double bridge_iface_density = support_params.bridge.resolved_interface_density;
-                                filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / std::max(1e-4, bridge_iface_density)));
-                                fill_expolygons_generate_paths(
-                                    layer_ex.extrusions,
-                                    union_safety_offset_ex(in_bridge),
-                                    filler, float(bridge_iface_density),
-                                    ExtrusionRole::erSupportMaterialInterface, interface_flow);
-                            }
+                    auto extrude_interface_polys = [&](ExtrusionEntitiesPtr &dst_extrusions,
+                                                       const Polygons &polys_in,
+                                                       const PrintObjectConfig &eff_cfg,
+                                                       const SupportParameters &eff_sp,
+                                                       const std::vector<float> &eff_angles,
+                                                       Fill *eff_filler_override) {
+                        if (polys_in.empty())
                             return;
+                        std::unique_ptr<Fill> local_filler;
+                        Fill *filler = eff_filler_override;
+                        if (!filler) {
+                            const InfillPattern pat = raft_contact ? eff_sp.raft_interface_fill_pattern : eff_sp.contact_fill_pattern;
+                            local_filler = std::unique_ptr<Fill>(Fill::new_from_type(pat));
+                            local_filler->set_bounding_box(bbox_object);
+                            filler = local_filler.get();
+                        }
+                        auto interface_flow = layer_ex.layer->bridging ?
+                            Flow::bridging_flow(layer_ex.layer->height, eff_sp.support_material_bottom_interface_flow.nozzle_diameter()) :
+                            (raft_contact ? &eff_sp.raft_interface_flow :
+                             interface_as_base ? &eff_sp.support_material_flow : &eff_sp.support_material_interface_flow)
+                                ->with_height(float(layer_ex.layer->height));
+                        const float eff_iface_angle = eff_sp.support_interface_angle(support_layer.interface_id());
+                        filler->angle = interface_as_base ?
+                                eff_angles[support_layer_id % eff_angles.size()] :
+                                raft_contact ?
+                                    eff_sp.raft_interface_angle(support_layer.interface_id()) :
+                                    eff_iface_angle;
+                        const bool interface_base_y = interface_as_base && eff_sp.has_custom_spacing_y &&
+                            eff_angles.size() > 1 && (support_layer_id % eff_angles.size()) == 1;
+                        double density = raft_contact ? eff_sp.raft_interface_density :
+                            interface_as_base ? (interface_base_y ? eff_sp.support_density_y : eff_sp.support_density) :
+                            bottom_interface ? eff_sp.bottom_interface_density : eff_sp.top_interface_density;
+                        if (eff_filler_override != nullptr && interface_base_y && filler_support_y && filler == filler_interface.get() && eff_sp.contact_fill_pattern == ipSupportBase)
+                            filler = filler_support_y.get();
+                        else if (eff_filler_override == nullptr && interface_base_y && eff_sp.contact_fill_pattern == ipSupportBase && eff_sp.support_density_y > 0.95) {
+                            local_filler = std::unique_ptr<Fill>(Fill::new_from_type(ipRectilinear));
+                            local_filler->set_bounding_box(bbox_object);
+                            local_filler->angle = filler->angle;
+                            filler = local_filler.get();
+                        }
+                        filler->spacing = raft_contact ? eff_sp.raft_interface_flow.spacing() :
+                            interface_as_base ? eff_sp.support_material_flow.spacing() : eff_sp.support_material_interface_flow.spacing();
+                        filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
+
+                        if (layer_bridge_polys != nullptr && !raft_contact && eff_sp.bridge.override_enabled &&
+                            (interface_as_base || eff_sp.bridge.interface_spacing >= 0.0)) {
+                            Polygons in_bridge = intersection(polys_in, *layer_bridge_polys);
+                            if (! in_bridge.empty()) {
+                                Polygons out_bridge = diff(polys_in, *layer_bridge_polys);
+                                if (! out_bridge.empty())
+                                    fill_expolygons_generate_paths(
+                                        dst_extrusions,
+                                        union_safety_offset_ex(out_bridge),
+                                        filler, float(density),
+                                        interface_as_base ? ExtrusionRole::erSupportMaterial : ExtrusionRole::erSupportMaterialInterface, interface_flow);
+                                if (interface_as_base) {
+                                    fill_bridge_base_paths(
+                                        dst_extrusions,
+                                        in_bridge,
+                                        support_layer_id,
+                                        support_layer.print_z,
+                                        bbox_object,
+                                        eff_angles,
+                                        interface_flow,
+                                        eff_sp,
+                                        link_max_length_factor,
+                                        false,
+                                        false);
+                                } else {
+                                    const double bridge_iface_density = eff_sp.bridge.resolved_interface_density;
+                                    filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / std::max(1e-4, bridge_iface_density)));
+                                    fill_expolygons_generate_paths(
+                                        dst_extrusions,
+                                        union_safety_offset_ex(in_bridge),
+                                        filler, float(bridge_iface_density),
+                                        ExtrusionRole::erSupportMaterialInterface, interface_flow);
+                                }
+                                return;
+                            }
+                        }
+
+                        fill_expolygons_generate_paths(
+                            dst_extrusions,
+                            union_safety_offset_ex(polys_in),
+                            filler, float(density),
+                            interface_as_base ? ExtrusionRole::erSupportMaterial : ExtrusionRole::erSupportMaterialInterface, interface_flow);
+                    };
+
+                    if (layer_island_masks == nullptr) {
+                        extrude_interface_polys(
+                            layer_ex.extrusions,
+                            layer_ex.polygons_to_extrude(),
+                            config,
+                            support_params,
+                            angles,
+                            raft_contact ? filler_raft_contact : filler_interface.get());
+                    } else {
+                        Polygons remaining = layer_ex.polygons_to_extrude();
+                        for (const auto &[ov_id, mask] : *layer_island_masks) {
+                            if (remaining.empty())
+                                break;
+                            Polygons part = intersection(remaining, mask);
+                            if (part.empty())
+                                continue;
+                            remaining = diff(remaining, part);
+                            const SupportParameters &isl_sp  = island_support_params.at(ov_id);
+                            const PrintObjectConfig &isl_cfg = *island_configs.at(ov_id);
+                            std::vector<float> isl_angles { isl_sp.base_angle };
+                            if (isl_cfg.support_base_pattern == smpRectilinearGrid)
+                                isl_angles.push_back(isl_sp.interface_angle);
+                            auto *isl_col = new ExtrusionEntityCollection();
+                            isl_col->support_island_id = ov_id;
+                            extrude_interface_polys(isl_col->entities, part, isl_cfg, isl_sp, isl_angles, nullptr);
+                            if (!isl_col->entities.empty())
+                                layer_ex.extrusions.push_back(isl_col);
+                            else
+                                delete isl_col;
+                        }
+                        if (!remaining.empty()) {
+                            extrude_interface_polys(
+                                layer_ex.extrusions,
+                                remaining,
+                                config,
+                                support_params,
+                                angles,
+                                raft_contact ? filler_raft_contact : filler_interface.get());
                         }
                     }
-
-                    fill_expolygons_generate_paths(
-                        // Destination
-                        layer_ex.extrusions,
-                        // Regions to fill
-                        union_safety_offset_ex(layer_ex.polygons_to_extrude()),
-                        // Filler and its parameters
-                        filler, float(density),
-                        // Extrusion parameters
-                        interface_as_base ? ExtrusionRole::erSupportMaterial : ExtrusionRole::erSupportMaterialInterface, interface_flow);
                 }
             };
             extrude_interface(top_contact_layer,    raft_layer ? InterfaceLayerType::RaftContact : top_interfaces ? InterfaceLayerType::TopContact : InterfaceLayerType::InterfaceAsBase);
@@ -2517,94 +2690,156 @@ void generate_support_toolpaths(
                 }
             }
             if (! base_layer.empty() && ! base_layer.polygons_to_extrude().empty()) {
-                const bool use_y_axis_spacing = support_params.has_custom_spacing_y && angles.size() > 1 && (support_layer_id % angles.size()) == 1;
-                Fill             *filler          = (use_y_axis_spacing && filler_support_y) ? filler_support_y.get() : filler_support.get();
-                filler->angle = angles[support_layer_id % angles.size()];
-                // We don't use $base_flow->spacing because we need a constant spacing
-                // value that guarantees that all layers are correctly aligned.
-                assert(! base_layer.layer->bridging);
-                auto flow = support_params.support_material_flow.with_height(float(base_layer.layer->height));
-                filler->spacing = support_params.support_material_flow.spacing();
-                float density = float(use_y_axis_spacing ? support_params.support_density_y : support_params.support_density);
-                filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
-                bool  sheath  = support_params.with_sheath;
-                bool  no_sort = false;
-                bool  done    = false;
-                // Belt printers have no flat bed first layer — the belt is the tilted
-                // build surface — so the dense raft_first_layer_density flange must not
-                // fire anywhere, including the layer at z=0 (the belt-surface line).
-                // (belt_floor_shear_factor is non-zero only when belt_printer is on.)
-                // For every other printer type, support z is never negative, so this
-                // matches the original "first layer at z=0" behaviour unchanged.
-                const bool is_belt_printer = std::abs(slicing_params.belt_floor_shear_factor) > EPSILON;
-                bool is_dense_base = false;
-                if (! is_belt_printer && base_layer.layer->bottom_z < EPSILON) {
-                    // Base flange (the 1st layer).
-                    filler = filler_first_layer;
-                    filler->angle = Geometry::deg2rad(float(config.support_angle.value + 90.));
-                    density = float(config.raft_first_layer_density.value * 0.01);
-                    flow = support_params.first_layer_flow;
-                    // use the proper spacing for first layer as we don't need to align
-                    // its pattern to the other layers
-                    //FIXME When paralellizing, each thread shall have its own copy of the fillers.
-                    filler->spacing = flow.spacing();
+                auto extrude_base_polys = [&](ExtrusionEntitiesPtr &dst_extrusions,
+                                              const Polygons &polys_in,
+                                              const PrintObjectConfig &eff_cfg,
+                                              const SupportParameters &eff_sp,
+                                              const std::vector<float> &eff_angles,
+                                              Fill *eff_filler_support,
+                                              Fill *eff_filler_support_y,
+                                              Fill *eff_filler_first_layer) {
+                    if (polys_in.empty())
+                        return;
+                    std::unique_ptr<Fill> local_filler_sup;
+                    std::unique_ptr<Fill> local_filler_sup_y;
+                    std::unique_ptr<Fill> local_filler_first;
+                    if (!eff_filler_support) {
+                        local_filler_sup = std::unique_ptr<Fill>(Fill::new_from_type(eff_sp.base_fill_pattern));
+                        local_filler_sup->set_bounding_box(bbox_object);
+                        eff_filler_support = local_filler_sup.get();
+                    }
+                    if (!eff_filler_support_y && eff_sp.has_custom_spacing_y && eff_sp.base_fill_pattern == ipSupportBase && eff_sp.support_density_y > 0.95) {
+                        local_filler_sup_y = std::unique_ptr<Fill>(Fill::new_from_type(ipRectilinear));
+                        local_filler_sup_y->set_bounding_box(bbox_object);
+                        eff_filler_support_y = local_filler_sup_y.get();
+                    }
+                    const bool use_y_axis_spacing = eff_sp.has_custom_spacing_y && eff_angles.size() > 1 && (support_layer_id % eff_angles.size()) == 1;
+                    Fill *filler = (use_y_axis_spacing && eff_filler_support_y) ? eff_filler_support_y : eff_filler_support;
+                    filler->angle = eff_angles[support_layer_id % eff_angles.size()];
+                    assert(! base_layer.layer->bridging);
+                    auto flow = eff_sp.support_material_flow.with_height(float(base_layer.layer->height));
+                    filler->spacing = eff_sp.support_material_flow.spacing();
+                    float density = float(use_y_axis_spacing ? eff_sp.support_density_y : eff_sp.support_density);
                     filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
-                    sheath  = true;
-                    no_sort = true;
-                    is_dense_base = true;
-                } else if (! is_belt_printer && support_params.support_base_thickness > EPSILON &&
-                           base_layer.layer->print_z <= support_params.support_base_thickness + EPSILON) {
-                    // S3: Dense base-foot layers above layer 0 up to support_base_thickness.
-                    filler = filler_first_layer;
-                    filler->angle = (support_layer_id & 1) ? support_params.base_angle : support_params.interface_angle;
-                    density = float(config.raft_first_layer_density.value * 0.01);
-                    filler->spacing = flow.spacing();
-                    filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
-                    sheath  = true;
-                    no_sort = true;
-                    is_dense_base = true;
-                } else if (support_params.support_style == SupportMaterialStyle::smsTreeOrganic &&
-                           (config.support_base_pattern == smpNone || config.support_base_pattern == smpDefault)) {
-                    tree_supports_generate_paths(base_layer.extrusions, base_layer.polygons_to_extrude(), flow, support_params);
-                    done = true;
-                }
-                if (! done && ! is_dense_base && layer_bridge_polys != nullptr) {
-                    Polygons in_bridge = intersection(base_layer.polygons_to_extrude(), *layer_bridge_polys);
-                    if (! in_bridge.empty()) {
-                        Polygons out_bridge = diff(base_layer.polygons_to_extrude(), *layer_bridge_polys);
-                        if (! out_bridge.empty())
-                            fill_expolygons_with_sheath_generate_paths(
-                                base_layer.extrusions,
-                                out_bridge,
-                                filler, density,
-                                ExtrusionRole::erSupportMaterial, flow,
-                                support_params, sheath, no_sort);
-                        fill_bridge_base_paths(
-                            base_layer.extrusions,
-                            in_bridge,
-                            support_layer_id,
-                            support_layer.print_z,
-                            bbox_object,
-                            angles,
-                            flow,
-                            support_params,
-                            link_max_length_factor,
-                            sheath,
-                            no_sort);
+                    bool sheath = eff_sp.with_sheath;
+                    bool no_sort = false;
+                    bool done = false;
+                    const bool is_belt_printer = std::abs(slicing_params.belt_floor_shear_factor) > EPSILON;
+                    bool is_dense_base = false;
+                    if (! is_belt_printer && base_layer.layer->bottom_z < EPSILON) {
+                        if (!eff_filler_first_layer) {
+                            local_filler_first = std::unique_ptr<Fill>(Fill::new_from_type(fill_type_first_layer));
+                            local_filler_first->set_bounding_box(bbox_object);
+                            eff_filler_first_layer = local_filler_first.get();
+                        }
+                        filler = eff_filler_first_layer;
+                        filler->angle = Geometry::deg2rad(float(eff_cfg.support_angle.value + 90.));
+                        density = float(eff_cfg.raft_first_layer_density.value * 0.01);
+                        flow = eff_sp.first_layer_flow;
+                        filler->spacing = flow.spacing();
+                        filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
+                        sheath  = true;
+                        no_sort = true;
+                        is_dense_base = true;
+                    } else if (! is_belt_printer && eff_sp.support_base_thickness > EPSILON &&
+                               base_layer.layer->print_z <= eff_sp.support_base_thickness + EPSILON) {
+                        if (!eff_filler_first_layer) {
+                            local_filler_first = std::unique_ptr<Fill>(Fill::new_from_type(fill_type_first_layer));
+                            local_filler_first->set_bounding_box(bbox_object);
+                            eff_filler_first_layer = local_filler_first.get();
+                        }
+                        filler = eff_filler_first_layer;
+                        filler->angle = (support_layer_id & 1) ? eff_sp.base_angle : eff_sp.interface_angle;
+                        density = float(eff_cfg.raft_first_layer_density.value * 0.01);
+                        filler->spacing = flow.spacing();
+                        filler->link_max_length = coord_t(scale_(filler->spacing * link_max_length_factor / density));
+                        sheath  = true;
+                        no_sort = true;
+                        is_dense_base = true;
+                    } else if (eff_sp.support_style == SupportMaterialStyle::smsTreeOrganic &&
+                               (eff_cfg.support_base_pattern == smpNone || eff_cfg.support_base_pattern == smpDefault)) {
+                        tree_supports_generate_paths(dst_extrusions, polys_in, flow, eff_sp);
                         done = true;
                     }
-                }
-                if (! done)
-                    fill_expolygons_with_sheath_generate_paths(
-                        // Destination
+                    if (! done && ! is_dense_base && layer_bridge_polys != nullptr && eff_sp.bridge.override_enabled) {
+                        Polygons in_bridge = intersection(polys_in, *layer_bridge_polys);
+                        if (! in_bridge.empty()) {
+                            Polygons out_bridge = diff(polys_in, *layer_bridge_polys);
+                            if (! out_bridge.empty())
+                                fill_expolygons_with_sheath_generate_paths(
+                                    dst_extrusions,
+                                    out_bridge,
+                                    filler, density,
+                                    ExtrusionRole::erSupportMaterial, flow,
+                                    eff_sp, sheath, no_sort);
+                            fill_bridge_base_paths(
+                                dst_extrusions,
+                                in_bridge,
+                                support_layer_id,
+                                support_layer.print_z,
+                                bbox_object,
+                                eff_angles,
+                                flow,
+                                eff_sp,
+                                link_max_length_factor,
+                                sheath,
+                                no_sort);
+                            done = true;
+                        }
+                    }
+                    if (! done)
+                        fill_expolygons_with_sheath_generate_paths(
+                            dst_extrusions,
+                            polys_in,
+                            filler, density,
+                            ExtrusionRole::erSupportMaterial, flow,
+                            eff_sp, sheath, no_sort);
+                };
+
+                if (layer_island_masks == nullptr) {
+                    extrude_base_polys(
                         base_layer.extrusions,
-                        // Regions to fill
                         base_layer.polygons_to_extrude(),
-                        // Filler and its parameters
-                        filler, density,
-                        // Extrusion parameters
-                        ExtrusionRole::erSupportMaterial, flow,
-                        support_params, sheath, no_sort);
+                        config,
+                        support_params,
+                        angles,
+                        filler_support.get(),
+                        filler_support_y ? filler_support_y.get() : nullptr,
+                        filler_first_layer);
+                } else {
+                    Polygons remaining = base_layer.polygons_to_extrude();
+                    for (const auto &[ov_id, mask] : *layer_island_masks) {
+                        if (remaining.empty())
+                            break;
+                        Polygons part = intersection(remaining, mask);
+                        if (part.empty())
+                            continue;
+                        remaining = diff(remaining, part);
+                        const SupportParameters &isl_sp  = island_support_params.at(ov_id);
+                        const PrintObjectConfig &isl_cfg = *island_configs.at(ov_id);
+                        std::vector<float> isl_angles { isl_sp.base_angle };
+                        if (isl_cfg.support_base_pattern == smpRectilinearGrid)
+                            isl_angles.push_back(isl_sp.interface_angle);
+                        auto *isl_col = new ExtrusionEntityCollection();
+                        isl_col->support_island_id = ov_id;
+                        extrude_base_polys(isl_col->entities, part, isl_cfg, isl_sp, isl_angles, nullptr, nullptr, nullptr);
+                        if (!isl_col->entities.empty())
+                            base_layer.extrusions.push_back(isl_col);
+                        else
+                            delete isl_col;
+                    }
+                    if (!remaining.empty()) {
+                        extrude_base_polys(
+                            base_layer.extrusions,
+                            remaining,
+                            config,
+                            support_params,
+                            angles,
+                            filler_support.get(),
+                            filler_support_y ? filler_support_y.get() : nullptr,
+                            filler_first_layer);
+                    }
+                }
             }
 
             // Merge base_interface_layers to base_layers to avoid unneccessary retractions

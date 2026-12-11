@@ -496,6 +496,11 @@ public:
     void toggle_auto_drop();
     void enable_layers_editing();
 
+    // S9: Support island override entities in Object List.
+    void sync_support_islands_for_object(size_t obj_idx);
+    void select_support_island(size_t obj_idx, uint32_t override_id);
+    void del_support_island_from_object(int obj_idx, uint32_t override_id);
+
     //BBS: remove const qualifier
     void set_extruder_for_selected_items(const int extruder);
     wxDataViewItemArray reorder_volumes_and_get_selection(int obj_idx, std::function<bool(const ModelVolume*)> add_to_selection = nullptr);

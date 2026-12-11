@@ -8786,6 +8786,11 @@ Tab* GUI_App::get_layer_tab()
     return model_tabs_list[2];
 }
 
+Tab* GUI_App::get_support_island_tab()
+{
+    return model_tabs_list.size() > 3 ? model_tabs_list[3] : nullptr;
+}
+
 namespace
 {
 ConfigOptionMode saved_mode_from_string(const std::string& mode)

@@ -670,7 +670,7 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     if (m_support_params.bridge.override_enabled)
         projected_bridge_regions = collect_projected_bridge_regions_for_support_layers(object, object.support_layers());
     generate_support_toolpaths(object.support_layers(), *m_object_config, m_support_params, m_slicing_params, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
-        projected_bridge_regions.empty() ? nullptr : &projected_bridge_regions);
+        projected_bridge_regions.empty() ? nullptr : &projected_bridge_regions, &object);
 
     // Append zero-gap buttress connector polygons & direct single-line ExtrusionPaths AFTER
     // normal support toolpaths and XY gap trims so zero-gap connectors are never erased.

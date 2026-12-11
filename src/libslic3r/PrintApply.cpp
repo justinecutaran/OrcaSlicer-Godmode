@@ -13,6 +13,7 @@
 #include "libslic3r.h"
 #include "PrintConfig.hpp"
 #include "PrintBase.hpp"
+#include "Support/SupportIslandOverride.hpp"
 #include "Support/SupportPreset.hpp"
 #include "libslic3r_version.h"
 #include "TriangleSelector.hpp"
@@ -1878,6 +1879,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         bool model_origin_translation_differ = model_object.origin_translation != model_object_new.origin_translation;
         bool brim_points_differ = model_brim_points_data_changed(model_object, model_object_new);
         bool buttress_lines_differ = model_buttress_lines_data_changed(model_object, model_object_new);
+        bool island_overrides_differ = model_support_island_overrides_data_changed(model_object, model_object_new);
         auto print_objects_range        = print_object_status_db.get_range(model_object);
         // The list actually can be empty if all instances are out of the print bed.
         //assert(print_objects_range.begin() != print_objects_range.end());
@@ -1941,6 +1943,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
                     update_apply_status(print_object_status.print_object->invalidate_step(posSimplifySupportPath));
                 }
+            }
+            if (island_overrides_differ) {
+                model_object.support_island_overrides = model_object_new.support_island_overrides;
+                for (const PrintObjectStatus &print_object_status : print_objects_range) {
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSimplifySupportPath));
+                }
+                update_apply_status(this->invalidate_step(psGCodeExport));
             }
         }
         if (! solid_or_modifier_differ) {
@@ -2467,6 +2477,36 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     apply_status |= APPLY_STATUS_INVALIDATED;
             }
             object->set_effective_support_config(std::move(new_sup_cfg), has_overlay, preset_missing, indep_lh);
+        }
+
+        // S9/S10: Resolve effective per-island support configs (island.config > island preset > object/S8 > global).
+        std::map<uint32_t, PrintObjectConfig> new_island_cfgs;
+        if (mo && !mo->support_island_overrides.empty()) {
+            for (const SupportIslandOverride &ov : mo->support_island_overrides) {
+                if (ov.id == 0)
+                    continue;
+                new_island_cfgs[ov.id] = resolve_effective_island_support_config(
+                    m_full_print_config, object->support_config(), ov, m_support_preset_snapshots, sup_num_extruders);
+            }
+        }
+        bool island_cfgs_changed = (new_island_cfgs.size() != object->island_support_configs().size());
+        if (!island_cfgs_changed) {
+            for (const auto &[id, cfg] : new_island_cfgs) {
+                const PrintObjectConfig *old_cfg = object->island_support_config(id);
+                if (!old_cfg || !old_cfg->diff(cfg).empty()) {
+                    island_cfgs_changed = true;
+                    break;
+                }
+            }
+        }
+        if (island_cfgs_changed) {
+            object->set_island_support_configs(std::move(new_island_cfgs));
+            if (object->invalidate_step(posSupportMaterial))
+                apply_status |= APPLY_STATUS_INVALIDATED;
+            if (object->invalidate_step(posSimplifySupportPath))
+                apply_status |= APPLY_STATUS_INVALIDATED;
+            if (this->invalidate_step(psGCodeExport))
+                apply_status |= APPLY_STATUS_INVALIDATED;
         }
     }
 

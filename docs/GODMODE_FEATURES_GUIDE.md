@@ -65,6 +65,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
   31. [Bridge-Specific Support Settings (`support_bridge_*`)](#31-bridge-specific-support-settings-support_bridge_)
   32. [Live Rough Preview in Prepare (Supports, Brim/Raft, Infill)](#32-live-rough-preview-in-prepare-supports-brimraft-infill)
+  33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
 
 ---
 
@@ -601,6 +602,26 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 | **Soft time budget** | `live_preview_max_ms` | `1500 ms` | If a tier exceeds `2×` budget twice in a row, it auto-pauses with a toast and can be resumed from the toolbar dropdown. |
 
 *(Full design doc: [`docs/HLSD/live-preview.md`](HLSD/live-preview.md))*
+
+---
+
+### 33. Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)
+
+**Problem solved:** Complex parts often have fragile thin overhangs and heavy structural overhangs on the exact same model. Previously, changing support density, pattern, interface spacing, or speed affected every support on the entire object.
+
+#### How to use
+1. Enable **Live rough preview** (Supports tier) in the **Prepare** toolbar.
+2. **Right-click** any translucent support island on the 3D build plate (or **`Ctrl + left-click`** multiple islands on the same object first, then right-click) and choose **`Support island settings...`**.
+3. A renameable child item (e.g., `Support Island 1`) appears under the parent object in the **Objects** list, and its dedicated settings tab opens automatically.
+4. Override any fill/extrusion parameter (base/interface pattern & spacing, bridge-support fill settings, support/interface speeds, acceleration, jerk, line width, flow, MVS, cooling bypass) or assign a non-destructive **Support Process Preset**—strictly scoped to the selected island(s) with precedence **`Island > Island Preset > Object > Global`**.
+5. Right-click additional islands anytime to **`Add to existing support island...`**, **`Edit support island settings`**, or **`Remove island from group`**.
+
+#### Highlights & Safety
+- **Visual feedback:** Overridden islands render with a subtle amber tint; Ctrl-selected or active Object-List override islands highlight in cyan.
+- **Orphan protection:** If you rotate or edit the model so a previously configured support island moves or disappears, your override is **never deleted silently**—it stays in the Objects list dimmed with a warning icon and tooltip `"No support island found at this location"`.
+- **Full persistence & backward compatibility:** Saved cleanly in `.3mf` (`Metadata/support_island_overrides.config`), Undo/Redo, and object copies. When no island overrides are configured, slicing produces byte-identical G-code. *(Geometry and support-type island overrides are shown greyed out and enabled in S10.)*
+
+*(Full design doc: [`docs/HLSD/support-island-overrides.md`](HLSD/support-island-overrides.md))*
 
 ---
 

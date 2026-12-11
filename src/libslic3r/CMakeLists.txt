@@ -519,6 +519,8 @@ set(lisbslic3r_sources
     Support/StabilityButtress.hpp
     Support/SupportMerge.cpp
     Support/SupportMerge.hpp
+    Support/SupportIslandOverride.cpp
+    Support/SupportIslandOverride.hpp
     Support/SupportPreset.cpp
     Support/SupportPreset.hpp
     Support/SupportCommon.cpp

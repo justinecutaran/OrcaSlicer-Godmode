@@ -28,6 +28,7 @@
 #include "slic3r/GUI/SceneRaycaster.hpp"
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/LivePreview.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 #include "slic3r/GUI/GCodeViewer.hpp"
 #include <optional>
 #include <map>
@@ -3159,6 +3160,10 @@ void GLCanvas3D::deselect_all()
     //wxGetApp().obj_manipul()->set_dirty();
     m_gizmos.reset_all_states();
     m_gizmos.update_data();
+    if (Plater *plater = wxGetApp().plater()) {
+        if (LivePreviewService *lp = plater->live_preview())
+            lp->clear_ctrl_selected_islands();
+    }
     post_event(SimpleEvent(EVT_GLCANVAS_OBJECT_SELECT));
 }
 
@@ -5657,6 +5662,15 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             // get reset like every other branch in this chain.
             wxGetApp().plater()->on_imex_ghost_click(m_hover_ghost_head);
         }
+        else if (evt.LeftUp() && !m_mouse.dragging && m_canvas_type == CanvasView3D && m_hover_live_preview_support_id >= 0 && evt.ControlDown()) {
+            // S9: Ctrl+click on a live preview support island toggles it in transient multi-selection.
+            if (Plater *plater = wxGetApp().plater()) {
+                if (LivePreviewService *lp = plater->live_preview()) {
+                    if (lp->is_tier_enabled(LivePreviewTier::Supports))
+                        lp->toggle_ctrl_selected_island_by_raycaster_id(m_hover_live_preview_support_id);
+                }
+            }
+        }
         else if (evt.LeftUp() && !m_mouse.ignore_left_up && !m_mouse.dragging && m_hover_volume_idxs.empty() && m_hover_plate_idxs.empty() && !is_layers_editing_enabled()) {
             // deselect and propagate event through callback
             if (!evt.ShiftDown() && (!any_gizmo_active || !evt.CmdDown()) && m_picking_enabled)
@@ -5678,6 +5692,14 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
             // forces a frame render to ensure that m_hover_volume_idxs is updated even when the user right clicks while
             // the context menu is already shown
             render();
+            if (m_canvas_type == CanvasView3D && !m_mouse.dragging && !m_mouse.ignore_right_up &&
+                m_gizmos.get_current_type() == GLGizmosManager::EType::Undefined &&
+                m_hover_live_preview_support_id >= 0 &&
+                show_live_preview_support_island_menu(m_hover_live_preview_support_id))
+            {
+                mouse_up_cleanup();
+                return;
+            }
             if (!m_hover_volume_idxs.empty()) {
                 // if right clicking on volume, propagate event through callback (shows context menu)
                 int volume_idx = get_first_hover_volume_idx();
@@ -8430,6 +8452,7 @@ void GLCanvas3D::_picking_pass()
 
     m_hover_volume_idxs.clear();
     m_hover_plate_idxs.clear();
+    m_hover_live_preview_support_id = -1;
 
     // Orca: Picking and camera navigation must interpret the active gizmo clipping plane identically.
     const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
@@ -8477,6 +8500,7 @@ void GLCanvas3D::_picking_pass()
         }
         case SceneRaycaster::EType::LivePreviewSupport:
         {
+            m_hover_live_preview_support_id = hit.raycaster_id;
             m_gizmos.set_hover_id(-1);
             break;
         }
@@ -14012,6 +14036,159 @@ ModelInstance *get_model_instance(const GLVolume &gl_volume, const ModelObject &
     if (instance_idx >= object.instances.size())
         return nullptr;
     return object.instances[instance_idx];
+}
+
+bool GLCanvas3D::show_live_preview_support_island_menu(int raycaster_id)
+{
+    Plater *plater = wxGetApp().plater();
+    if (!plater)
+        return false;
+    LivePreviewService *lp = plater->live_preview();
+    if (!lp || !lp->is_tier_enabled(LivePreviewTier::Supports))
+        return false;
+
+    const SupportIslandInfo *clicked_ptr = lp->find_island_by_raycaster_id(raycaster_id);
+    if (!clicked_ptr)
+        return false;
+    const SupportIslandInfo clicked = *clicked_ptr;
+
+    Model &model = plater->model();
+    size_t obj_idx = model.objects.size();
+    for (size_t i = 0; i < model.objects.size(); ++i) {
+        if (model.objects[i] && model.objects[i]->id() == clicked.model_object_id) {
+            obj_idx = i;
+            break;
+        }
+    }
+    if (obj_idx >= model.objects.size())
+        return false;
+
+    ModelObject *mo = model.objects[obj_idx];
+    ObjectList  *obj_list = wxGetApp().obj_list();
+
+    // Collect target islands: Ctrl-selected islands on this object (plus clicked), or just clicked.
+    std::vector<SupportIslandInfo> targets;
+    const auto &ctrl_sel = lp->ctrl_selected_islands();
+    if (!ctrl_sel.empty() && ctrl_sel.front().model_object_id == mo->id()) {
+        targets = ctrl_sel;
+        const bool already_in = std::any_of(targets.begin(), targets.end(),
+            [&clicked](const SupportIslandInfo &s) { return s.deterministic_id == clicked.deterministic_id; });
+        if (!already_in)
+            targets.push_back(clicked);
+    } else {
+        targets.push_back(clicked);
+    }
+
+    const uint32_t matched_ov_id = LivePreviewService::match_island_info_to_override(clicked, *mo);
+
+    wxMenu menu;
+
+    // 1. Create new Support Island settings entity.
+    if (matched_ov_id == 0 || targets.size() > 1) {
+        auto *create_mi = menu.Append(wxID_ANY, _L("Support island settings..."));
+        menu.Bind(wxEVT_MENU, [plater, lp, obj_list, mo, obj_idx, targets](wxCommandEvent &) {
+            Plater::TakeSnapshot snapshot(plater, _u8L("Create Support Island Settings"));
+            SupportIslandOverride ov;
+            ov.id   = next_support_island_override_id(mo->support_island_overrides);
+            ov.name = make_default_support_island_name(mo->support_island_overrides);
+            for (const SupportIslandInfo &t : targets)
+                ov.seeds.push_back(LivePreviewService::make_seed_from_island_info(t));
+            mo->support_island_overrides.push_back(std::move(ov));
+            const uint32_t new_id = mo->support_island_overrides.back().id;
+            lp->clear_ctrl_selected_islands();
+            if (obj_list)
+                obj_list->select_support_island(obj_idx, new_id);
+            lp->refresh_island_highlights_and_orphans();
+            plater->changed_object(*mo);
+        }, create_mi->GetId());
+    }
+
+    // 2. Edit / remove if clicked island is already matched to an existing override.
+    if (matched_ov_id != 0) {
+        auto *edit_mi = menu.Append(wxID_ANY, _L("Edit support island settings"));
+        menu.Bind(wxEVT_MENU, [obj_list, obj_idx, matched_ov_id](wxCommandEvent &) {
+            if (obj_list)
+                obj_list->select_support_island(obj_idx, matched_ov_id);
+        }, edit_mi->GetId());
+
+        if (const SupportIslandOverride *matched_ov = find_support_island_override(mo->support_island_overrides, matched_ov_id)) {
+            if (matched_ov->seeds.size() > 1) {
+                auto *remove_mi = menu.Append(wxID_ANY, _L("Remove island from group"));
+                menu.Bind(wxEVT_MENU, [plater, lp, obj_list, mo, obj_idx, matched_ov_id, clicked](wxCommandEvent &) {
+                    SupportIslandOverride *ov = find_support_island_override(mo->support_island_overrides, matched_ov_id);
+                    if (!ov || ov->seeds.empty())
+                        return;
+                    Plater::TakeSnapshot snapshot(plater, _u8L("Remove Support Island from Group"));
+                    // Remove the seed closest to the clicked island centroid.
+                    size_t best_idx = 0;
+                    double best_dist2 = std::numeric_limits<double>::max();
+                    for (size_t i = 0; i < ov->seeds.size(); ++i) {
+                        const double d2 = (ov->seeds[i].seed_point_obj.head<2>() - clicked.seed_point_obj.head<2>()).squaredNorm();
+                        if (d2 < best_dist2) {
+                            best_dist2 = d2;
+                            best_idx   = i;
+                        }
+                    }
+                    ov->seeds.erase(ov->seeds.begin() + ptrdiff_t(best_idx));
+                    if (ov->seeds.empty()) {
+                        auto it = std::find_if(mo->support_island_overrides.begin(), mo->support_island_overrides.end(),
+                            [matched_ov_id](const SupportIslandOverride &o) { return o.id == matched_ov_id; });
+                        if (it != mo->support_island_overrides.end())
+                            mo->support_island_overrides.erase(it);
+                    }
+                    if (obj_list)
+                        obj_list->sync_support_islands_for_object(obj_idx);
+                    lp->refresh_island_highlights_and_orphans();
+                    plater->changed_object(*mo);
+                }, remove_mi->GetId());
+            } else {
+                auto *del_mi = menu.Append(wxID_ANY, _L("Delete support island settings"));
+                menu.Bind(wxEVT_MENU, [obj_list, obj_idx, matched_ov_id](wxCommandEvent &) {
+                    if (obj_list)
+                        obj_list->del_support_island_from_object(int(obj_idx), matched_ov_id);
+                }, del_mi->GetId());
+            }
+        }
+    }
+
+    // 3. Submenu: "Add to existing support island..."
+    std::vector<std::pair<uint32_t, std::string>> existing_targets;
+    for (const SupportIslandOverride &ov : mo->support_island_overrides) {
+        if (ov.id == matched_ov_id && targets.size() == 1)
+            continue;
+        existing_targets.emplace_back(ov.id, ov.name.empty() ? ("Support Island " + std::to_string(ov.id)) : ov.name);
+    }
+    if (!existing_targets.empty()) {
+        if (menu.GetMenuItemCount() > 0)
+            menu.AppendSeparator();
+        wxMenu *sub = new wxMenu();
+        for (const auto &[ov_id, ov_name] : existing_targets) {
+            auto *sub_mi = sub->Append(wxID_ANY, from_u8(ov_name));
+            sub->Bind(wxEVT_MENU, [plater, lp, obj_list, mo, obj_idx, ov_id, targets](wxCommandEvent &) {
+                SupportIslandOverride *ov = find_support_island_override(mo->support_island_overrides, ov_id);
+                if (!ov)
+                    return;
+                Plater::TakeSnapshot snapshot(plater, _u8L("Add Support Island to Group"));
+                for (const SupportIslandInfo &t : targets) {
+                    SupportIslandSeed s = LivePreviewService::make_seed_from_island_info(t);
+                    if (std::find(ov->seeds.begin(), ov->seeds.end(), s) == ov->seeds.end())
+                        ov->seeds.push_back(std::move(s));
+                }
+                lp->clear_ctrl_selected_islands();
+                if (obj_list)
+                    obj_list->select_support_island(obj_idx, ov_id);
+                lp->refresh_island_highlights_and_orphans();
+                plater->changed_object(*mo);
+            }, sub_mi->GetId());
+        }
+        menu.AppendSubMenu(sub, _L("Add to existing support island..."));
+    }
+
+    if (menu.GetMenuItemCount() == 0)
+        return false;
+
+    plater->PopupMenu(&menu);
+    return true;
 }
 
 } // namespace GUI

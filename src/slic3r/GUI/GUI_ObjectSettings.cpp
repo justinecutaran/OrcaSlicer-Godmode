@@ -8,6 +8,7 @@
 #include "Plater.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 
 #include <boost/algorithm/string.hpp>
 
@@ -220,11 +221,13 @@ bool ObjectSettings::update_settings_list()
     bool is_object_settings = false;
     bool is_volume_settings = false;
     bool is_layer_range_settings = false;
+    bool is_support_island_settings = false;
     bool is_layer_root = false;
     ModelObject * parent_object = nullptr;
+    uint32_t selected_support_island_id = 0;
     for (auto item : items) {
         auto type = objects_model->GetItemType(item);
-        if (type != itPlate && type != itObject && type != itVolume && type != itLayerRoot && type != itLayer) {
+        if (type != itPlate && type != itObject && type != itVolume && type != itLayerRoot && type != itLayer && type != itSupportIsland) {
             continue;
         }
         int plate_id = objects_model->GetPlateIdByChildItem(item);
@@ -321,18 +324,30 @@ bool ObjectSettings::update_settings_list()
         else if (type == itLayerRoot) {
             is_layer_root = true;
         }
+        else if (type == itSupportIsland) {
+            is_support_island_settings = true;
+            if (parent_object && parent_object != object)
+                return false;
+            plate_configs.emplace(plate, plate_cfg_ptr);
+            parent_object = object;
+            const uint32_t ov_id = objects_model->GetSupportIslandIdByItem(item);
+            if (SupportIslandOverride *ov = find_support_island_override(object->support_island_overrides, ov_id))
+                selected_support_island_id = ov->id;
+        }
     }
 
     auto tab_plate = dynamic_cast<TabPrintPlate*>(wxGetApp().get_plate_tab());
     auto tab_object = dynamic_cast<TabPrintModel*>(wxGetApp().get_model_tab());
     auto tab_volume = dynamic_cast<TabPrintModel*>(wxGetApp().get_model_tab(true));
     auto tab_layer = dynamic_cast<TabPrintModel*>(wxGetApp().get_layer_tab());
+    auto tab_island = dynamic_cast<TabPrintSupportIsland*>(wxGetApp().get_support_island_tab());
 
     if (is_plate_settings) {
         tab_plate->set_model_config(plate_configs);
         tab_object->set_model_config({});
         tab_volume->set_model_config({});
         tab_layer->set_model_config({});
+        if (tab_island) { tab_island->set_island_context(nullptr, 0); tab_island->set_model_config({}); }
         ;// m_tab_active = tab_plate;
     }
     else if (is_object_settings) {
@@ -340,6 +355,7 @@ bool ObjectSettings::update_settings_list()
         tab_object->set_model_config(object_configs);
         tab_volume->set_model_config({});
         tab_layer->set_model_config({});
+        if (tab_island) { tab_island->set_island_context(nullptr, 0); tab_island->set_model_config({}); }
         //m_tab_active = tab_object;
     }   
     else if (is_volume_settings) {
@@ -347,6 +363,7 @@ bool ObjectSettings::update_settings_list()
         tab_object->set_model_config({ {parent_object, &parent_object->config} });
         tab_volume->set_model_config(object_configs);
         tab_layer->set_model_config({});
+        if (tab_island) { tab_island->set_island_context(nullptr, 0); tab_island->set_model_config({}); }
         //m_tab_active = tab_volume;
     }
     else if (is_layer_range_settings) {
@@ -354,13 +371,24 @@ bool ObjectSettings::update_settings_list()
         tab_object->set_model_config({ {parent_object, &parent_object->config} });
         tab_volume->set_model_config({});
         tab_layer->set_model_config(object_configs);
+        if (tab_island) { tab_island->set_island_context(nullptr, 0); tab_island->set_model_config({}); }
         //m_tab_active = tab_layer;
     }    
+    else if (is_support_island_settings && tab_island && parent_object && selected_support_island_id != 0) {
+        tab_plate->set_model_config(plate_configs);
+        tab_object->set_model_config({ {parent_object, &parent_object->config} });
+        tab_volume->set_model_config({});
+        tab_layer->set_model_config({});
+        tab_island->set_island_context(parent_object, selected_support_island_id);
+        ModelConfig *island_mc = tab_island->island_model_config();
+        tab_island->set_model_config({ { (ObjectBase*)island_mc, island_mc } });
+    }
     else {
         tab_plate->set_model_config({});
         tab_object->set_model_config({});
         tab_volume->set_model_config({});
         tab_layer->set_model_config({});
+        if (tab_island) { tab_island->set_island_context(nullptr, 0); tab_island->set_model_config({}); }
         //m_tab_active = nullptr;
     }
     ((ParamsPanel*) tab_object->GetParent())->set_active_tab(nullptr);

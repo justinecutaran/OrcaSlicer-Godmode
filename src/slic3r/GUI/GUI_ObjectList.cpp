@@ -18,9 +18,11 @@
 #include "Tab.hpp"
 #include "wxExtensions.hpp"
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 #include "libslic3r/ObjectVolumeTransfer.hpp"
 #include "libslic3r/PlateModifierHost.hpp"
 #include "GLCanvas3D.hpp"
+#include "LivePreview.hpp"
 #include "Selection.hpp"
 #include "PartPlate.hpp"
 #include "SequentialPrintClearance.hpp"
@@ -727,10 +729,13 @@ void ObjectList::set_tooltip_for_item(const wxPoint& pt)
         if (node->HasSinking())
             tooltip = _(L("Click the icon to shift this object to the bed"));
     }
-    else if (col->GetModelColumn() == (unsigned int)colName && (pt.x >= 2 * wxGetApp().em_unit() && pt.x <= 4 * wxGetApp().em_unit()))
+    else if (col->GetModelColumn() == (unsigned int)colName)
     {
-        if (const ItemType type = m_objects_model->GetItemType(item);
-            type & (itObject | itVolume)) {
+        const ItemType type = m_objects_model->GetItemType(item);
+        if (type == itSupportIsland && m_objects_model->IsSupportIslandOrphaned(item)) {
+            tooltip = _L("No support island found at this location");
+        }
+        else if ((type & (itObject | itVolume)) && (pt.x >= 2 * wxGetApp().em_unit() && pt.x <= 4 * wxGetApp().em_unit())) {
             int obj_idx = m_objects_model->GetObjectIdByItem(item);
             int vol_idx = type & itVolume ? m_objects_model->GetVolumeIdByItem(item) : -1;
             tooltip = get_mesh_errors_info(obj_idx, vol_idx).tooltip;
@@ -1243,6 +1248,22 @@ void ObjectList::update_name_in_model(const wxDataViewItem& item) const
 
     const int obj_idx = m_objects_model->GetObjectIdByItem(item);
     if (obj_idx < 0) return;
+
+    if (m_objects_model->GetItemType(item) == itSupportIsland) {
+        const uint32_t ov_id = m_objects_model->GetSupportIslandIdByItem(item);
+        ModelObject *obj = object(obj_idx);
+        if (obj && ov_id != 0) {
+            if (SupportIslandOverride *ov = find_support_island_override(obj->support_island_overrides, ov_id)) {
+                const std::string new_name = m_objects_model->GetName(item).ToUTF8().data();
+                if (ov->name != new_name) {
+                    take_snapshot(_u8L("Rename Support Island"));
+                    ov->name = new_name;
+                }
+            }
+        }
+        return;
+    }
+
     const int volume_id = m_objects_model->GetVolumeIdByItem(item);
 
     take_snapshot(volume_id < 0 ? _u8L("Rename Object") : _u8L("Rename Part"));
@@ -1334,6 +1355,21 @@ void ObjectList::selection_changed()
                 wxGetApp().obj_layers()->update_scene_from_editor_selection();
             }
         }
+
+        if (LivePreviewService *lp = wxGetApp().plater()->live_preview()) {
+            if (type == itSupportIsland) {
+                const int obj_idx = m_objects_model->GetObjectIdByItem(item);
+                const uint32_t ov_id = m_objects_model->GetSupportIslandIdByItem(item);
+                if (obj_idx >= 0 && size_t(obj_idx) < m_objects->size() && (*m_objects)[obj_idx])
+                    lp->set_active_override_highlight((*m_objects)[obj_idx]->id(), ov_id);
+                else
+                    lp->set_active_override_highlight(ObjectID(0), 0);
+            } else {
+                lp->set_active_override_highlight(ObjectID(0), 0);
+            }
+        }
+    } else if (LivePreviewService *lp = wxGetApp().plater()->live_preview()) {
+        lp->set_active_override_highlight(ObjectID(0), 0);
     }
 
     part_selection_changed();
@@ -1672,6 +1708,10 @@ void ObjectList::list_manipulation(const wxPoint& mouse_pos, bool evt_context_me
                 dynamic_cast<TabPrintPlate*>(wxGetApp().get_plate_tab())->reset_model_config();
             else if (m_objects_model->GetItemType(item) & itLayer)
                 dynamic_cast<TabPrintLayer*>(wxGetApp().get_layer_tab())->reset_model_config();
+            else if (m_objects_model->GetItemType(item) == itSupportIsland) {
+                if (auto *tab_island = dynamic_cast<TabPrintSupportIsland*>(wxGetApp().get_support_island_tab()))
+                    tab_island->reset_model_config();
+            }
             else if (item.IsOk())
                 dynamic_cast<TabPrintModel*>(wxGetApp().get_model_tab(vol_idx >= 0))->reset_model_config();
             wxGetApp().params_panel()->notify_object_config_changed();
@@ -1733,6 +1773,15 @@ void ObjectList::show_context_menu(const bool evt_context_menu)
                     }, del_item->GetId());
                     plater->PopupMenu(&plate_child_menu);
                 }
+                return;
+            }
+            if (type == itSupportIsland) {
+                wxMenu island_menu;
+                auto *rename_mi = island_menu.Append(wxID_ANY, _L("Rename"));
+                island_menu.Bind(wxEVT_MENU, [this](wxCommandEvent&) { rename_item(); }, rename_mi->GetId());
+                auto *del_mi = island_menu.Append(wxID_ANY, _L("Delete"));
+                island_menu.Bind(wxEVT_MENU, [this](wxCommandEvent&) { remove(); }, del_mi->GetId());
+                plater->PopupMenu(&island_menu);
                 return;
             }
             if (!(type & (itPlate | itObject | itVolume | itInstance)))
@@ -3458,6 +3507,10 @@ void ObjectList::del_subobject_item(wxDataViewItem& item)
         del_layers_from_object(obj_idx);
     else if (type & itLayer && obj_idx != -1)
         del_layer_from_object(obj_idx, m_objects_model->GetLayerRangeByItem(item));
+    else if (type == itSupportIsland && obj_idx != -1) {
+        del_support_island_from_object(obj_idx, m_objects_model->GetSupportIslandIdByItem(item));
+        return;
+    }
     else if (type & itInfo && obj_idx != -1)
         del_info_item(obj_idx, item_info_type);
     else if (idx == -1)
@@ -5063,6 +5116,12 @@ void ObjectList::add_object_to_list(size_t obj_idx, bool call_selection_changed,
     // Add layers if it has
     add_layer_root_item(item);
 
+    // S9: Add support island override children if any exist.
+    if (!model_object->support_island_overrides.empty()) {
+        sync_support_islands_for_object(obj_idx);
+        Expand(item);
+    }
+
 #ifndef __WXOSX__
     if (call_selection_changed) {
         UnselectAll();
@@ -5823,8 +5882,8 @@ void ObjectList::update_selections()
     if (GetSelectedItemsCount() == 1 && m_objects_model->IsPlateChild(GetSelection()) && selection.is_empty())
         return;
 
-    // We doesn't update selection if itSettings | itLayerRoot | itLayer Item for the current object/part is selected
-    if (GetSelectedItemsCount() == 1 && m_objects_model->GetItemType(GetSelection()) & (itSettings | itLayerRoot | itLayer))
+    // We doesn't update selection if itSettings | itLayerRoot | itLayer | itSupportIsland Item for the current object/part is selected
+    if (GetSelectedItemsCount() == 1 && m_objects_model->GetItemType(GetSelection()) & (itSettings | itLayerRoot | itLayer | itSupportIsland))
     {
         const auto item = GetSelection();
         if (selection.is_single_full_object()) {
@@ -6091,7 +6150,7 @@ void ObjectList::update_selections_on_canvas()
         if (m_objects_model->GetInfoItemType(item) == InfoItemType::CutConnectors)
             selection.remove_all();
 
-        if (m_objects_model->GetItemType(item) & (itSettings | itInstanceRoot | itLayerRoot | itLayer))
+        if (m_objects_model->GetItemType(item) & (itSettings | itInstanceRoot | itLayerRoot | itLayer | itSupportIsland))
             add_to_selection(m_objects_model->GetParent(item), selection, instance_idx, mode);
         else
             add_to_selection(item, selection, instance_idx, mode);
@@ -7151,7 +7210,7 @@ void ObjectList::split_instances()
 void ObjectList::rename_item()
 {
     const wxDataViewItem item = GetSelection();
-    if (!item || !(m_objects_model->GetItemType(item) & (itVolume | itObject)))
+    if (!item || !(m_objects_model->GetItemType(item) & (itVolume | itObject | itSupportIsland)))
         return ;
 
     const wxString new_name = wxGetTextFromUser(_(L("Enter new name"))+":", _(L("Renaming")),
@@ -7167,6 +7226,63 @@ void ObjectList::rename_item()
 
     if (m_objects_model->SetName(new_name, item))
         update_name_in_model(item);
+}
+
+void ObjectList::sync_support_islands_for_object(size_t obj_idx)
+{
+    if (!m_objects || obj_idx >= m_objects->size() || !(*m_objects)[obj_idx])
+        return;
+    const wxDataViewItem obj_item = m_objects_model->GetItemById(int(obj_idx));
+    if (!obj_item.IsOk())
+        return;
+    m_objects_model->SyncSupportIslands(obj_item, *(*m_objects)[obj_idx]);
+}
+
+void ObjectList::select_support_island(size_t obj_idx, uint32_t override_id)
+{
+    if (!m_objects || obj_idx >= m_objects->size() || !(*m_objects)[obj_idx])
+        return;
+    sync_support_islands_for_object(obj_idx);
+    const wxDataViewItem obj_item = m_objects_model->GetItemById(int(obj_idx));
+    if (!obj_item.IsOk())
+        return;
+    Expand(obj_item);
+    const wxDataViewItem island_item = m_objects_model->GetSupportIslandItem(obj_item, override_id);
+    if (!island_item.IsOk())
+        return;
+
+    // Switch ParamsPanel to Object mode so the Support Island settings tab is immediately visible.
+    if (ParamsPanel *pp = wxGetApp().params_panel())
+        pp->switch_to_object(false);
+
+    UnselectAll();
+    Select(island_item);
+    EnsureVisible(island_item);
+    selection_changed();
+}
+
+void ObjectList::del_support_island_from_object(int obj_idx, uint32_t override_id)
+{
+    if (!m_objects || obj_idx < 0 || size_t(obj_idx) >= m_objects->size() || !(*m_objects)[obj_idx] || override_id == 0)
+        return;
+    ModelObject *mo = (*m_objects)[obj_idx];
+    auto it = std::find_if(mo->support_island_overrides.begin(), mo->support_island_overrides.end(),
+        [override_id](const SupportIslandOverride &ov) { return ov.id == override_id; });
+    if (it == mo->support_island_overrides.end())
+        return;
+
+    take_snapshot(_u8L("Delete Support Island Settings"));
+    mo->support_island_overrides.erase(it);
+
+    sync_support_islands_for_object(size_t(obj_idx));
+    if (Plater *plater = wxGetApp().plater()) {
+        plater->changed_object(*mo);
+        if (LivePreviewService *lp = plater->live_preview()) {
+            lp->set_active_override_highlight(ObjectID(0), 0);
+            lp->refresh_island_highlights_and_orphans();
+            lp->on_model_changed(to_tier_mask(LivePreviewTier::Supports));
+        }
+    }
 }
 
 void ObjectList::fix_through_cgal()

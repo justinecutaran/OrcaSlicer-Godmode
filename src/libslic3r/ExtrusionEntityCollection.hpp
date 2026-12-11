@@ -38,16 +38,18 @@ public:
 
     ExtrusionEntitiesPtr entities;     // we own these entities
     bool no_sort;
+    uint32_t support_island_id { 0 };  // S9/S10: 0 = default/unoverridden, >0 = SupportIslandOverride::id
     ExtrusionEntityCollection(): no_sort(false) {}
-    ExtrusionEntityCollection(const ExtrusionEntityCollection &other) : no_sort(other.no_sort), is_reverse(other.is_reverse) { this->append(other.entities); }
-    ExtrusionEntityCollection(ExtrusionEntityCollection &&other) : entities(std::move(other.entities)), no_sort(other.no_sort), is_reverse(other.is_reverse) {}
+    ExtrusionEntityCollection(const ExtrusionEntityCollection &other) : no_sort(other.no_sort), support_island_id(other.support_island_id), is_reverse(other.is_reverse) { this->append(other.entities); }
+    ExtrusionEntityCollection(ExtrusionEntityCollection &&other) : entities(std::move(other.entities)), no_sort(other.no_sort), support_island_id(other.support_island_id), is_reverse(other.is_reverse) {}
     explicit ExtrusionEntityCollection(const ExtrusionPaths &paths);
     ExtrusionEntityCollection& operator=(const ExtrusionEntityCollection &other);
     ExtrusionEntityCollection& operator=(ExtrusionEntityCollection &&other)
     {
-        this->entities = std::move(other.entities);
-        this->no_sort  = other.no_sort;
-        is_reverse     = other.is_reverse;
+        this->entities          = std::move(other.entities);
+        this->no_sort           = other.no_sort;
+        this->support_island_id = other.support_island_id;
+        is_reverse              = other.is_reverse;
         return *this;
     }
     ~ExtrusionEntityCollection() { clear(); }

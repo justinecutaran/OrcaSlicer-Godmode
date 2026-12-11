@@ -476,6 +476,10 @@ void ParamsPanel::create_layout()
         m_left_sizer->Add(m_tab_print_layer, 0, wxEXPAND);
     }
 
+    if (m_tab_print_support_island) {
+        m_left_sizer->Add(m_tab_print_support_island, 0, wxEXPAND);
+    }
+
     if (m_tab_filament) {
         //m_filament_sizer = new wxBoxSizer( wxVERTICAL );
         //m_filament_sizer->Add( m_tab_filament, 1, wxEXPAND | wxALL, 5 );
@@ -558,6 +562,7 @@ void ParamsPanel::refresh_tabs()
         m_tab_print_object = wxGetApp().get_model_tab();
         m_tab_print_part = wxGetApp().get_model_tab(true);
         m_tab_print_layer = wxGetApp().get_layer_tab();
+        m_tab_print_support_island = wxGetApp().get_support_island_tab();
     }
     return;
 }
@@ -626,6 +631,8 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
             cur_tab = (Tab*) m_tab_print_part;
         } else if (m_tab_print_layer && ((TabPrintModel*)m_tab_print_layer)->has_model_config()) {
             cur_tab = (Tab*)m_tab_print_layer;
+        } else if (m_tab_print_support_island && ((TabPrintModel*)m_tab_print_support_island)->has_model_config()) {
+            cur_tab = (Tab*)m_tab_print_support_island;
         } else if (m_tab_print_object && ((TabPrintModel*) m_tab_print_object)->has_model_config()) {
             cur_tab = (Tab*) m_tab_print_object;
         } else if (m_tab_print_plate && ((TabPrintPlate*)m_tab_print_plate)->has_model_config()) {
@@ -650,6 +657,7 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
             {m_tab_print_object, m_staticline_print_object},
             {m_tab_print_part, m_staticline_print_part},
             {m_tab_print_layer, nullptr},
+            {m_tab_print_support_island, nullptr},
             {m_tab_print_plate, nullptr},
             {m_tab_filament, m_staticline_filament},
             {m_tab_printer, m_staticline_printer}})) {
@@ -731,7 +739,7 @@ void ParamsPanel::msw_rescale()
     {
         m_mode_view->Rescale();
     }
-    for (auto tab : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer, m_tab_filament, m_tab_printer}) {
+    for (auto tab : {m_tab_print, m_tab_print_plate, m_tab_print_object, m_tab_print_part, m_tab_print_layer, m_tab_print_support_island, m_tab_filament, m_tab_printer}) {
         if (tab) dynamic_cast<Tab*>(tab)->msw_rescale();
     }
     //((Button*)m_export_to_file)->Rescale();

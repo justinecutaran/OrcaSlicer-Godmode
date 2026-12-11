@@ -597,6 +597,26 @@ Provides instant semi-transparent 3D overlays directly in Prepare whenever suppo
 
 ---
 
+## 33. Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)
+
+Lets users right-click (or `Ctrl + click` to multi-select) individual 3D support islands directly in Prepare when Live Rough Preview (Supports) is active, creating persistent, renameable `SupportIslandOverride` child entities under the parent `ModelObject` in the Object List:
+- **Interactive workflow (`GLCanvas3D.cpp`, `LivePreview.{hpp,cpp}`, `GUI_ObjectList.{hpp,cpp}`, `ObjectDataViewModel.{hpp,cpp}`):**
+  - `Ctrl + left-click` toggles islands in a transient multi-island selection (cleared on empty-space click or `Esc`), highlighted in cyan; overridden islands display a subtle amber tint.
+  - `Right-click` on a live support island opens a context menu: `"Support island settings..."`, `"Edit support island settings"`, `"Remove island from group"` / `"Delete support island settings"`, and `"Add to existing support island..."` submenu.
+  - Child `itSupportIsland` nodes appear directly under parent `itObject` in the Object List (renameable & deletable with Undo/Redo). Overrides whose target overhang moves or disappears are never silently deleted—they are flagged `orphaned` (dimmed/italic + `obj_warning` icon + tooltip `"No support island found at this location"`).
+- **Per-island settings & precedence (`TabPrintSupportIsland`, `SupportIslandOverride.{hpp,cpp}`):**
+  - Editable keys: all `support_island_overridable_keys()` (base/interface patterns & spacings, bridge-support fill keys, speeds, line width, flow, accel, jerk, MVS, cooling bypass) plus non-destructive S8 Support Process Preset (`support_process_preset` + `support_process_preset_scope`).
+  - Geometry/type keys (`support_island_geometry_keys()`) are visible but greyed out with tooltip `"Geometry and support-type island overrides are enabled in S10."`.
+  - Strict resolution precedence: `island.config > island Support Process Preset overlay > object/S8 > global`.
+- **Slicing, G-code & persistence (`PrintApply.cpp`, `SupportCommon.cpp`, `GCode.cpp`, `bbs_3mf.cpp`):**
+  - Zero overhead and byte-identical G-code when no island overrides exist.
+  - Connected 3D islands are matched by seed point (`≤ 2.0 mm` + Z overlap) or XY bbox IoU (`> 0.5` + Z overlap), partitioned via exact boolean intersection/difference into child `ExtrusionEntityCollection`s tagged with `support_island_id`, and emitted in `GCode::extrude_support()` with scoped `m_active_support_config` swapping so unoverridden islands and model walls remain untouched.
+  - Persisted in `.3mf` sidecar `Metadata/support_island_overrides.config` (version `1`, backward-compatible with older `.3mf` files), Undo/Redo cereal snapshots, and `ModelObject` copies.
+- Key files: `src/libslic3r/Support/SupportIslandOverride.{hpp,cpp}`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/SupportCommon.{hpp,cpp}`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/ExtrusionEntityCollection.{hpp,cpp}`, `src/libslic3r/Model.{hpp,cpp}`, `src/libslic3r/Print.hpp`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/Format/bbs_3mf.{hpp,cpp}`, `src/slic3r/GUI/LivePreview.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.{hpp,cpp}`, `src/slic3r/GUI/ObjectDataViewModel.{hpp,cpp}`, `src/slic3r/GUI/GUI_ObjectList.{hpp,cpp}`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `src/slic3r/GUI/ParamsPanel.{hpp,cpp}`, `src/slic3r/GUI/GUI_App.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/Selection.cpp`, `docs/HLSD/support-island-overrides.md`.
+- Tests: `tests/fff_print/test_support_island_overrides.cpp` (`[support][island]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).

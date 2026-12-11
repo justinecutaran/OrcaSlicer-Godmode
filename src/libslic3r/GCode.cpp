@@ -8806,6 +8806,7 @@ LayerResult GCode::process_layer(
 
 void GCode::apply_object_print_config(const Print &print, const PrintObject &object)
 {
+    m_active_print_object            = &object;
     m_active_support_config          = &object.support_config();
     m_active_support_overlay_enabled = object.has_effective_support_overlay();
     if (object.has_print_config_override()) {
@@ -8827,6 +8828,7 @@ void GCode::apply_print_config(const PrintConfig &print_config)
 {
     m_writer.apply_print_config(print_config);
     m_config.apply(print_config);
+    m_active_print_object = nullptr;
     m_active_support_config = nullptr;
     m_active_support_overlay_enabled = false;
     m_scaled_resolution = scaled<double>(print_config.resolution.value);
@@ -9768,6 +9770,21 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
     static constexpr const char* support_transition_label = "support transition";
     static constexpr const char* support_ironing_label    = "support ironing";
 
+    // S9: If this collection belongs to a matched SupportIslandOverride, temporarily switch
+    // active_support_config() to the island's resolved PrintObjectConfig (RAII restored on exit).
+    const PrintObjectConfig *prev_sup_cfg     = m_active_support_config;
+    const bool               prev_sup_overlay = m_active_support_overlay_enabled;
+    if (support_fills.support_island_id != 0 && m_active_print_object != nullptr) {
+        if (const PrintObjectConfig *isl_cfg = m_active_print_object->island_support_config(support_fills.support_island_id)) {
+            m_active_support_config          = isl_cfg;
+            m_active_support_overlay_enabled = true;
+        }
+    }
+    ScopeGuard restore_island_support_cfg([this, prev_sup_cfg, prev_sup_overlay] {
+        m_active_support_config          = prev_sup_cfg;
+        m_active_support_overlay_enabled = prev_sup_overlay;
+    });
+
     // Not static: it captures `this` by reference.
     const auto speed_for_path = [&](double length, ExtrusionRole role, double default_speed = -1.0) {
         const PrintObjectConfig &sup_cfg = this->active_support_config();
@@ -9801,7 +9818,9 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
         extrusions.reserve(support_fills.entities.size());
         for (const ExtrusionEntity* ee : support_fills.entities) {
             const auto role = ee->role();
-            if ((role == support_extrusion_role) || (support_extrusion_role == erMixed && role != erIroning)) {
+            if ((role == support_extrusion_role) ||
+                (support_extrusion_role == erMixed && role != erIroning) ||
+                (role == erMixed && ee->is_collection())) {
                 extrusions.emplace_back(ee);
             }
         }

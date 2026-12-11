@@ -82,6 +82,19 @@ public:
     const SupportIslandInfo              *find_island_by_raycaster_id(int raycaster_id) const;
     const SupportIslandInfo              *find_island(ObjectID model_object_id, uint32_t deterministic_id) const;
 
+    // S9: Transient Ctrl+click multi-island selection & Object List override highlight.
+    bool                                  toggle_ctrl_selected_island_by_raycaster_id(int raycaster_id);
+    void                                  clear_ctrl_selected_islands();
+    const std::vector<SupportIslandInfo> &ctrl_selected_islands() const { return m_ctrl_selected_islands; }
+    void                                  set_active_override_highlight(ObjectID model_object_id, uint32_t override_id);
+    void                                  refresh_island_highlights_and_orphans();
+
+    // Helper: convert S6 SupportIslandInfo -> S9/S10 SupportIslandSeed.
+    static SupportIslandSeed              make_seed_from_island_info(const SupportIslandInfo &info);
+
+    // Match an island against a ModelObject's SupportIslandOverrides (returns override.id or 0).
+    static uint32_t                       match_island_info_to_override(const SupportIslandInfo &info, const ModelObject &mo);
+
     // Isolated Tier 1 support-preview mesh generator for a single ModelObject
     // (used by GLGizmoFdmSupports without touching Plater's real Print).
     static indexed_triangle_set build_support_preview_mesh_for_object(
@@ -106,6 +119,8 @@ private:
     struct IslandPickEntry {
         int                                 raycaster_id { -1 };
         SupportIslandInfo                   info;
+        Vec2d                               instance_shift_mm { Vec2d::Zero() };
+        double                              layer_height_mm { 0.2 };
         std::unique_ptr<MeshRaycaster>      raycaster;
         std::shared_ptr<SceneRaycasterItem> item;
     };
@@ -154,14 +169,20 @@ private:
     std::unique_ptr<GLVolume> m_support_base_vol;
     std::unique_ptr<GLVolume> m_support_iface_vol;
     std::unique_ptr<GLVolume> m_support_buttress_vol;
+    std::unique_ptr<GLVolume> m_support_overridden_tint_vol;
+    std::unique_ptr<GLVolume> m_support_selected_highlight_vol;
     std::unique_ptr<GLVolume> m_brim_vol;
     std::unique_ptr<GLVolume> m_raft_vol;
     std::unique_ptr<GLVolume> m_infill_plane_vol;
     GLModel                   m_infill_lines_model;
     bool                      m_has_infill_lines { false };
+    bool                      m_supports_populated { false };
 
     std::vector<SupportIslandInfo> m_islands_flat;
     std::vector<IslandPickEntry>   m_island_pick_entries;
+    std::vector<SupportIslandInfo> m_ctrl_selected_islands;
+    ObjectID                       m_active_override_obj_id { 0 };
+    uint32_t                       m_active_override_id { 0 };
     GLCanvas3D                    *m_raycaster_canvas { nullptr };
 };
 

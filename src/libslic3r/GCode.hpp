@@ -746,8 +746,9 @@ protected:
        methods. */
     Vec2d                               m_origin;
     FullPrintConfig                     m_config;
-    // S8: Non-destructive effective support config for the currently exporting PrintObject.
+    // S8/S9: Non-destructive effective support config for the currently exporting PrintObject / support island.
     // Consumed ONLY by support extrusion roles; m_config stays untouched for walls/infill/bridges/skirt/brim.
+    const PrintObject                  *m_active_print_object { nullptr };
     const PrintObjectConfig            *m_active_support_config { nullptr };
     bool                                m_active_support_overlay_enabled { false };
     const PrintObjectConfig&            active_support_config() const {

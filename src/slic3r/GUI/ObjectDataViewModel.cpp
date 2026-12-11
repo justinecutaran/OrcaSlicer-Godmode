@@ -8,6 +8,7 @@
 #include "PartPlate.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 
 #include <string>
 #include <map>
@@ -59,6 +60,7 @@ void ObjectDataViewModelNode::init_container()
 
 static constexpr char LayerRootIcon[]   = "height_range_modifier";
 static constexpr char LayerIcon[]       = "height_range_layer";
+static constexpr char SupportIslandIcon[] = "toolbar_support";
 static constexpr char WarningIcon[]     = "obj_warning";
 static constexpr char WarningManifoldIcon[] = "obj_warning";
 static constexpr char LockIcon[]            = "cut_";
@@ -184,6 +186,29 @@ ObjectDataViewModelNode::ObjectDataViewModelNode(ObjectDataViewModelNode* parent
     init_container();
 }
 
+ObjectDataViewModelNode::ObjectDataViewModelNode(ObjectDataViewModelNode* parent,
+                                                 uint32_t support_island_id,
+                                                 const wxString& name,
+                                                 bool orphaned) :
+    m_parent(parent),
+    m_support_island_id(support_island_id),
+    m_support_island_orphaned(orphaned),
+    m_name(name),
+    m_type(itSupportIsland),
+    m_idx(-1)
+{
+    m_bmp = create_scaled_bitmap(orphaned ? WarningIcon : SupportIslandIcon);
+    set_icons();
+}
+
+void ObjectDataViewModelNode::SetSupportIslandOrphaned(bool orphaned)
+{
+    if (m_type != itSupportIsland)
+        return;
+    m_support_island_orphaned = orphaned;
+    m_bmp = create_scaled_bitmap(orphaned ? WarningIcon : SupportIslandIcon);
+}
+
 #ifndef NDEBUG
 bool ObjectDataViewModelNode::valid()
 {
@@ -212,9 +237,9 @@ void ObjectDataViewModelNode::set_icons()
 
 void ObjectDataViewModelNode::set_extruder_icon()
 {
-    if (m_type & (itInstance | itInstanceRoot | itLayerRoot) ||
+    if (m_type & (itInstance | itInstanceRoot | itLayerRoot | itSupportIsland) ||
         ((m_type & itVolume) && m_volume_type != Slic3r::ModelVolumeType::MODEL_PART && m_volume_type != Slic3r::ModelVolumeType::PARAMETER_MODIFIER))
-        return; // don't set colored bitmap for Instance
+        return; // don't set colored bitmap for Instance or SupportIsland
 
     UpdateExtruderAndColorIcon();
 }
@@ -968,6 +993,94 @@ wxDataViewItem ObjectDataViewModel::AddLayersChild(const wxDataViewItem &parent_
     ItemAdded(layer_root_item, layer_item);
 
     return layer_item;
+}
+
+wxDataViewItem ObjectDataViewModel::AddSupportIslandChild(const wxDataViewItem &parent_item,
+                                                          uint32_t override_id,
+                                                          const wxString &name,
+                                                          bool orphaned)
+{
+    ObjectDataViewModelNode *parent_node = static_cast<ObjectDataViewModelNode*>(parent_item.GetID());
+    if (!parent_node || !(parent_node->GetType() & itObject))
+        return wxDataViewItem(0);
+
+    ObjectDataViewModelNode *island_node = new ObjectDataViewModelNode(parent_node, override_id, name, orphaned);
+    parent_node->Append(island_node);
+
+    const wxDataViewItem island_item((void*)island_node);
+    ItemAdded(parent_item, island_item);
+    return island_item;
+}
+
+wxDataViewItem ObjectDataViewModel::GetSupportIslandItem(const wxDataViewItem &parent_item, uint32_t override_id) const
+{
+    ObjectDataViewModelNode *parent_node = static_cast<ObjectDataViewModelNode*>(parent_item.GetID());
+    if (!parent_node || override_id == 0)
+        return wxDataViewItem(0);
+    for (size_t i = 0; i < parent_node->GetChildCount(); ++i) {
+        ObjectDataViewModelNode *child = parent_node->GetNthChild(i);
+        if (child->GetType() == itSupportIsland && child->GetSupportIslandId() == override_id)
+            return wxDataViewItem((void*)child);
+    }
+    return wxDataViewItem(0);
+}
+
+uint32_t ObjectDataViewModel::GetSupportIslandIdByItem(const wxDataViewItem &item) const
+{
+    if (!item.IsOk())
+        return 0;
+    ObjectDataViewModelNode *node = static_cast<ObjectDataViewModelNode*>(item.GetID());
+    if (!node || node->m_type != itSupportIsland)
+        return 0;
+    return node->GetSupportIslandId();
+}
+
+bool ObjectDataViewModel::IsSupportIslandOrphaned(const wxDataViewItem &item) const
+{
+    if (!item.IsOk())
+        return false;
+    ObjectDataViewModelNode *node = static_cast<ObjectDataViewModelNode*>(item.GetID());
+    if (!node || node->m_type != itSupportIsland)
+        return false;
+    return node->IsSupportIslandOrphaned();
+}
+
+void ObjectDataViewModel::SyncSupportIslands(const wxDataViewItem &parent_item, const ModelObject &mo)
+{
+    ObjectDataViewModelNode *parent_node = static_cast<ObjectDataViewModelNode*>(parent_item.GetID());
+    if (!parent_node || !(parent_node->GetType() & itObject))
+        return;
+
+    // 1. Remove nodes whose override ID no longer exists in mo.support_island_overrides.
+    for (int i = int(parent_node->GetChildCount()) - 1; i >= 0; --i) {
+        ObjectDataViewModelNode *child = parent_node->GetNthChild(i);
+        if (child->GetType() != itSupportIsland)
+            continue;
+        if (find_support_island_override(mo.support_island_overrides, child->GetSupportIslandId()) == nullptr)
+            Delete(wxDataViewItem((void*)child));
+    }
+
+    // 2. Add or update existing override nodes.
+    for (const SupportIslandOverride &ov : mo.support_island_overrides) {
+        const wxString display_name = from_u8(ov.name.empty() ? ("Support Island " + std::to_string(ov.id)) : ov.name);
+        wxDataViewItem existing = GetSupportIslandItem(parent_item, ov.id);
+        if (existing.IsOk()) {
+            ObjectDataViewModelNode *node = static_cast<ObjectDataViewModelNode*>(existing.GetID());
+            bool changed = false;
+            if (node->GetName() != display_name) {
+                node->SetName(display_name);
+                changed = true;
+            }
+            if (node->IsSupportIslandOrphaned() != ov.orphaned) {
+                node->SetSupportIslandOrphaned(ov.orphaned);
+                changed = true;
+            }
+            if (changed)
+                ItemChanged(existing);
+        } else {
+            AddSupportIslandChild(parent_item, ov.id, display_name, ov.orphaned);
+        }
+    }
 }
 
 size_t ObjectDataViewModel::GetItemIndexForFirstVolume(ObjectDataViewModelNode* node_parent)
@@ -2067,6 +2180,19 @@ bool ObjectDataViewModel::IsEnabled(const wxDataViewItem &item, unsigned int col
     return ret;
 }
 
+bool ObjectDataViewModel::GetAttr(const wxDataViewItem &item, unsigned int col, wxDataViewItemAttr &attr) const
+{
+    if (!item.IsOk() || col != colName)
+        return false;
+    ObjectDataViewModelNode *node = static_cast<ObjectDataViewModelNode*>(item.GetID());
+    if (node && node->m_type == itSupportIsland && node->IsSupportIslandOrphaned()) {
+        attr.SetColour(wxColour(150, 150, 150));
+        attr.SetItalic(true);
+        return true;
+    }
+    return false;
+}
+
 wxDataViewItem ObjectDataViewModel::GetParent(const wxDataViewItem &item) const
 {
 	// the invisible root node has no parent
@@ -2486,6 +2612,9 @@ void ObjectDataViewModel::Rescale()
             break;
         case itLayer:
             node->m_bmp = create_scaled_bitmap(LayerIcon);
+            break;
+        case itSupportIsland:
+            node->m_bmp = create_scaled_bitmap(node->IsSupportIslandOrphaned() ? WarningIcon : SupportIslandIcon);
             break;
         case itInfo:
             node->m_bmp = m_info_bmps.at(node->m_info_item_type);

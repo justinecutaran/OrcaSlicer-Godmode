@@ -42,6 +42,7 @@ enum ItemType {
     itLayerRoot     = 64,
     itLayer         = 128,
     itInfo          = 256,
+    itSupportIsland = 512,
 };
 
 enum ColumnNumber
@@ -93,6 +94,8 @@ class ObjectDataViewModelNode
     size_t                          m_volumes_cnt = 0;
     std::vector< std::string >      m_opt_categories;
     t_layer_height_range            m_layer_range = { 0.0f, 0.0f };
+    uint32_t                        m_support_island_id { 0 };
+    bool                            m_support_island_orphaned { false };
 
     wxString				        m_name;
     wxBitmap&                       m_bmp = m_empty_bmp;
@@ -159,6 +162,11 @@ public:
                             const t_layer_height_range& layer_range,
                             const int idx = -1,
                             const wxString& extruder = wxEmptyString );
+    // S9: Support island override child node under itObject (m_idx stays -1 so sibling itVolume indices are never shifted).
+    ObjectDataViewModelNode(ObjectDataViewModelNode* parent,
+                            uint32_t support_island_id,
+                            const wxString& name,
+                            bool orphaned);
 
     ObjectDataViewModelNode(PartPlate* part_plate, wxString name);
 
@@ -261,6 +269,9 @@ public:
     int             GetPlateIdx() const             { return m_plate_idx; }
     ModelVolumeType GetVolumeType()                 { return m_volume_type; }
 	t_layer_height_range    GetLayerRange() const   { return m_layer_range; }
+    uint32_t                GetSupportIslandId() const { return m_support_island_id; }
+    bool                    IsSupportIslandOrphaned() const { return m_support_island_orphaned; }
+    void                    SetSupportIslandOrphaned(bool orphaned);
     wxString        GetExtruder()                   { return m_extruder; }
     PrintIndicator  IsPrintable() const             { return m_printable; }
     VaryHeightIndicator  IsVaribaleHeight() const   { return m_variable_height; }
@@ -408,6 +419,14 @@ public:
                                     const t_layer_height_range& layer_range,
                                     const int extruder = 0,
                                     const int index = -1);
+    wxDataViewItem AddSupportIslandChild(const wxDataViewItem &parent_item,
+                                         uint32_t override_id,
+                                         const wxString &name,
+                                         bool orphaned);
+    wxDataViewItem GetSupportIslandItem(const wxDataViewItem &parent_item, uint32_t override_id) const;
+    uint32_t       GetSupportIslandIdByItem(const wxDataViewItem &item) const;
+    bool           IsSupportIslandOrphaned(const wxDataViewItem &item) const;
+    void           SyncSupportIslands(const wxDataViewItem &parent_item, const ModelObject &mo);
     size_t         GetItemIndexForFirstVolume(ObjectDataViewModelNode* node_parent);
     wxDataViewItem DeletePlate(const int plate_idx);
     wxDataViewItem Delete(const wxDataViewItem &item);
@@ -474,6 +493,7 @@ public:
     wxDataViewItem  ReorganizeObjects( int current_id, int new_id);
 
     bool    IsEnabled(const wxDataViewItem &item, unsigned int col) const override;
+    bool    GetAttr(const wxDataViewItem &item, unsigned int col, wxDataViewItemAttr &attr) const override;
 
     wxDataViewItem  GetParent(const wxDataViewItem &item) const override;
     // get object item

@@ -278,6 +278,10 @@ std::map<std::string, DynamicPrintConfig> collect_support_preset_snapshots(
         if (const auto *opt = mo->config.get().option<ConfigOptionString>("support_process_preset");
             opt && !opt->value.empty())
             wanted.insert(opt->value);
+        for (const SupportIslandOverride &ov : mo->support_island_overrides) {
+            if (!ov.support_preset_name.empty())
+                wanted.insert(ov.support_preset_name);
+        }
     }
 
     std::map<std::string, DynamicPrintConfig> snapshots;

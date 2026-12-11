@@ -27,10 +27,10 @@ inline int number_of_support_interface_bottom_layers(const PrintObjectConfig& ob
 
 struct SupportParameters {
     SupportParameters() = delete;
-    SupportParameters(const PrintObject& object)
+    SupportParameters(const PrintObject& object) : SupportParameters(object, object.support_config()) {}
+    SupportParameters(const PrintObject& object, const PrintObjectConfig& object_config)
     {
         const PrintConfig& print_config = object.print_config();
-        const PrintObjectConfig& object_config = object.support_config();
         const SlicingParameters& slicing_params = object.slicing_parameters();
 
         this->zero_gap_interface_top = slicing_params.zero_gap_interface_top;
@@ -68,9 +68,24 @@ struct SupportParameters {
                 this->num_bottom_base_interface_layers = different_support_interface_filament && num_bottom_interface_layers > 1 ? 1 : 0;
             }
 	    }
-        this->first_layer_flow = Slic3r::support_material_1st_layer_flow(&object, float(slicing_params.first_print_layer_height));
-        this->support_material_flow = Slic3r::support_material_flow(&object, float(slicing_params.layer_height));
-        this->support_material_interface_flow = Slic3r::support_material_interface_flow(&object, float(slicing_params.layer_height));
+        if (&object_config == &object.support_config()) {
+            this->first_layer_flow = Slic3r::support_material_1st_layer_flow(&object, float(slicing_params.first_print_layer_height));
+            this->support_material_flow = Slic3r::support_material_flow(&object, float(slicing_params.layer_height));
+            this->support_material_interface_flow = Slic3r::support_material_interface_flow(&object, float(slicing_params.layer_height));
+        } else {
+            const auto &first_w = (print_config.initial_layer_line_width.value > 0) ? print_config.initial_layer_line_width : object_config.support_line_width;
+            const float sup_nozzle = float(nozzle_diameter_for_filament(print_config, object_config.support_filament, object.print()->is_BBL_printer()));
+            const float iface_nozzle = float(nozzle_diameter_for_filament(print_config, object_config.support_interface_filament, object.print()->is_BBL_printer()));
+            this->first_layer_flow = Flow::new_from_config_width(
+                frSupportMaterial, (first_w.value > 0) ? first_w : object_config.line_width,
+                sup_nozzle, float(slicing_params.first_print_layer_height));
+            this->support_material_flow = Flow::new_from_config_width(
+                frSupportMaterial, (object_config.support_line_width.value > 0) ? object_config.support_line_width : object_config.line_width,
+                sup_nozzle, float(slicing_params.layer_height));
+            this->support_material_interface_flow = Flow::new_from_config_width(
+                frSupportMaterialInterface, (object_config.support_line_width.value > 0) ? object_config.support_line_width : object_config.line_width,
+                iface_nozzle, float(slicing_params.layer_height));
+        }
     	this->raft_interface_flow                = support_material_interface_flow;
 
         this->ironing = object_config.support_ironing;
