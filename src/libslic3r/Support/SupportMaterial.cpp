@@ -364,7 +364,7 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
 
 PrintObjectSupportMaterial::PrintObjectSupportMaterial(const PrintObject *object, const SlicingParameters &slicing_params) :
     m_print_config          (&object->print_config()),
-    m_object_config         (&object->config()),
+    m_object_config         (&object->support_config()),
     m_slicing_params        (slicing_params),
     m_support_params        (*object)
 {

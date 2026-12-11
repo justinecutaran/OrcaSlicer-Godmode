@@ -966,6 +966,13 @@ void PrintObject::generate_support_material(bool with_belt_brim)
     if (this->set_started(posSupportMaterial)) {
         this->clear_support_layers();
 
+        if (m_support_preset_missing && !m_config.support_process_preset.value.empty()) {
+            std::string warn = Slic3r::format(
+                L("Support process preset '%1%' was not found; slicing '%2%' without support preset overlay."),
+                m_config.support_process_preset.value, this->model_object()->name);
+            this->active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL, warn);
+        }
+
         if(!has_support() && !m_print->get_no_check_flag()) {
             // BBS: pop a warning if objects have significant amount of overhangs but support material is not enabled
             // Note: we also need to pop warning if support is disabled and only raft is enabled
@@ -4709,8 +4716,18 @@ void PrintObject::update_slicing_parameters()
               object_height = hr.object_height / shrinkage_compensation.z();
               belt_floor    = hr.floor_params;
           }
-          m_slicing_params = SlicingParameters::create_from_config(pcfg, m_config, object_height,
-                                                                   this->object_extruders(), shrinkage_compensation);
+          // S8: Build SlicingParameters using support_config() for support-related fields
+          // while preserving untouched object layer_height / raft / general fields from m_config.
+          const PrintObjectConfig &sp_cfg = m_has_effective_support_overlay ? m_effective_support_config : m_config;
+          if (m_has_effective_support_overlay && pcfg.independent_support_layer_height.value != m_effective_independent_support_layer_height) {
+              PrintConfig pcfg_sup = pcfg;
+              pcfg_sup.independent_support_layer_height.value = m_effective_independent_support_layer_height;
+              m_slicing_params = SlicingParameters::create_from_config(pcfg_sup, sp_cfg, object_height,
+                                                                       this->object_extruders(), shrinkage_compensation);
+          } else {
+              m_slicing_params = SlicingParameters::create_from_config(pcfg, sp_cfg, object_height,
+                                                                       this->object_extruders(), shrinkage_compensation);
+          }
           // Populate belt floor parameters into slicing params for support clipping.
           m_slicing_params.belt_floor_shear_factor = belt_floor.shear_factor;
           m_slicing_params.belt_floor_from_axis    = belt_floor.from_axis;
@@ -5310,7 +5327,8 @@ void PrintObject::combine_infill()
 
 void PrintObject::_generate_support_material()
 {
-    if (is_tree(m_config.support_type.value) && (m_config.enable_support.value || m_config.enforce_support_layers.value > 0)) {
+    const PrintObjectConfig &sup_cfg = this->support_config();
+    if (is_tree(sup_cfg.support_type.value) && (m_config.enable_support.value || m_config.enforce_support_layers.value > 0)) {
         TreeSupport tree_support(*this, m_slicing_params);
         tree_support.throw_on_cancel = [this]() { this->throw_if_canceled(); };
         tree_support.generate();
@@ -5357,9 +5375,9 @@ void PrintObject::_generate_support_material()
     //   independently and does NOT inherit the offset — apply it here.
     // Belt floor polygon clipping for non-organic tree support is done inside
     // draw_circles() before area_groups and toolpaths are built.
-    if (is_tree(m_config.support_type.value) && std::abs(m_belt_global_z_offset) > EPSILON) {
+    if (is_tree(sup_cfg.support_type.value) && std::abs(m_belt_global_z_offset) > EPSILON) {
         // Resolve effective support style (same logic as SupportParameters).
-        auto style = m_config.support_style.value;
+        auto style = sup_cfg.support_style.value;
         if (style == smsDefault)
             style = smsTreeOrganic;
         if (style == smsTreeOrganic) {

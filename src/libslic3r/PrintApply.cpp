@@ -13,6 +13,7 @@
 #include "libslic3r.h"
 #include "PrintConfig.hpp"
 #include "PrintBase.hpp"
+#include "Support/SupportPreset.hpp"
 #include "libslic3r_version.h"
 #include "TriangleSelector.hpp"
 
@@ -2383,6 +2384,90 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         m_ori_full_print_config.apply_only(new_full_config, new_changed_keys, true);
         m_full_print_config = std::move(new_full_config);
         update_filament_self_index_cache();
+    }
+
+    // S8: Refresh non-destructive effective support configs on every PrintObject.
+    // Precedence: explicit per-object override > support preset overlay > global print config.
+    // object->config() (m_config) is NEVER mutated by support preset resolution.
+    m_missing_support_preset_warnings.clear();
+    const size_t sup_num_extruders = std::max<size_t>(1, m_config.nozzle_diameter.size());
+    for (PrintObject *object : m_objects)
+    {
+        const PrintObjectConfig old_sup_cfg      = object->support_config();
+        const bool              old_has_overlay  = object->has_effective_support_overlay();
+        const bool              old_missing      = object->is_support_preset_missing();
+        const bool              old_indep_lh     = object->effective_independent_support_layer_height();
+
+        PrintObjectConfig       new_sup_cfg      = object->config();
+        bool                    has_overlay      = false;
+        bool                    preset_missing   = false;
+        bool                    indep_lh         = m_config.independent_support_layer_height.value;
+
+        const std::string      &preset_name      = object->config().support_process_preset.value;
+        const SupportPresetScope scope           = object->config().support_process_preset_scope.value;
+        const ModelObject      *mo               = object->model_object();
+
+        if (!preset_name.empty()) {
+            auto it = m_support_preset_snapshots.find(preset_name);
+            if (it != m_support_preset_snapshots.end()) {
+                DynamicPrintConfig overlay = resolve_support_process_overlay(m_full_print_config, &it->second, scope);
+                t_config_option_keys apply_keys;
+                apply_keys.reserve(overlay.keys().size());
+                for (const t_config_option_key &k : overlay.keys()) {
+                    // Explicit per-object override always wins over the support preset overlay.
+                    if (mo && mo->config.has(k))
+                        continue;
+                    if (k == "independent_support_layer_height") {
+                        if (const auto *opt = overlay.option<ConfigOptionBool>(k))
+                            indep_lh = opt->value;
+                        continue;
+                    }
+                    apply_keys.push_back(k);
+                }
+                if (!apply_keys.empty())
+                    new_sup_cfg.apply_only(overlay, apply_keys, true);
+                auto broadcast_nullable = [sup_num_extruders](ConfigOptionFloatsNullable &opt) {
+                    if (!opt.values.empty() && opt.values.size() < sup_num_extruders)
+                        opt.values.resize(sup_num_extruders, opt.values.back());
+                };
+                broadcast_nullable(new_sup_cfg.support_speed);
+                broadcast_nullable(new_sup_cfg.support_interface_speed);
+                broadcast_nullable(new_sup_cfg.support_acceleration);
+                broadcast_nullable(new_sup_cfg.support_interface_acceleration);
+                broadcast_nullable(new_sup_cfg.support_jerk);
+                has_overlay = true;
+            } else {
+                preset_missing = true;
+                std::string warn = Slic3r::format(
+                    "Support process preset '%1%' was not found; slicing object '%2%' without support preset overlay.",
+                    preset_name, mo ? mo->name : std::string{});
+                BOOST_LOG_TRIVIAL(warning) << warn;
+                if (std::find(m_missing_support_preset_warnings.begin(), m_missing_support_preset_warnings.end(), warn)
+                    == m_missing_support_preset_warnings.end())
+                    m_missing_support_preset_warnings.push_back(std::move(warn));
+            }
+        }
+
+        t_config_option_keys sup_diff = old_sup_cfg.diff(new_sup_cfg);
+        if (old_indep_lh != indep_lh)
+            sup_diff.emplace_back("independent_support_layer_height");
+
+        if (!sup_diff.empty() || old_has_overlay != has_overlay || old_missing != preset_missing) {
+            if (!sup_diff.empty()) {
+                if (object->invalidate_state_by_config_options(old_sup_cfg, new_sup_cfg, sup_diff))
+                    apply_status |= APPLY_STATUS_INVALIDATED;
+                if (old_indep_lh != indep_lh) {
+                    if (object->invalidate_step(posSupportMaterial))
+                        apply_status |= APPLY_STATUS_INVALIDATED;
+                }
+                if (this->invalidate_step(psGCodeExport))
+                    apply_status |= APPLY_STATUS_INVALIDATED;
+            } else if (old_has_overlay != has_overlay) {
+                if (this->invalidate_step(psGCodeExport))
+                    apply_status |= APPLY_STATUS_INVALIDATED;
+            }
+            object->set_effective_support_config(std::move(new_sup_cfg), has_overlay, preset_missing, indep_lh);
+        }
     }
 
     // Update SlicingParameters for each object where the SlicingParameters is not valid.

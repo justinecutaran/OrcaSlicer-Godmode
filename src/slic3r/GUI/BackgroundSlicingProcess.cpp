@@ -17,6 +17,7 @@
 #include <new>
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Support/SupportPreset.hpp"
 #include "libslic3r/Zipper.hpp"
 #include <mutex>
 #include "libslic3r/PrintBase.hpp"
@@ -755,6 +756,11 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     // Layering: print defaults -> plate host PrintObject/PrintRegion overrides -> plate hardware config.
     if (m_current_plate) {
         m_current_plate->plate_host().apply_to_config(new_config, *m_current_plate->config());
+    }
+
+    if (m_print->technology() == ptFFF && m_fff_print && GUI::wxGetApp().preset_bundle) {
+        m_fff_print->set_support_preset_snapshots(
+            collect_support_preset_snapshots(*GUI::wxGetApp().preset_bundle, model, new_config));
     }
 
     Print::ApplyStatus invalidated = PrintBase::APPLY_STATUS_UNCHANGED;

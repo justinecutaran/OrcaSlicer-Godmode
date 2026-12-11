@@ -4,6 +4,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/Support/SupportPreset.hpp"
 #include "libslic3r/Tesselate.hpp"
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/GLCanvas3D.hpp"
@@ -478,6 +479,9 @@ std::unique_ptr<LivePreviewService::JobSnapshot> LivePreviewService::capture_sna
     if (model.objects.empty())
         return snap;
 
+    snap->support_preset_snapshots = collect_support_preset_snapshots(
+        *wxGetApp().preset_bundle, model, snap->config_copy);
+
     const PartPlate *curr_plate = m_plater.get_partplate_list().get_curr_plate();
     std::set<int>    plate_obj_idxs;
     if (curr_plate) {
@@ -619,7 +623,8 @@ void LivePreviewService::worker_loop()
 
         run_tier(LivePreviewTier::Supports, [&]() {
             auto r = build_live_preview_supports(job_snap->model_copy, job_snap->config_copy,
-                                                 is_cancelled, &m_active_scratch_print, &m_scratch_mutex);
+                                                 is_cancelled, &m_active_scratch_print, &m_scratch_mutex,
+                                                 &job_snap->support_preset_snapshots);
             if (!r.cancelled && !is_cancelled()) {
                 // Remap scratch copy ObjectIDs back to Plater's real ModelObject::id()s for S9/S10.
                 std::unordered_map<size_t, ObjectID> copy_to_real;
@@ -1035,8 +1040,12 @@ indexed_triangle_set LivePreviewService::build_support_preview_mesh_for_object(
     Model single_model;
     single_model.add_object(mo);
 
+    std::map<std::string, DynamicPrintConfig> snapshots;
+    if (wxGetApp().preset_bundle)
+        snapshots = collect_support_preset_snapshots(*wxGetApp().preset_bundle, single_model, config);
+
     LivePreviewSupportsResult res = build_live_preview_supports(
-        single_model, config, std::move(is_cancelled), active_scratch_print_out, scratch_mutex);
+        single_model, config, std::move(is_cancelled), active_scratch_print_out, scratch_mutex, &snapshots);
     if (res.cancelled || res.objects.empty())
         return out_its;
 

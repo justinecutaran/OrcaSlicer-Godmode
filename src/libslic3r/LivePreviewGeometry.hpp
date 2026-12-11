@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -103,11 +104,12 @@ struct LivePreviewInfillResult {
 // If `active_scratch_print_out` and `scratch_mutex` are provided, the scratch `Print*` is
 // registered while active so another thread can call `scratch_print->cancel()` immediately.
 LivePreviewSupportsResult build_live_preview_supports(
-    const Model              &model,
-    const DynamicPrintConfig &config,
-    std::function<bool()>     is_cancelled             = {},
-    Print                   **active_scratch_print_out = nullptr,
-    std::mutex               *scratch_mutex            = nullptr);
+    const Model                                      &model,
+    const DynamicPrintConfig                         &config,
+    std::function<bool()>                             is_cancelled             = {},
+    Print                                           **active_scratch_print_out = nullptr,
+    std::mutex                                       *scratch_mutex            = nullptr,
+    const std::map<std::string, DynamicPrintConfig>  *support_preset_snapshots = nullptr);
 
 LivePreviewBrimRaftResult build_live_preview_brim_raft(
     const Model              &model,

@@ -48,6 +48,8 @@
 #include "slic3r/GUI/DeviceCore/DevConfigUtil.h"
 #include <deque>
 #include <exception>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include "libslic3r/LifecycleEvents.hpp"
 #include "libslic3r/Point.hpp"
@@ -70,6 +72,7 @@
 #include <wx/bmpbuttn.h>
 #include <wx/timer.h>
 #include <wx/string.h>
+#include <wx/textctrl.h>
 #include <wx/treebase.h>
 #include <wx/tglbtn.h>
 #include <wx/treectrl.h>
@@ -3395,11 +3398,11 @@ void TabPrint::build()
     page = add_options_page(L("Support"), "custom-gcode_support"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Support process preset"), L"param_support");
         {
-            Line preset_line{ L("Support process preset"), L("Select a Process preset to copy fast support speeds, acceleration, and jerk (or full support settings) without changing model print quality parameters.") };
+            Line preset_line{ L("Support process preset"), L("Select a Process preset to overlay support speeds, acceleration, and jerk (or full support settings) at slice time without modifying your current process preset.") };
             preset_line.widget = [this](wxWindow* parent) {
                 auto* sizer = new wxBoxSizer(wxHORIZONTAL);
                 m_support_preset_combo = new ::ComboBox(parent, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(parent->FromDIP(165), -1), 0, nullptr, wxCB_READONLY);
-                m_support_preset_combo->SetToolTip(_L("Choose a Process preset to supply support speeds and dynamics without altering model printing parameters."));
+                m_support_preset_combo->SetToolTip(_L("Choose a Process preset to overlay support speeds and dynamics at slice time without altering model printing parameters."));
                 m_support_preset_combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& evt) {
                     if (m_updating_support_preset_ui || !m_support_preset_combo) {
                         evt.Skip();
@@ -3413,7 +3416,7 @@ void TabPrint::build()
 
                 m_support_preset_apply_btn = new Button(parent, _L("Apply"));
                 m_support_preset_apply_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
-                m_support_preset_apply_btn->SetToolTip(_L("Re-sync support settings from the selected Support process preset."));
+                m_support_preset_apply_btn->SetToolTip(_L("Re-select the chosen Support process preset reference."));
                 m_support_preset_apply_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
                     if (!m_support_preset_combo)
                         return;
@@ -3424,7 +3427,7 @@ void TabPrint::build()
 
                 m_support_preset_reset_btn = new Button(parent, _L("Reset"));
                 m_support_preset_reset_btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
-                m_support_preset_reset_btn->SetToolTip(_L("Clear Support process preset and reset decoupled support acceleration, jerk, MVS, and cooling bypass back to defaults."));
+                m_support_preset_reset_btn->SetToolTip(_L("Clear the Support process preset reference and fall back to your current process preset's support settings."));
                 m_support_preset_reset_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
                     reset_support_process_preset();
                 });
@@ -3440,6 +3443,51 @@ void TabPrint::build()
             optgroup->append_line(preset_line);
         }
         optgroup->append_single_option_line("support_process_preset_scope", "support_settings_support");
+        {
+            Line summary_line{ L("Effective support values"), L("Read-only preview of the final support parameters resolved at slice time (Object > Support Preset > Global).") };
+            summary_line.full_width = true;
+            summary_line.widget = [this](wxWindow* parent) {
+                auto* outer = new wxBoxSizer(wxVERTICAL);
+                auto* hdr   = new wxBoxSizer(wxHORIZONTAL);
+
+                m_support_preset_summary_toggle = new Button(parent, m_support_preset_summary_expanded ? _L("Hide") : _L("Show"));
+                m_support_preset_summary_toggle->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+                m_support_preset_status_label = new wxStaticText(parent, wxID_ANY, _L("Inherit (no overlay)"));
+
+                hdr->Add(m_support_preset_summary_toggle, 0, wxALIGN_CENTER_VERTICAL);
+                hdr->AddSpacer(parent->FromDIP(6));
+                hdr->Add(m_support_preset_status_label, 1, wxALIGN_CENTER_VERTICAL);
+                outer->Add(hdr, 0, wxEXPAND);
+
+                m_support_preset_summary_ctrl = new wxTextCtrl(
+                    parent, wxID_ANY, wxEmptyString, wxDefaultPosition,
+                    wxSize(-1, parent->FromDIP(145)),
+                    wxTE_MULTILINE | wxTE_READONLY | wxHSCROLL | wxBORDER_SIMPLE);
+                wxFont mono_font(8, wxFONTFAMILY_TELETYPE, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL);
+                m_support_preset_summary_ctrl->SetFont(mono_font);
+                m_support_preset_summary_ctrl->Show(m_support_preset_summary_expanded);
+                wxGetApp().UpdateDarkUI(m_support_preset_summary_ctrl);
+
+                outer->AddSpacer(parent->FromDIP(4));
+                outer->Add(m_support_preset_summary_ctrl, 0, wxEXPAND);
+
+                m_support_preset_summary_toggle->Bind(wxEVT_BUTTON, [this, parent](wxCommandEvent&) {
+                    m_support_preset_summary_expanded = !m_support_preset_summary_expanded;
+                    if (m_support_preset_summary_toggle)
+                        m_support_preset_summary_toggle->SetLabel(m_support_preset_summary_expanded ? _L("Hide") : _L("Show"));
+                    if (m_support_preset_summary_ctrl)
+                        m_support_preset_summary_ctrl->Show(m_support_preset_summary_expanded);
+                    update_support_preset_summary();
+                    if (parent) {
+                        parent->Layout();
+                        if (wxWindow* grand = parent->GetParent())
+                            grand->Layout();
+                    }
+                });
+                return outer;
+            };
+            optgroup->append_line(summary_line);
+        }
         optgroup->append_single_option_line("support_max_volumetric_speed", "support_settings_support");
         optgroup->append_single_option_line("dont_slow_down_support", "support_settings_support");
 
@@ -3927,6 +3975,9 @@ void TabPrint::clear_pages()
     m_support_preset_combo = nullptr;
     m_support_preset_apply_btn = nullptr;
     m_support_preset_reset_btn = nullptr;
+    m_support_preset_summary_toggle = nullptr;
+    m_support_preset_status_label = nullptr;
+    m_support_preset_summary_ctrl = nullptr;
     m_support_preset_names.clear();
 }
 
@@ -3954,20 +4005,50 @@ void TabPrint::update_support_preset_ui()
             if (!preset.is_compatible && preset.name != current_preset)
                 continue;
             const int idx = int(m_support_preset_names.size());
-            m_support_preset_combo->Append(from_u8(preset.name));
+            if (!preset.is_compatible)
+                m_support_preset_combo->Append(format_wxstr(_L("%1% (incompatible printer)"), from_u8(preset.name)));
+            else
+                m_support_preset_combo->Append(from_u8(preset.name));
             m_support_preset_names.push_back(preset.name);
             if (!current_preset.empty() && preset.name == current_preset)
                 selected_idx = idx;
         }
     }
 
+    bool preset_missing = false;
+    bool preset_incompatible = false;
     if (!current_preset.empty() && selected_idx == 0) {
+        const Preset* found = m_preset_bundle ? m_preset_bundle->prints.find_preset(current_preset, false) : nullptr;
         selected_idx = int(m_support_preset_names.size());
-        m_support_preset_combo->Append(from_u8(current_preset));
+        if (found) {
+            preset_incompatible = !found->is_compatible;
+            m_support_preset_combo->Append(
+                preset_incompatible
+                    ? format_wxstr(_L("%1% (incompatible printer)"), from_u8(current_preset))
+                    : from_u8(current_preset));
+        } else {
+            preset_missing = true;
+            m_support_preset_combo->Append(format_wxstr(_L("%1% (missing)"), from_u8(current_preset)));
+        }
         m_support_preset_names.push_back(current_preset);
+    } else if (!current_preset.empty() && m_preset_bundle) {
+        if (const Preset* found = m_preset_bundle->prints.find_preset(current_preset, false))
+            preset_incompatible = !found->is_compatible;
     }
 
     m_support_preset_combo->SetSelection(selected_idx);
+    if (preset_missing) {
+        m_support_preset_combo->SetToolTip(format_wxstr(
+            _L("Support process preset '%1%' was not found. Slicing will fall back to your current process preset's support settings."),
+            from_u8(current_preset)));
+    } else if (preset_incompatible) {
+        m_support_preset_combo->SetToolTip(format_wxstr(
+            _L("Support process preset '%1%' belongs to another printer profile, but its support parameters will still be overlaid at slice time."),
+            from_u8(current_preset)));
+    } else {
+        m_support_preset_combo->SetToolTip(_L("Choose a Process preset to overlay support speeds and dynamics at slice time without altering model printing parameters."));
+    }
+
     const bool has_preset = !current_preset.empty();
     if (m_support_preset_apply_btn)
         m_support_preset_apply_btn->Enable(has_preset);
@@ -3975,6 +4056,75 @@ void TabPrint::update_support_preset_ui()
         m_support_preset_reset_btn->Enable(has_preset);
 
     m_updating_support_preset_ui = false;
+    update_support_preset_summary();
+}
+
+void TabPrint::update_support_preset_summary()
+{
+    if (!m_config)
+        return;
+
+    std::string current_preset;
+    if (const auto* opt = m_config->option<ConfigOptionString>("support_process_preset"))
+        current_preset = opt->value;
+
+    SupportPresetScope scope = SupportPresetScope::SpeedsAndDynamics;
+    if (const auto* scope_opt = m_config->option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
+        scope = scope_opt->value;
+
+    const Preset* preset = (!current_preset.empty() && m_preset_bundle)
+        ? m_preset_bundle->prints.find_preset(current_preset, false)
+        : nullptr;
+
+    const DynamicPrintConfig& global_cfg = m_preset_bundle
+        ? m_preset_bundle->prints.get_edited_preset().config
+        : *m_config;
+    const DynamicPrintConfig* obj_override = support_preset_object_override_config();
+
+    const std::vector<EffectiveSupportParamRow> rows = build_effective_support_summary(
+        global_cfg, preset ? &preset->config : nullptr, scope, obj_override, nullptr);
+
+    size_t preset_count = 0;
+    size_t object_count = 0;
+    for (const auto& row : rows) {
+        if (row.source == "Preset")
+            ++preset_count;
+        else if (row.source == "Object")
+            ++object_count;
+    }
+
+    if (m_support_preset_status_label) {
+        if (current_preset.empty()) {
+            m_support_preset_status_label->SetLabel(_L("Inherit (no overlay)"));
+        } else if (!preset) {
+            m_support_preset_status_label->SetLabel(format_wxstr(_L("Missing preset '%1%' (fallback to Global)"), from_u8(current_preset)));
+        } else {
+            m_support_preset_status_label->SetLabel(format_wxstr(
+                _L("Active: %1% (%2% from preset, %3% object overrides)"),
+                from_u8(current_preset), int(preset_count), int(object_count)));
+        }
+    }
+
+    if (m_support_preset_summary_ctrl && m_support_preset_summary_expanded) {
+        std::ostringstream oss;
+        oss << std::left
+            << std::setw(24) << "Setting"
+            << std::setw(12) << "Global"
+            << std::setw(12) << "Preset"
+            << std::setw(12) << "Effective"
+            << "Source\n";
+        oss << std::string(68, '-') << "\n";
+        for (const auto& row : rows) {
+            std::string label = row.label.size() > 23 ? row.label.substr(0, 23) : row.label;
+            oss << std::left
+                << std::setw(24) << label
+                << std::setw(12) << row.global_val
+                << std::setw(12) << row.preset_val
+                << std::setw(12) << row.effective_val
+                << row.source << "\n";
+        }
+        m_support_preset_summary_ctrl->ChangeValue(from_u8(oss.str()));
+    }
 }
 
 void TabPrint::apply_support_process_preset(const std::string& preset_name)
@@ -3987,7 +4137,7 @@ void TabPrint::apply_support_process_preset(const std::string& preset_name)
     }
     if (!m_preset_bundle)
         return;
-    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name);
+    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name, false);
     if (!preset)
         return;
 
@@ -3995,10 +4145,12 @@ void TabPrint::apply_support_process_preset(const std::string& preset_name)
     if (const auto* scope_opt = m_config->option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
         scope = scope_opt->value;
 
-    wxGetApp().plater()->take_snapshot((boost::format("Apply Support Process Preset %s") % preset_name).str());
-    apply_support_preset_to_config(*m_config, preset->config, scope, preset->name);
+    // S8: Non-destructive reference-only selection — NEVER mutates user's support_speed,
+    // default_acceleration, outer_wall_speed, travel_speed, or any other setting.
+    wxGetApp().plater()->take_snapshot((boost::format("Select Support Process Preset %s") % preset_name).str());
+    select_support_preset_reference(*m_config, preset->name, scope);
     if (m_presets)
-        apply_support_preset_to_config(m_presets->get_edited_preset().config, preset->config, scope, preset->name);
+        select_support_preset_reference(m_presets->get_edited_preset().config, preset->name, scope);
 
     reload_config();
     update();
@@ -4011,10 +4163,11 @@ void TabPrint::reset_support_process_preset()
     if (!m_config)
         return;
 
-    wxGetApp().plater()->take_snapshot(std::string("Reset Support Process Preset"));
-    reset_support_preset_on_config(*m_config);
+    // S8: Clear ONLY the support_process_preset reference, preserving all user values.
+    wxGetApp().plater()->take_snapshot(std::string("Clear Support Process Preset"));
+    clear_support_preset_reference(*m_config);
     if (m_presets)
-        reset_support_preset_on_config(m_presets->get_edited_preset().config);
+        clear_support_preset_reference(m_presets->get_edited_preset().config);
 
     reload_config();
     update();
@@ -4927,7 +5080,7 @@ void TabPrintModel::apply_support_process_preset(const std::string& preset_name)
     }
     if (!m_preset_bundle)
         return;
-    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name);
+    const Preset* preset = m_preset_bundle->prints.find_preset(preset_name, false);
     if (!preset)
         return;
 
@@ -4935,16 +5088,17 @@ void TabPrintModel::apply_support_process_preset(const std::string& preset_name)
     if (const auto* scope_opt = m_config->option<ConfigOptionEnum<SupportPresetScope>>("support_process_preset_scope"))
         scope = scope_opt->value;
 
-    wxGetApp().plater()->take_snapshot((boost::format("Apply Support Process Preset %s") % preset_name).str());
+    // S8: Non-destructive reference-only selection on per-object ModelConfig.
+    wxGetApp().plater()->take_snapshot((boost::format("Select Support Process Preset %s") % preset_name).str());
 
-    DynamicPrintConfig patched;
-    apply_support_preset_to_config(patched, preset->config, scope, preset->name);
+    DynamicPrintConfig ref_cfg;
+    select_support_preset_reference(ref_cfg, preset->name, scope);
 
     for (auto& [obj, cfg] : m_object_configs) {
-        for (const std::string& k : patched.keys()) {
+        for (const std::string& k : ref_cfg.keys()) {
             if (!has_key(k))
                 continue;
-            if (const ConfigOption* opt = patched.option(k))
+            if (const ConfigOption* opt = ref_cfg.option(k))
                 cfg->set_key_value(k, opt->clone());
         }
         cfg->touch();
@@ -4961,23 +5115,12 @@ void TabPrintModel::reset_support_process_preset()
     if (m_object_configs.empty())
         return;
 
-    wxGetApp().plater()->take_snapshot(std::string("Reset Support Process Preset"));
+    // S8: Clear ONLY the per-object support_process_preset reference keys.
+    wxGetApp().plater()->take_snapshot(std::string("Clear Support Process Preset"));
 
     static const std::vector<std::string> reset_keys = {
         "support_process_preset",
         "support_process_preset_scope",
-        "support_acceleration",
-        "support_interface_acceleration",
-        "support_jerk",
-        "support_max_volumetric_speed",
-        "dont_slow_down_support",
-        "support_speed",
-        "support_interface_speed",
-        "small_support_perimeter_speed",
-        "small_support_perimeter_threshold",
-        "support_line_width",
-        "support_flow_ratio",
-        "independent_support_layer_height",
     };
 
     for (auto& [obj, cfg] : m_object_configs) {

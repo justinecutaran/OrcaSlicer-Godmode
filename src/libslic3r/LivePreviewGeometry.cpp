@@ -440,11 +440,12 @@ std::vector<SupportIslandInfo> extract_support_islands(
 }
 
 LivePreviewSupportsResult build_live_preview_supports(
-    const Model              &model,
-    const DynamicPrintConfig &config,
-    std::function<bool()>     is_cancelled,
-    Print                   **active_scratch_print_out,
-    std::mutex               *scratch_mutex)
+    const Model                                      &model,
+    const DynamicPrintConfig                         &config,
+    std::function<bool()>                             is_cancelled,
+    Print                                           **active_scratch_print_out,
+    std::mutex                                       *scratch_mutex,
+    const std::map<std::string, DynamicPrintConfig>  *support_preset_snapshots)
 {
     LivePreviewSupportsResult result;
     if (model.objects.empty())
@@ -475,6 +476,8 @@ LivePreviewSupportsResult build_live_preview_supports(
             return result;
         }
 
+        if (support_preset_snapshots && !support_preset_snapshots->empty())
+            scratch_print.set_support_preset_snapshots(*support_preset_snapshots);
         scratch_print.apply(scratch_model, config);
 
         // Map scratch ModelObject::id() -> original ModelObject::id()

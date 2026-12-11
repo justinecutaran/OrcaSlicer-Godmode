@@ -596,12 +596,18 @@ public:
 
 protected:
 	void         update_support_preset_ui();
+	void         update_support_preset_summary();
 	virtual void apply_support_process_preset(const std::string& preset_name);
 	virtual void reset_support_process_preset();
+	virtual const DynamicPrintConfig* support_preset_object_override_config() const { return nullptr; }
 
 	::ComboBox*              m_support_preset_combo { nullptr };
 	Button*                  m_support_preset_apply_btn { nullptr };
 	Button*                  m_support_preset_reset_btn { nullptr };
+	Button*                  m_support_preset_summary_toggle { nullptr };
+	wxStaticText*            m_support_preset_status_label { nullptr };
+	wxTextCtrl*              m_support_preset_summary_ctrl { nullptr };
+	bool                     m_support_preset_summary_expanded { false };
 	std::vector<std::string> m_support_preset_names;
 	bool                     m_updating_support_preset_ui { false };
 
@@ -642,6 +648,11 @@ protected:
 
 	void            apply_support_process_preset(const std::string& preset_name) override;
 	void            reset_support_process_preset() override;
+	const DynamicPrintConfig* support_preset_object_override_config() const override {
+		return m_object_configs.size() == 1 && m_object_configs.begin()->second
+			? &m_object_configs.begin()->second->get()
+			: nullptr;
+	}
 
 protected:
 	std::vector<std::string> m_keys;

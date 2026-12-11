@@ -27,6 +27,7 @@
 #include "PrintBase.hpp"
 #include "ConnectedBodies.hpp"
 #include "PrintConfig.hpp"
+#include "Support/SupportPreset.hpp"
 #include "enum_bitmask.hpp"
 #include "libslic3r.h"
 #include "I18N.hpp"
@@ -3197,8 +3198,8 @@ namespace DoExport {
                     }
 	            }
 	        }
-	        if (object->config().get_abs_value("support_speed") == 0 ||
-	            object->config().get_abs_value("support_interface_speed") == 0)
+	        if (object->support_config().get_abs_value("support_speed") == 0 ||
+	            object->support_config().get_abs_value("support_interface_speed") == 0)
 	            for (auto layer : object->support_layers())
 	                mm3_per_mm.push_back(layer->support_fills.min_mm3_per_mm());
 	    }
@@ -4427,6 +4428,25 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         if (print.config().initial_layer_line_width.value > 0)
             file.write_format("; first layer extrusion width = %.2fmm\n",   region.flow(*first_object, frPerimeter, initial_layer_print_height, true).width());
         file.write_format("\n");
+    }
+
+    // S8: Emit support process preset header comments when an overlay is active (omitted when empty for stock byte-identity).
+    {
+        std::set<std::string> emitted_headers;
+        for (const PrintObject *obj : print.objects()) {
+            if (!obj->has_effective_support_overlay())
+                continue;
+            const std::string &preset_name = obj->config().support_process_preset.value;
+            if (preset_name.empty())
+                continue;
+            std::string hdr = format_support_preset_gcode_header(
+                preset_name,
+                obj->config().support_process_preset_scope.value,
+                obj->support_config(),
+                initial_extruder_id);
+            if (!hdr.empty() && emitted_headers.insert(hdr).second)
+                file.write(hdr);
+        }
     }
 
     file.write_format("; EXECUTABLE_BLOCK_START\n");
@@ -8786,6 +8806,8 @@ LayerResult GCode::process_layer(
 
 void GCode::apply_object_print_config(const Print &print, const PrintObject &object)
 {
+    m_active_support_config          = &object.support_config();
+    m_active_support_overlay_enabled = object.has_effective_support_overlay();
     if (object.has_print_config_override()) {
         const PrintConfig &obj_pc = object.print_config();
         m_config.apply(obj_pc, true);
@@ -8805,6 +8827,8 @@ void GCode::apply_print_config(const PrintConfig &print_config)
 {
     m_writer.apply_print_config(print_config);
     m_config.apply(print_config);
+    m_active_support_config = nullptr;
+    m_active_support_overlay_enabled = false;
     m_scaled_resolution = scaled<double>(print_config.resolution.value);
     m_enable_exclude_object = m_config.exclude_object;
     m_object_print_config_active = false;
@@ -9746,13 +9770,15 @@ std::string GCode::extrude_support(const ExtrusionEntityCollection &support_fill
 
     // Not static: it captures `this` by reference.
     const auto speed_for_path = [&](double length, ExtrusionRole role, double default_speed = -1.0) {
+        const PrintObjectConfig &sup_cfg = this->active_support_config();
+        const size_t nozzle_idx = get_nozzle_config_index(m_writer.filament()->id());
         if (!is_support(role) || length > SMALL_PERIMETER_LENGTH(NOZZLE_CONFIG(small_support_perimeter_threshold)))
             return default_speed;
 
         double small_perimeter_speed = -1.0;
 
         const auto base_speed = (role == erSupportMaterialInterface) 
-            ? NOZZLE_CONFIG(support_interface_speed) : NOZZLE_CONFIG(support_speed);
+            ? sup_cfg.support_interface_speed.get_at(nozzle_idx) : sup_cfg.support_speed.get_at(nozzle_idx);
 
         if (NOZZLE_CONFIG(small_support_perimeter_speed).value == 0)
             small_perimeter_speed = base_speed * 0.5;
@@ -10190,6 +10216,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                                          m_config.bridge_long_fan_speed.value;
     };
 
+    const PrintObjectConfig &sup_cfg = this->active_support_config();
     // Orca: optimize for Klipper, set acceleration and jerk in one command
     unsigned int acceleration_i = 0;
     double jerk = 0;
@@ -10224,13 +10251,13 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         } else if (m_config.top_surface_acceleration.get_at(nozzle) > 0 && is_top_surface(role)) {
             acceleration = m_config.top_surface_acceleration.get_at(nozzle);
         } else if (role == erSupportMaterialInterface &&
-                   (m_config.support_interface_acceleration.get_at(nozzle) > 0 || m_config.support_acceleration.get_at(nozzle) > 0)) {
-            acceleration = m_config.support_interface_acceleration.get_at(nozzle) > 0
-                ? m_config.support_interface_acceleration.get_at(nozzle)
-                : m_config.support_acceleration.get_at(nozzle);
+                   (sup_cfg.support_interface_acceleration.get_at(nozzle) > 0 || sup_cfg.support_acceleration.get_at(nozzle) > 0)) {
+            acceleration = sup_cfg.support_interface_acceleration.get_at(nozzle) > 0
+                ? sup_cfg.support_interface_acceleration.get_at(nozzle)
+                : sup_cfg.support_acceleration.get_at(nozzle);
         } else if ((role == erSupportMaterial || role == erSupportTransition) &&
-                   m_config.support_acceleration.get_at(nozzle) > 0) {
-            acceleration = m_config.support_acceleration.get_at(nozzle);
+                   sup_cfg.support_acceleration.get_at(nozzle) > 0) {
+            acceleration = sup_cfg.support_acceleration.get_at(nozzle);
         } else {
             acceleration = m_config.default_acceleration.get_at(nozzle);
         }
@@ -10249,9 +10276,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             jerk = NOZZLE_CONFIG(top_surface_jerk);
         } else if (NOZZLE_CONFIG(infill_jerk) > 0 && is_infill(path.role())) {
             jerk = NOZZLE_CONFIG(infill_jerk);
-        } else if (NOZZLE_CONFIG(support_jerk) > 0 &&
+        } else if (sup_cfg.support_jerk.get_at(nozzle) > 0 &&
                    (path.role() == erSupportMaterial || path.role() == erSupportTransition || path.role() == erSupportMaterialInterface)) {
-            jerk = NOZZLE_CONFIG(support_jerk);
+            jerk = sup_cfg.support_jerk.get_at(nozzle);
         }
         else {
             jerk = NOZZLE_CONFIG(default_jerk);
@@ -10298,15 +10325,25 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             _mm3_per_mm *= m_config.internal_solid_infill_flow_ratio;
         } else if (path.role() == erGapFill) {
             _mm3_per_mm *= m_config.gap_fill_flow_ratio;
-        } else if (path.role() == erSupportMaterial) { // Should this condition also cover erSupportTransition?
-            _mm3_per_mm *= m_config.support_flow_ratio;
+        } else if (path.role() == erSupportMaterial || path.role() == erSupportTransition) {
+            _mm3_per_mm *= sup_cfg.support_flow_ratio.value;
         } else if (path.role() == erSupportMaterialInterface) {
-            _mm3_per_mm *= m_config.support_interface_flow_ratio;
+            _mm3_per_mm *= sup_cfg.support_interface_flow_ratio.value;
         }
 
         // Additionally, adjust the value if we are on the first layer (except for brims and skirts)
         if (path_on_first_layer && (path.role() != erBrim && path.role() != erSkirt)) {
             _mm3_per_mm *= m_config.first_layer_flow_ratio;
+        }
+    } else if (m_active_support_overlay_enabled) {
+        // S8: Apply overlaid support_flow_ratio even when set_other_flow_ratios is off
+        // so support preset flow overrides always take effect for support roles only.
+        if (path.role() == erSupportMaterial || path.role() == erSupportTransition) {
+            if (std::abs(sup_cfg.support_flow_ratio.value - 1.0) > EPSILON)
+                _mm3_per_mm *= sup_cfg.support_flow_ratio.value;
+        } else if (path.role() == erSupportMaterialInterface) {
+            if (std::abs(sup_cfg.support_interface_flow_ratio.value - 1.0) > EPSILON)
+                _mm3_per_mm *= sup_cfg.support_interface_flow_ratio.value;
         }
     }
 
@@ -10359,9 +10396,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         } else if (path.role() == erGapFill) {
             speed = NOZZLE_CONFIG(gap_infill_speed);
         } else if (path.role() == erSupportMaterial) {
-            speed = NOZZLE_CONFIG(support_speed);
+            speed = sup_cfg.support_speed.get_at(nozzle);
         } else if (path.role() == erSupportMaterialInterface) {
-            speed = NOZZLE_CONFIG(support_interface_speed);
+            speed = sup_cfg.support_interface_speed.get_at(nozzle);
         } else {
             throw Slic3r::InvalidArgument("Invalid speed");
         }
@@ -10370,9 +10407,9 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     const bool use_support_mvs_override =
         !path_on_first_layer &&
         (path.role() == erSupportMaterial || path.role() == erSupportTransition) &&
-        m_config.support_max_volumetric_speed.value > 0.0;
+        sup_cfg.support_max_volumetric_speed.value > 0.0;
     double filament_max_volumetric_speed = use_support_mvs_override
-        ? m_config.support_max_volumetric_speed.value
+        ? sup_cfg.support_max_volumetric_speed.value
         : FILAMENT_CONFIG(filament_max_volumetric_speed);
     if (!use_support_mvs_override && FILAMENT_CONFIG(filament_adaptive_volumetric_speed)){
         double fitted_value = calc_max_volumetric_speed(path.height, path.width, FILAMENT_CONFIG(volumetric_speed_coefficients));
@@ -10451,7 +10488,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     //    );
     //}
     const double effective_cap_mvs = use_support_mvs_override
-        ? m_config.support_max_volumetric_speed.value
+        ? sup_cfg.support_max_volumetric_speed.value
         : FILAMENT_CONFIG(filament_max_volumetric_speed);
     if (effective_cap_mvs > 0) {
         // cap speed with max_volumetric_speed anyway (even if user is not using autospeed)
@@ -10739,7 +10776,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         comment = ";_EXTRUDE_SET_SPEED";
         if (is_external_perimeter(path.role()))
             comment += ";_EXTERNAL_PERIMETER";
-        if (m_config.dont_slow_down_support.value &&
+        if (sup_cfg.dont_slow_down_support.value &&
             (path.role() == erSupportMaterial || path.role() == erSupportTransition))
             comment += ";_SUPPORT_NO_SLOWDOWN";
     }

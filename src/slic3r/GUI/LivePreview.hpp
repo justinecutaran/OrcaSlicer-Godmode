@@ -12,9 +12,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -95,9 +97,10 @@ private:
         uint64_t              config_hash { 0 };
         uint8_t               tier_mask { 0 };
         double                infill_z_mm { 0.0 };
-        Model                 model_copy;
-        std::vector<ObjectID> orig_object_ids;
-        DynamicPrintConfig    config_copy;
+        Model                                     model_copy;
+        std::vector<ObjectID>                     orig_object_ids;
+        DynamicPrintConfig                        config_copy;
+        std::map<std::string, DynamicPrintConfig> support_preset_snapshots;
     };
 
     struct IslandPickEntry {

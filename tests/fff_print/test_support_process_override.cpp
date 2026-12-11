@@ -3,14 +3,21 @@
 
 #include "test_helpers.hpp"
 
+#include "libslic3r/Format/bbs_3mf.hpp"
 #include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PresetBundle.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/Support/SupportPreset.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
+#include <boost/filesystem.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -357,4 +364,402 @@ TEST_CASE("Support process preset mapping copies fast support dynamics without c
         CHECK_THAT(out.opt_float("support_max_volumetric_speed"), WithinAbs(0.0, 1e-6));
         CHECK(out.opt_bool("dont_slow_down_support") == false);
     }
+}
+
+namespace {
+
+std::string slice_with_snapshots(
+    Model &model,
+    const DynamicPrintConfig &cfg,
+    const std::map<std::string, DynamicPrintConfig> &snapshots,
+    Print *print_out = nullptr)
+{
+    Print local_print;
+    Print &print = print_out ? *print_out : local_print;
+    print.set_support_preset_snapshots(snapshots);
+    print.apply(model, cfg);
+    print.process();
+
+    const boost::filesystem::path gcode_path =
+        boost::filesystem::temp_directory_path() / "orca_s8_support_preset_test.gcode";
+    boost::system::error_code ec;
+    boost::filesystem::remove(gcode_path, ec);
+    print.export_gcode(gcode_path.string(), nullptr, nullptr);
+
+    std::ifstream ifs(gcode_path.string(), std::ios::binary);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    ifs.close();
+    boost::filesystem::remove(gcode_path, ec);
+    return oss.str();
+}
+
+} // namespace
+
+TEST_CASE("S8: Non-destructive preset reference selection preserves user process values byte-identically", "[support][preset]")
+{
+    DynamicPrintConfig user_cfg = DynamicPrintConfig::full_print_config();
+    user_cfg.set_deserialize_strict({
+        { "support_speed",        150.0 },
+        { "support_interface_speed", 80.0 },
+        { "default_acceleration", 4000.0 },
+        { "outer_wall_speed",     120.0 },
+        { "travel_speed",         350.0 },
+        { "support_top_z_distance", 0.28 },
+    });
+
+    DynamicPrintConfig selected = user_cfg;
+    select_support_preset_reference(selected, "SlowSupport", SupportPresetScope::SpeedsAndDynamics);
+
+    CHECK(selected.opt_string("support_process_preset") == "SlowSupport");
+    CHECK(selected.opt_enum<SupportPresetScope>("support_process_preset_scope") == SupportPresetScope::SpeedsAndDynamics);
+    // Every other setting MUST remain untouched!
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("support_speed")->get_at(0), WithinAbs(150.0, 1e-6));
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("support_interface_speed")->get_at(0), WithinAbs(80.0, 1e-6));
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("default_acceleration")->get_at(0), WithinAbs(4000.0, 1e-6));
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("outer_wall_speed")->get_at(0), WithinAbs(120.0, 1e-6));
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("travel_speed")->get_at(0), WithinAbs(350.0, 1e-6));
+    CHECK_THAT(selected.opt_float("support_top_z_distance"), WithinAbs(0.28, 1e-6));
+
+    // Clearing the reference restores exact original config
+    clear_support_preset_reference(selected);
+    CHECK(selected.opt_string("support_process_preset").empty());
+    CHECK_THAT(selected.option<ConfigOptionFloatsNullable>("support_speed")->get_at(0), WithinAbs(150.0, 1e-6));
+}
+
+TEST_CASE("S8: Slice-time support preset overlay affects ONLY support roles and emits G-code proof header", "[support][preset]")
+{
+    DynamicPrintConfig base_cfg = make_base_support_config();
+    base_cfg.set_deserialize_strict({
+        { "default_acceleration",             4000.0 },
+        { "outer_wall_acceleration",          4000.0 },
+        { "inner_wall_acceleration",          4000.0 },
+        { "sparse_infill_acceleration",       "100%" },
+        { "internal_solid_infill_acceleration", "100%" },
+        { "initial_layer_acceleration",       500.0 },
+        { "default_jerk",                     9.0 },
+        { "outer_wall_jerk",                  9.0 },
+        { "inner_wall_jerk",                  9.0 },
+        { "infill_jerk",                      9.0 },
+        { "top_surface_jerk",                 9.0 },
+        { "initial_layer_jerk",               4.0 },
+        { "outer_wall_speed",                 140.0 },
+        { "inner_wall_speed",                 140.0 },
+        { "sparse_infill_speed",              140.0 },
+        { "support_speed",                    150.0 },
+        { "support_interface_speed",          120.0 },
+        { "support_acceleration",             0.0 },
+        { "support_interface_acceleration",   0.0 },
+        { "support_jerk",                     0.0 },
+        { "support_flow_ratio",               1.0 },
+        { "set_other_flow_ratios",            false },
+        { "filament_max_volumetric_speed",    25.0 },
+        { "machine_max_acceleration_x",       "20000,20000" },
+        { "machine_max_acceleration_y",       "20000,20000" },
+        { "machine_max_acceleration_extruding", "20000,20000" },
+        { "machine_max_jerk_x",               "20,20" },
+        { "machine_max_jerk_y",               "20,20" },
+        { "machine_max_speed_x",              "500,500" },
+        { "machine_max_speed_y",              "500,500" },
+    });
+
+    // Preset with dramatically slower support dynamics & custom flow ratio
+    DynamicPrintConfig slow_preset = DynamicPrintConfig::full_print_config();
+    slow_preset.set_deserialize_strict({
+        { "default_acceleration",             1500.0 },
+        { "default_jerk",                     4.0 },
+        { "outer_wall_speed",                 40.0 }, // MUST NOT leak to model walls!
+        { "support_speed",                    35.0 },
+        { "support_interface_speed",          25.0 },
+        { "support_acceleration",             0.0 },  // maps from preset's default_acceleration (1500)
+        { "support_interface_acceleration",   0.0 },
+        { "support_jerk",                     0.0 },  // maps from preset's default_jerk (4)
+        { "support_flow_ratio",               1.15 },
+    });
+
+    // Reference-only selection on base_cfg
+    DynamicPrintConfig cfg_with_preset = base_cfg;
+    select_support_preset_reference(cfg_with_preset, "SlowSupport", SupportPresetScope::SpeedsAndDynamics);
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->name = "overhang_tower";
+    mo->add_volume(make_overhang_tower());
+    mo->add_instance();
+
+    std::map<std::string, DynamicPrintConfig> snapshots = { { "SlowSupport", slow_preset } };
+    Print print;
+    const std::string gcode = slice_with_snapshots(model, cfg_with_preset, snapshots, &print);
+    REQUIRE(!gcode.empty());
+
+    // PrintObject::config() remains non-destructive (original global values intact)
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject *po = print.objects().front();
+    CHECK(po->has_effective_support_overlay());
+    CHECK_THAT(po->config().support_speed.get_at(0), WithinAbs(150.0, 1e-6));
+    CHECK_THAT(po->support_config().support_speed.get_at(0), WithinAbs(35.0, 1e-6));
+    CHECK_THAT(po->support_config().support_acceleration.get_at(0), WithinAbs(1500.0, 1e-6));
+    CHECK_THAT(po->support_config().support_jerk.get_at(0), WithinAbs(4.0, 1e-6));
+    CHECK_THAT(po->support_config().support_flow_ratio.value, WithinAbs(1.15, 1e-6));
+
+    // G-code header contains S8 proof comments
+    CHECK(gcode.find("; support_process_preset = SlowSupport (speeds_and_dynamics)") != std::string::npos);
+    CHECK(gcode.find("; support_effective: support_speed=35") != std::string::npos);
+    CHECK(gcode.find("support_acceleration=1500") != std::string::npos);
+    CHECK(gcode.find("support_flow_ratio=1.15") != std::string::npos);
+
+    // G-code role verification: support moves use SlowSupport, model moves stay at 4000 accel / 9 jerk / 140 mm/s
+    const ParsedSupportMetrics m = inspect_support_gcode(gcode, cfg_with_preset);
+    REQUIRE(m.model_moves_upper > 10);
+    REQUIRE(m.support_moves_upper > 10);
+    REQUIRE(m.support_iface_moves_upper > 2);
+
+    CHECK_THAT(m.max_model_accel, WithinAbs(4000.0, 1.0));
+    CHECK_THAT(m.max_model_jerk, WithinAbs(9.0, 0.1));
+    CHECK(m.max_model_feedrate_mm_s > 120.0);
+
+    CHECK_THAT(m.max_support_accel_upper, WithinAbs(1500.0, 1.0));
+    CHECK_THAT(m.max_support_jerk_upper, WithinAbs(4.0, 0.1));
+    CHECK_THAT(m.max_support_feedrate_upper_mm_s, WithinAbs(35.0, 0.5));
+    CHECK_THAT(m.max_support_iface_feedrate_upper_mm_s, WithinAbs(25.0, 0.5));
+
+    // Empty preset emits NO S8 header proof comments before EXECUTABLE_BLOCK_START
+    const std::string gcode_plain = slice_with_snapshots(model, base_cfg, {});
+    const size_t exec_pos = gcode_plain.find("; EXECUTABLE_BLOCK_START");
+    const std::string header_plain = (exec_pos != std::string::npos) ? gcode_plain.substr(0, exec_pos) : gcode_plain;
+    CHECK(header_plain.find("; support_process_preset =") == std::string::npos);
+    CHECK(gcode_plain.find("; support_effective:") == std::string::npos);
+}
+
+TEST_CASE("S8: Precedence — explicit per-object override beats support preset overlay which beats global", "[support][preset]")
+{
+    DynamicPrintConfig base_cfg = make_base_support_config();
+    base_cfg.set_deserialize_strict({
+        { "default_acceleration", 4000.0 },
+        { "support_speed",        150.0 },
+        { "support_acceleration", 0.0 },
+    });
+    select_support_preset_reference(base_cfg, "SlowSupport", SupportPresetScope::SpeedsAndDynamics);
+
+    DynamicPrintConfig slow_preset = DynamicPrintConfig::full_print_config();
+    slow_preset.set_deserialize_strict({
+        { "default_acceleration", 1500.0 },
+        { "support_speed",        35.0 },
+        { "support_interface_speed", 25.0 },
+        { "support_acceleration", 0.0 },
+    });
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->name = "custom_speed_obj";
+    mo->add_volume(make_overhang_tower());
+    mo->add_instance();
+    // Explicit per-object override for support_speed ONLY (should win over preset's 35!)
+    mo->config.set_key_value("support_speed", new ConfigOptionFloatsNullable({ 77.0 }));
+
+    Print print;
+    print.set_support_preset_snapshots({ { "SlowSupport", slow_preset } });
+    print.apply(model, base_cfg);
+
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject *po = print.objects().front();
+    CHECK(po->has_effective_support_overlay());
+    // Explicit per-object support_speed = 77 wins over preset's 35
+    CHECK_THAT(po->support_config().support_speed.get_at(0), WithinAbs(77.0, 1e-6));
+    // Preset's support_interface_speed = 25 and support_acceleration = 1500 STILL apply!
+    CHECK_THAT(po->support_config().support_interface_speed.get_at(0), WithinAbs(25.0, 1e-6));
+    CHECK_THAT(po->support_config().support_acceleration.get_at(0), WithinAbs(1500.0, 1e-6));
+
+    // Verify summary table reports exact sources (Object / Preset / Global / Island)
+    DynamicPrintConfig island_override;
+    island_override.set_key_value("support_interface_speed", new ConfigOptionFloatsNullable({ 19.0 }));
+    const auto rows = build_effective_support_summary(
+        base_cfg, &slow_preset, SupportPresetScope::SpeedsAndDynamics, &mo->config.get(), &island_override);
+
+    auto find_row = [&](const std::string &key) -> const EffectiveSupportParamRow* {
+        for (const auto &r : rows)
+            if (r.key == key)
+                return &r;
+        return nullptr;
+    };
+    REQUIRE(find_row("support_speed") != nullptr);
+    CHECK(find_row("support_speed")->source == "Object");
+    CHECK(find_row("support_speed")->effective_val == "77");
+
+    REQUIRE(find_row("support_interface_speed") != nullptr);
+    CHECK(find_row("support_interface_speed")->source == "Island");
+    CHECK(find_row("support_interface_speed")->effective_val == "19");
+
+    REQUIRE(find_row("support_acceleration") != nullptr);
+    CHECK(find_row("support_acceleration")->source == "Preset");
+    CHECK(find_row("support_acceleration")->effective_val == "1500");
+}
+
+TEST_CASE("S8: Missing preset logs warning and slices cleanly without clearing reference", "[support][preset]")
+{
+    DynamicPrintConfig cfg = make_base_support_config();
+    cfg.set_deserialize_strict({ { "support_speed", 111.0 } });
+    select_support_preset_reference(cfg, "DeletedPresetName", SupportPresetScope::SpeedsAndDynamics);
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->name = "tower";
+    mo->add_volume(make_overhang_tower());
+    mo->add_instance();
+
+    Print print;
+    const std::string gcode = slice_with_snapshots(model, cfg, {}, &print);
+    REQUIRE(!gcode.empty());
+    REQUIRE(print.objects().size() == 1);
+
+    const PrintObject *po = print.objects().front();
+    CHECK(!po->has_effective_support_overlay());
+    CHECK(po->is_support_preset_missing());
+    // Reference name MUST NOT be cleared!
+    CHECK(po->config().support_process_preset.value == "DeletedPresetName");
+    // Falls back to global support_speed = 111
+    CHECK_THAT(po->support_config().support_speed.get_at(0), WithinAbs(111.0, 1e-6));
+    // Warning recorded for missing preset
+    REQUIRE(!print.missing_support_preset_warnings().empty());
+    CHECK(print.missing_support_preset_warnings().front().find("DeletedPresetName") != std::string::npos);
+}
+
+TEST_CASE("S8: Incompatible or hidden printer preset resolves cleanly via collect_support_preset_snapshots", "[support][preset]")
+{
+    PresetBundle bundle;
+    DynamicPrintConfig other_printer_cfg = DynamicPrintConfig::full_print_config();
+    other_printer_cfg.set_deserialize_strict({
+        { "support_speed",        42.0 },
+        { "default_acceleration", 1800.0 },
+    });
+
+    Preset &p = bundle.prints.load_preset("", "OtherPrinterSupportPreset", std::move(other_printer_cfg), false);
+    p.is_compatible = false;
+    p.is_visible    = false;
+
+    DynamicPrintConfig cfg = make_base_support_config();
+    select_support_preset_reference(cfg, "OtherPrinterSupportPreset", SupportPresetScope::SpeedsAndDynamics);
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->add_volume(make_overhang_tower());
+    mo->add_instance();
+
+    const auto snapshots = collect_support_preset_snapshots(bundle, model, cfg);
+    REQUIRE(snapshots.count("OtherPrinterSupportPreset") == 1);
+
+    Print print;
+    print.set_support_preset_snapshots(snapshots);
+    print.apply(model, cfg);
+    REQUIRE(print.objects().size() == 1);
+    CHECK(print.objects().front()->has_effective_support_overlay());
+    CHECK_THAT(print.objects().front()->support_config().support_speed.get_at(0), WithinAbs(42.0, 1e-6));
+    CHECK_THAT(print.objects().front()->support_config().support_acceleration.get_at(0), WithinAbs(1800.0, 1e-6));
+}
+
+TEST_CASE("S8: FullSupport scope includes S3/S4 keys and excludes S5 stability, enable_support, and printer hardware keys", "[support][preset]")
+{
+    DynamicPrintConfig base = DynamicPrintConfig::full_print_config();
+    base.set_deserialize_strict({
+        { "enable_support",                       true },
+        { "support_vertical_stability",           true },
+        { "support_stability_width",              2.4 },
+        { "tree_support_branch_distance_organic", 1.0 },
+        { "support_bridge_override",              false },
+        { "support_bridge_line_spacing",          2.5 },
+        { "outer_wall_speed",                     100.0 },
+    });
+
+    DynamicPrintConfig preset = DynamicPrintConfig::full_print_config();
+    preset.set_deserialize_strict({
+        { "enable_support",                       false },
+        { "support_vertical_stability",           false },
+        { "support_stability_width",              9.9 },
+        { "tree_support_branch_distance_organic", 3.5 },
+        { "support_bridge_override",              true },
+        { "support_bridge_line_spacing",          4.2 },
+        { "outer_wall_speed",                     33.0 },
+        { "support_speed",                        55.0 },
+    });
+
+    const DynamicPrintConfig overlay = resolve_support_process_overlay(base, &preset, SupportPresetScope::FullSupport);
+
+    // Included: S3/S4 + support speed
+    REQUIRE(overlay.has("support_speed"));
+    CHECK_THAT(overlay.option<ConfigOptionFloatsNullable>("support_speed")->get_at(0), WithinAbs(55.0, 1e-6));
+    REQUIRE(overlay.has("tree_support_branch_distance_organic"));
+    CHECK_THAT(overlay.opt_float("tree_support_branch_distance_organic"), WithinAbs(3.5, 1e-6));
+    REQUIRE(overlay.has("support_bridge_override"));
+    CHECK(overlay.opt_bool("support_bridge_override") == true);
+    REQUIRE(overlay.has("support_bridge_line_spacing"));
+    CHECK_THAT(overlay.opt_float("support_bridge_line_spacing"), WithinAbs(4.2, 1e-6));
+
+    // Excluded: enable_support, S5 vertical stability, model settings, self-reference
+    CHECK(!overlay.has("enable_support"));
+    CHECK(!overlay.has("support_vertical_stability"));
+    CHECK(!overlay.has("support_stability_width"));
+    CHECK(!overlay.has("outer_wall_speed"));
+    CHECK(!overlay.has("support_process_preset"));
+    CHECK(!overlay.has("support_process_preset_scope"));
+    CHECK(!overlay.has("support_cooling_filter"));
+    CHECK(!overlay.has("support_air_filtration"));
+}
+
+TEST_CASE("S8: 3MF round-trip preserves support_process_preset and support_process_preset_scope", "[support][preset][3mf]")
+{
+    DynamicPrintConfig cfg_in = DynamicPrintConfig::full_print_config();
+    select_support_preset_reference(cfg_in, "GlobalSupportPreset", SupportPresetScope::FullSupport);
+
+    Model model_out;
+    ModelObject *mo = model_out.add_object();
+    mo->name = "preset_roundtrip_box";
+    mo->add_volume(make_cube(10.0, 10.0, 10.0));
+    mo->add_instance();
+    mo->config.set_key_value("support_process_preset", new ConfigOptionString("ObjectSupportPreset"));
+    mo->config.set_key_value("support_process_preset_scope", new ConfigOptionEnum<SupportPresetScope>(SupportPresetScope::SpeedsAndDynamics));
+
+    const boost::filesystem::path tmp_path =
+        boost::filesystem::temp_directory_path() / "orca_s8_support_preset_roundtrip.3mf";
+    boost::system::error_code ec;
+    boost::filesystem::remove(tmp_path, ec);
+    const std::string path_str = tmp_path.string();
+
+    PlateDataPtrs out_plates;
+    auto *pd        = new PlateData();
+    pd->plate_index = 0;
+    pd->plate_name  = "Plate 1";
+    pd->objects_and_instances.emplace_back(0, 0);
+    out_plates.push_back(pd);
+
+    StoreParams store_params;
+    store_params.path            = path_str.c_str();
+    store_params.model           = &model_out;
+    store_params.plate_data_list = out_plates;
+    store_params.config          = &cfg_in;
+    store_params.strategy        = SaveStrategy::Zip64 | SaveStrategy::Silence;
+    REQUIRE(store_bbs_3mf(store_params));
+    release_PlateData_list(out_plates);
+
+    Model model_in;
+    DynamicPrintConfig cfg_out = DynamicPrintConfig::full_print_config();
+    ConfigSubstitutionContext substitutions{ ForwardCompatibilitySubstitutionRule::Enable };
+    PlateDataPtrs in_plates;
+    std::vector<Preset *> presets;
+    bool bbs = false, orca = false;
+    Semver version;
+    REQUIRE(load_bbs_3mf(path_str.c_str(), &cfg_out, &substitutions, &model_in, &in_plates,
+                         &presets, &bbs, &orca, &version, nullptr,
+                         LoadStrategy::LoadModel | LoadStrategy::LoadConfig));
+    release_PlateData_list(in_plates);
+    boost::filesystem::remove(tmp_path, ec);
+
+    CHECK(cfg_out.opt_string("support_process_preset") == "GlobalSupportPreset");
+    CHECK(cfg_out.opt_enum<SupportPresetScope>("support_process_preset_scope") == SupportPresetScope::FullSupport);
+
+    REQUIRE(model_in.objects.size() == 1);
+    const ModelConfig &obj_cfg = model_in.objects.front()->config;
+    REQUIRE(obj_cfg.has("support_process_preset"));
+    CHECK(obj_cfg.get().opt_string("support_process_preset") == "ObjectSupportPreset");
+    REQUIRE(obj_cfg.has("support_process_preset_scope"));
+    CHECK(obj_cfg.get().opt_enum<SupportPresetScope>("support_process_preset_scope") == SupportPresetScope::SpeedsAndDynamics);
 }

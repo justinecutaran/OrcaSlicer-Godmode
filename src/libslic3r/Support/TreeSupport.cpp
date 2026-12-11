@@ -677,7 +677,7 @@ static Point bounding_box_middle(const BoundingBox &bbox)
 }
 
 TreeSupport::TreeSupport(PrintObject& object, const SlicingParameters &slicing_params)
-    : m_object(&object), m_slicing_params(slicing_params), m_support_params(object), m_object_config(&object.config())
+    : m_object(&object), m_slicing_params(slicing_params), m_support_params(object), m_object_config(&object.support_config())
 {
     m_print_config = &m_object->print_config();
     m_raft_layers = slicing_params.base_raft_layers + slicing_params.interface_raft_layers;

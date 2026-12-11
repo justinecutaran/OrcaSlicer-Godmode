@@ -390,7 +390,9 @@ Replaces brittle rectangular raster rafts with stress-relieved, easy-release CAD
 | **Support jerk** | `Speed → Jerk` | `support_jerk` | `0` (inherit) | Base, transition & interface |
 | **Support max volumetric speed** | `Support → Support` | `support_max_volumetric_speed` | `0` (filament) | Overrides conservative filament MVS on support base/transition |
 | **Don't slow down supports for layer cooling** | `Support → Support` | `dont_slow_down_support` | `false` | Exempts support base/transition from min-layer-time throttling |
-| **Support process preset** + **Scope** | `Support → Support process preset` | `support_process_preset` / `support_process_preset_scope` | `""` / `Speeds & Dynamics only` | 1-click **Apply** / **Reset** from any Process preset (global or per-object) |
+| **Support process preset** + **Scope** | `Support → Support process preset` | `support_process_preset` / `support_process_preset_scope` | `""` / `Speeds & Dynamics only` | Non-destructive slice-time overlay from any Process preset (global or per-object), with collapsible **Effective support values** (`Global \| Preset \| Effective \| Source`) proof table and G-code header audit comments |
+
+**Precedence & resilience:** Explicit per-object overrides beat the Support process preset overlay, which beats global print settings (`Object > Support Preset > Global`), while your active Process preset values are never overwritten. Presets from another printer profile still load and apply cleanly at slice time (labeled `(incompatible printer)` in the picker); missing presets log a warning and fall back to global support settings without clearing the saved reference.
 
 *(Full design doc: [`docs/HLSD/support-process-override.md`](HLSD/support-process-override.md))*
 

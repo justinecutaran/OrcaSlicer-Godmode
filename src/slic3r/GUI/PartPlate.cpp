@@ -11,6 +11,7 @@
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Support/SupportPreset.hpp"
 #include "libslic3r/Line.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -5583,6 +5584,10 @@ int PartPlate::load_gcode_from_file(const std::string& filename)
 	}
 	DynamicPrintConfig full_config   = preset_bundle->full_config(false, filament_maps, f_volume_maps);
 	m_plate_host.apply_to_config(full_config, m_config);
+	if (m_print && preset_bundle && m_model) {
+		m_print->set_support_preset_snapshots(
+			collect_support_preset_snapshots(*preset_bundle, *m_model, full_config));
+	}
 	if (m_plate_host.has_geometry_or_layers()) {
 		std::unique_ptr<Model> augmented = build_plate_augmented_model(
 			*m_model, m_plate_host, m_origin, obj_to_instance_set);

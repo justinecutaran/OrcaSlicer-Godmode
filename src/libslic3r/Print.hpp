@@ -370,6 +370,12 @@ public:
     // Size of an object: XYZ in scaled coordinates. The size might not be quite snug in XY plane.
     const Vec3crd&               size() const			{ return m_size; }
     const PrintObjectConfig&     config() const         { return m_config; }
+    // S8: Non-destructive effective support config (explicit per-object > support preset overlay > global).
+    // Consumed ONLY by support generation, support flows, and G-code support roles.
+    const PrintObjectConfig&     support_config() const { return m_effective_support_config; }
+    bool                         has_effective_support_overlay() const { return m_has_effective_support_overlay; }
+    bool                         is_support_preset_missing() const { return m_support_preset_missing; }
+    bool                         effective_independent_support_layer_height() const { return m_effective_independent_support_layer_height; }
     // Godmode: effective PrintConfig for this object (per-object override if set, otherwise Print::config()).
     const PrintConfig&           print_config() const;
     bool                         has_print_config_override() const { return m_print_config_override != nullptr; }
@@ -566,8 +572,22 @@ public:
 	PrintObject(Print* print, ModelObject* model_object, const Transform3d& trafo, PrintInstances&& instances);
 	~PrintObject();
 
-    void                    config_apply(const ConfigBase &other, bool ignore_nonexistent = false) { m_config.apply(other, ignore_nonexistent); }
-    void                    config_apply_only(const ConfigBase &other, const t_config_option_keys &keys, bool ignore_nonexistent = false) { m_config.apply_only(other, keys, ignore_nonexistent); }
+    void                    config_apply(const ConfigBase &other, bool ignore_nonexistent = false) {
+        m_config.apply(other, ignore_nonexistent);
+        if (!m_has_effective_support_overlay)
+            m_effective_support_config = m_config;
+    }
+    void                    config_apply_only(const ConfigBase &other, const t_config_option_keys &keys, bool ignore_nonexistent = false) {
+        m_config.apply_only(other, keys, ignore_nonexistent);
+        if (!m_has_effective_support_overlay)
+            m_effective_support_config.apply_only(other, keys, ignore_nonexistent);
+    }
+    void                    set_effective_support_config(PrintObjectConfig cfg, bool has_overlay, bool preset_missing, bool indep_lh) {
+        m_effective_support_config                   = std::move(cfg);
+        m_has_effective_support_overlay              = has_overlay;
+        m_support_preset_missing                     = preset_missing;
+        m_effective_independent_support_layer_height = indep_lh;
+    }
     void                    set_print_config_override(std::unique_ptr<PrintConfig> cfg, bool has_print_sequence_override) {
         m_print_config_override = std::move(cfg);
         m_has_print_sequence_override = has_print_sequence_override;
@@ -677,6 +697,10 @@ private:
     Vec3crd									m_size;
     double                                  m_max_z;
     PrintObjectConfig                       m_config;
+    PrintObjectConfig                       m_effective_support_config;
+    bool                                    m_has_effective_support_overlay { false };
+    bool                                    m_support_preset_missing { false };
+    bool                                    m_effective_independent_support_layer_height { true };
     std::unique_ptr<PrintConfig>            m_print_config_override;
     bool                                    m_has_print_sequence_override { false };
     // Translation in Z + Rotation + Scaling / Mirroring.
@@ -1621,12 +1645,25 @@ private:
 
     bool m_need_check_multi_filaments_compatibility{true};
 
+    // S8: Thread-safe snapshot of resolved Support Process Presets supplied before Print::apply().
+    std::map<std::string, DynamicPrintConfig> m_support_preset_snapshots;
+    std::vector<std::string>                  m_missing_support_preset_warnings;
+
     // To allow GCode to set the Print's GCodeExport step status.
     friend class GCode;
     // Allow PrintObject to access m_mutex and m_cancel_callback.
     friend class PrintObject;
 
 public:
+    void set_support_preset_snapshots(std::map<std::string, DynamicPrintConfig> snapshots) {
+        m_support_preset_snapshots = std::move(snapshots);
+    }
+    const std::map<std::string, DynamicPrintConfig>& support_preset_snapshots() const {
+        return m_support_preset_snapshots;
+    }
+    const std::vector<std::string>& missing_support_preset_warnings() const {
+        return m_missing_support_preset_warnings;
+    }
     //BBS: this was a print config and now seems to be useless so we move it to here
     // ORCA: parameter below is now back to being a user option (min_skirt_length)
     //static float min_skirt_length;
