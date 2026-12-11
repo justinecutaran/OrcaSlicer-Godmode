@@ -45,6 +45,9 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
 31. [Bridge-Specific Support Settings (`support_bridge_*`)](#31-bridge-specific-support-settings-support_bridge_)
 32. [Live Rough Preview in Prepare (Supports, Brim/Raft, Infill — No Reslice)](#32-live-rough-preview-in-prepare-supports-brimraft-infill--no-reslice)
+33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
+34. [Per-Island Support Type & Geometry Overrides (Partitioned Multi-Zone Support Generation)](#34-per-island-support-type--geometry-overrides-partitioned-multi-zone-support-generation)
+35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
 - [Verified Fixes](#verified-fixes)
 
 ---
