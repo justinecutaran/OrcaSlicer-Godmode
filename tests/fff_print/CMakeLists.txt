@@ -22,6 +22,7 @@ add_executable(${_TEST_NAME}_tests
 	test_imex_slice_offset.cpp
 	test_ironing_thin_tops.cpp
 	test_length_tiered_bridges.cpp
+	test_live_preview_geometry.cpp
 	test_bridge_print_together.cpp
 	test_model.cpp
 	test_multifilament.cpp

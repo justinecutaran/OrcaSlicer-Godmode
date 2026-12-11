@@ -892,6 +892,16 @@ void groupingVolumesForBrim(PrintObject* object, LayerPtrs& layers, int firstLay
 // Resulting expolygons of layer regions are marked as Internal.
 void PrintObject::slice()
 {
+    this->slice_impl(0);
+}
+
+void PrintObject::slice_bottom_layers_for_preview(size_t max_layers)
+{
+    this->slice_impl(std::max<size_t>(1, max_layers));
+}
+
+void PrintObject::slice_impl(size_t max_layers)
+{
     if (! this->set_started(posSlice))
         return;
     //BBS: add flag to reload scene for shell rendering
@@ -909,7 +919,10 @@ void PrintObject::slice()
     m_belt_min_z              = 0.;
     m_belt_global_z_offset    = 0.;
     this->clear_layers();
-    m_layers = new_layers(this, generate_object_layers(m_slicing_params, layer_height_profile, m_config.precise_z_height.value));
+    std::vector<coordf_t> object_layers = generate_object_layers(m_slicing_params, layer_height_profile, m_config.precise_z_height.value);
+    if (max_layers > 0 && object_layers.size() > max_layers * 2)
+        object_layers.resize(max_layers * 2);
+    m_layers = new_layers(this, object_layers);
     this->slice_volumes();
     m_print->throw_if_canceled();
 

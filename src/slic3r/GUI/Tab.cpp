@@ -93,6 +93,7 @@
 #include "slic3r/plugin/PluginConfig.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
 #include "Plater.hpp"
+#include "LivePreview.hpp"
 #include "PartPlate.hpp"
 #include "ParamsDialog.hpp"
 #include "MainFrame.hpp"
@@ -4371,6 +4372,10 @@ void TabPrintModel::on_value_change(const std::string& opt_id, const boost::any&
         notify_changed(config.first);
     }
     wxGetApp().params_panel()->notify_object_config_changed();
+    if (Plater *plater = wxGetApp().plater()) {
+        if (LivePreviewService *lp = plater->live_preview())
+            lp->on_config_changed({ opt_key });
+    }
     if (opt_key == "print_sequence" && wxGetApp().obj_list())
         wxGetApp().obj_list()->validate_sequential_print_order();
 }

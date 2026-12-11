@@ -43,6 +43,8 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 28. [Preserve Per-Object Overrides on Assemble (`merge(true)`)](#28-preserve-per-object-overrides-on-assemble-mergetrue)
 29. [Always Print Bridges Together (`bridge_print_together`)](#29-always-print-bridges-together-bridge_print_together)
 30. [Configurable Support & Tree-Support Parameters (`Advanced support tuning`)](#30-configurable-support--tree-support-parameters-advanced-support-tuning)
+31. [Bridge-Specific Support Settings (`support_bridge_*`)](#31-bridge-specific-support-settings-support_bridge_)
+32. [Live Rough Preview in Prepare (Supports, Brim/Raft, Infill — No Reslice)](#32-live-rough-preview-in-prepare-supports-brimraft-infill--no-reslice)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -570,6 +572,20 @@ Allows overriding support base pattern, line spacing, zig-zag wave amplitude, in
   - All 8 keys registered in `SupportParameters::BridgeSupportParams` and classified in `SupportPreset` (`support_island_overridable_keys` for fill keys, `support_island_geometry_keys` for rib keys, and `support_affecting_keys`).
 - Key files: `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/Support/SupportCommon.hpp`, `src/libslic3r/Support/SupportCommon.cpp`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/TreeSupport.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/bridge-support.md`.
 - Tests: `tests/fff_print/test_support_bridge_settings.cpp` (`[support][bridge]`).
+
+---
+
+## 32. Live Rough Preview in Prepare (Supports, Brim/Raft, Infill — No Reslice)
+
+Provides instant semi-transparent 3D overlays directly in Prepare whenever support, brim, raft, or infill settings, object transforms, support paint, or vertical buttress lines change—without triggering a full slice or disturbing `Plater`'s real `Print` state:
+- **Activation (stock off by default):** Controlled by GUI-only AppConfig key `live_preview_enabled` (`false` by default) via the Prepare toolbar dropdown (`toolbar_live_preview*.svg`) and **Preferences → Slicing → Live rough preview in Prepare** (with configurable debounce `live_preview_debounce_ms`, default `250 ms`). When disabled, zero worker threads run and zero overlays are created.
+- **Three preview tiers (distinct colors, stale dimming to alpha `0.25` while regenerating, labeled `"Live preview (rough — not sliced)"`):**
+  - **Tier 1 — Supports:** Runs `generate_support_preview()` on an isolated scratch `Print`, rendering distinct overlays for base support, interface layers, and S5 vertical buttresses, and extracts deterministic 3D `SupportIslandInfo` connected components registered with `SceneRaycaster::EType::LivePreviewSupport` (`hit_live_preview_support()`).
+  - **Tier 2 — Brim & Raft:** Slices only the bottom `max(1, raft_layers + brim_layers + 1)` layers via `PrintObject::slice_bottom_layers_for_preview()` and runs the real `make_brim()` (including multi-layer `brim_height` & Square/Sloped `brim_bonding_*` collars) and raft footprint layers.
+  - **Tier 3 — Infill cutaway (rough):** Slices printable volumes at a single user-adjustable Z height (default `50%` via floating HUD slider) and draws the real `Fill` pattern as glowing 3D lines inside a translucent cutaway plane.
+- **Non-interference & perf guardrails:** Overlays carry `GLVolume::is_preview_overlay = true`, live outside `GLCanvas3D::m_volumes`, and are ignored by camera navigation (`is_printable_nav_volume`), bounding boxes, collision checks, and export. Plates with `> live_preview_max_objects` (`3`) objects automatically scope preview to selected object(s), and any tier exceeding `2× live_preview_max_ms` (`1500 ms`) twice in a row auto-pauses with a notification toast and toolbar Resume button. Also routes `GLGizmoFdmSupports` preview through the isolated scratch builder, eliminating its legacy `print->restart()` mutation of `Plater`'s real `Print`.
+- Key files: `src/libslic3r/LivePreviewGeometry.{hpp,cpp}`, `src/libslic3r/PrintObjectSlice.cpp`, `src/libslic3r/AppConfig.cpp`, `src/slic3r/GUI/LivePreview.{hpp,cpp}`, `src/slic3r/GUI/3DScene.hpp`, `src/slic3r/GUI/SceneRaycaster.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.{hpp,cpp}`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/Preferences.{hpp,cpp}`, `src/slic3r/GUI/Gizmos/GLGizmoFdmSupports.{hpp,cpp}`, `resources/images/toolbar_live_preview*.svg`, `docs/HLSD/live-preview.md`.
+- Tests: `tests/fff_print/test_live_preview_geometry.cpp` (`[live_preview]`).
 
 ---
 

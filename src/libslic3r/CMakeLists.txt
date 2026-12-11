@@ -97,6 +97,8 @@ set(lisbslic3r_sources
     Brim.cpp
     BrimEarsPoint.hpp
     Brim.hpp
+    LivePreviewGeometry.cpp
+    LivePreviewGeometry.hpp
     VerticalButtressLine.hpp
     BuildVolume.cpp
     BuildVolume.hpp

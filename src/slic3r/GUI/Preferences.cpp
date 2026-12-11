@@ -5,6 +5,7 @@
 #include "MainFrame.hpp"
 #include "WebViewDialog.hpp"
 #include "Plater.hpp"
+#include "LivePreview.hpp"
 #include "GLCanvas3D.hpp" // ORCA: for live preview refresh when toggling "Dim lower layers"
 #include "MsgDialog.hpp"
 #include "I18N.hpp"
@@ -1002,6 +1003,76 @@ wxBoxSizer *PreferencesDialog::create_item_auto_reslice(wxString title, wxString
     return m_sizer;
 }
 
+wxBoxSizer *PreferencesDialog::create_item_live_preview(wxString title, wxString checkbox_tooltip, wxString delay_tooltip)
+{
+    wxBoxSizer *m_sizer = create_item_label(title, checkbox_tooltip);
+
+    auto checkbox = new ::CheckBox(m_parent);
+    checkbox->SetValue(app_config->get_bool("live_preview_enabled"));
+    checkbox->SetToolTip(checkbox_tooltip);
+
+    wxString debounce_value = app_config->get("live_preview_debounce_ms");
+    if (debounce_value.empty())
+        debounce_value = "250";
+
+    auto input = new ::TextInput(m_parent, wxEmptyString, _L("ms"), wxEmptyString, wxDefaultPosition, wxSize(FromDIP(97), -1), wxTE_PROCESS_ENTER);
+    StateColor input_bg(std::pair<wxColour, int>(wxColour("#F0F0F1"), StateColor::Disabled), std::pair<wxColour, int>(*wxWHITE, StateColor::Enabled));
+    input->SetBackgroundColor(input_bg);
+    input->GetTextCtrl()->SetValue(debounce_value);
+    wxTextValidator validator(wxFILTER_DIGITS);
+    input->SetToolTip(delay_tooltip);
+    input->GetTextCtrl()->SetValidator(validator);
+
+    m_sizer->Add(checkbox, 0, wxALIGN_CENTER);
+    m_sizer->Add(input   , 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(5));
+
+    auto notify_service = []() {
+        if (Plater *plater = wxGetApp().plater()) {
+            if (LivePreviewService *lp = plater->live_preview())
+                lp->on_preferences_changed();
+        }
+    };
+
+    auto commit_debounce = [this, input, notify_service]() {
+        wxString value = input->GetTextCtrl()->GetValue();
+        long ms = 250;
+        if (!value.ToLong(&ms) || ms < 0)
+            ms = 0;
+        if (ms > 5000)
+            ms = 5000;
+        wxString sanitized = wxString::Format("%ld", ms);
+        input->GetTextCtrl()->SetValue(sanitized);
+        app_config->set("live_preview_debounce_ms", std::string(sanitized.mb_str()));
+        app_config->save();
+        notify_service();
+    };
+
+    input->GetTextCtrl()->Bind(wxEVT_TEXT_ENTER, [commit_debounce](wxCommandEvent &e) {
+        commit_debounce();
+        e.Skip();
+    });
+
+    input->GetTextCtrl()->Bind(wxEVT_KILL_FOCUS, [commit_debounce](wxFocusEvent &e) {
+        commit_debounce();
+        e.Skip();
+    });
+
+    checkbox->Bind(wxEVT_TOGGLEBUTTON, [this, checkbox, input, notify_service](wxCommandEvent &e) {
+        const bool enabled = checkbox->GetValue();
+        app_config->set_bool("live_preview_enabled", enabled);
+        app_config->save();
+        input->Enable(enabled);
+        input->Refresh();
+        notify_service();
+        e.Skip();
+    });
+
+    input->Enable(checkbox->GetValue());
+    input->Refresh();
+
+    return m_sizer;
+}
+
 wxBoxSizer* PreferencesDialog::create_item_darkmode(wxString title,wxString tooltip, std::string param)
 {
     auto tip = tooltip.IsEmpty() ? title : tooltip; // auto fill tooltips with title if its empty
@@ -1900,6 +1971,12 @@ void PreferencesDialog::create_items()
         _L("If enabled, OrcaSlicer will re-slice automatically whenever slicing-related settings change."),
         _L("Delay in seconds before auto slicing starts, allowing multiple edits to be grouped. Use 0 to slice immediately."));
     g_sizer->Add(item_auto_reslice);
+
+    auto item_live_preview = create_item_live_preview(
+        _L("Live rough preview in Prepare"),
+        _L("Show instant rough overlays for supports, brims, rafts, and an infill cutaway slice in Prepare without triggering a full slice."),
+        _L("Debounce delay in milliseconds before regenerating the rough live preview after an edit (default 250 ms)."));
+    g_sizer->Add(item_live_preview);
 
     auto item_mix_print_high_low_temperature = create_item_checkbox(_L("Remove mixed temperature restriction"), _L("With this option enabled, you can print materials with a large temperature difference together."), "enable_high_low_temp_mixed_printing");
     g_sizer->Add(item_mix_print_high_low_temperature);

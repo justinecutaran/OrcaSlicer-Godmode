@@ -53,6 +53,7 @@ std::shared_ptr<SceneRaycasterItem> SceneRaycaster::add_raycaster(EType type, in
     case EType::Volume: { return m_volumes.emplace_back(std::make_shared<SceneRaycasterItem>(encode_id(type, id), raycaster, trafo, use_back_faces)); }
     case EType::Gizmo:  { return m_gizmos.emplace_back(std::make_shared<SceneRaycasterItem>(encode_id(type, id), raycaster, trafo, use_back_faces)); }
     case EType::FallbackGizmo:  { return m_fallback_gizmos.emplace_back(std::make_shared<SceneRaycasterItem>(encode_id(type, id), raycaster, trafo, use_back_faces)); }
+    case EType::LivePreviewSupport: { return m_live_preview_supports.emplace_back(std::make_shared<SceneRaycasterItem>(encode_id(type, id), raycaster, trafo, use_back_faces)); }
     default:            { assert(false);  return nullptr; }
     };
 }
@@ -76,6 +77,7 @@ void SceneRaycaster::remove_raycasters(EType type)
     case EType::Volume: { m_volumes.clear(); break; }
     case EType::Gizmo:  { m_gizmos.clear(); break; }
     case EType::FallbackGizmo:  { m_fallback_gizmos.clear(); break; }
+    case EType::LivePreviewSupport: { m_live_preview_supports.clear(); break; }
     default:            { break; }
     };
 }
@@ -103,6 +105,12 @@ void SceneRaycaster::remove_raycaster(std::shared_ptr<SceneRaycasterItem> item)
     for (auto it = m_fallback_gizmos.begin(); it != m_fallback_gizmos.end(); ++it) {
         if (*it == item) {
             m_fallback_gizmos.erase(it);
+            return;
+        }
+    }
+    for (auto it = m_live_preview_supports.begin(); it != m_live_preview_supports.end(); ++it) {
+        if (*it == item) {
+            m_live_preview_supports.erase(it);
             return;
         }
     }
@@ -238,6 +246,35 @@ SceneRaycaster::HitResult SceneRaycaster::hit(const Vec2d& mouse_pos, const Came
     return ret;
 }
 
+SceneRaycaster::HitResult SceneRaycaster::hit_live_preview_support(
+    const Vec2d& mouse_pos, const Camera& camera, const ClippingPlane* clipping_plane) const
+{
+    HitResult ret;
+    if (m_live_preview_supports.empty())
+        return ret;
+
+    double closest_sq = std::numeric_limits<double>::max();
+    HitResult current_hit{ EType::LivePreviewSupport };
+    for (const std::shared_ptr<SceneRaycasterItem>& item : m_live_preview_supports) {
+        if (!item || !item->is_active() || !item->get_raycaster())
+            continue;
+        current_hit.raycaster_id = item->get_id();
+        const Transform3d& trafo = item->get_transform();
+        if (item->get_raycaster()->closest_hit(mouse_pos, trafo, camera, current_hit.position, current_hit.normal, clipping_plane)) {
+            current_hit.position = (trafo * current_hit.position.cast<double>()).cast<float>();
+            current_hit.normal   = (trafo.matrix().block(0, 0, 3, 3).inverse().transpose() * current_hit.normal.cast<double>()).normalized().cast<float>();
+            const double sq = (camera.get_position() - current_hit.position.cast<double>()).squaredNorm();
+            if (sq < closest_sq) {
+                closest_sq = sq;
+                ret        = current_hit;
+            }
+        }
+    }
+    if (ret.is_valid())
+        ret.raycaster_id = decode_id(EType::LivePreviewSupport, ret.raycaster_id);
+    return ret;
+}
+
 #if ENABLE_RAYCAST_PICKING_DEBUG
 void SceneRaycaster::render_hit(const Camera& camera)
 {
@@ -308,6 +345,7 @@ std::vector<std::shared_ptr<SceneRaycasterItem>>* SceneRaycaster::get_raycasters
     case EType::Volume: { ret = &m_volumes; break; }
     case EType::Gizmo:  { ret = &m_gizmos; break; }
     case EType::FallbackGizmo:  { ret = &m_fallback_gizmos; break; }
+    case EType::LivePreviewSupport: { ret = &m_live_preview_supports; break; }
     default:            { break; }
     }
     assert(ret != nullptr);
@@ -323,6 +361,7 @@ const std::vector<std::shared_ptr<SceneRaycasterItem>>* SceneRaycaster::get_rayc
     case EType::Volume: { ret = &m_volumes; break; }
     case EType::Gizmo:  { ret = &m_gizmos; break; }
     case EType::FallbackGizmo:  { ret = &m_fallback_gizmos; break; }
+    case EType::LivePreviewSupport: { ret = &m_live_preview_supports; break; }
     default:            { break; }
     }
     assert(ret != nullptr);
@@ -337,6 +376,7 @@ int SceneRaycaster::base_id(EType type)
     case EType::Volume: { return int(EIdBase::Volume); }
     case EType::Gizmo:  { return int(EIdBase::Gizmo); }
     case EType::FallbackGizmo:  { return int(EIdBase::FallbackGizmo); }
+    case EType::LivePreviewSupport: { return int(EIdBase::LivePreviewSupport); }
     default:            { break; }
     };
 

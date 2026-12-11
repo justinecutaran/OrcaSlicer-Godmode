@@ -525,6 +525,9 @@ public:
 
     // Called by make_perimeters()
     void slice();
+    // S6: Slice only the bottom `max_layers` object layers for fast rough brim/raft live preview.
+    void slice_bottom_layers_for_preview(size_t max_layers);
+    void slice_impl(size_t max_layers);
 
     // Helpers to slice support enforcer / blocker meshes by the support generator.
     std::vector<Polygons>       slice_support_volumes(const ModelVolumeType model_volume_type) const;

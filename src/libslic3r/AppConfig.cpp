@@ -146,6 +146,22 @@ void AppConfig::set_defaults()
         if (get("auto_slice_change_delay_seconds").empty())
             set("auto_slice_change_delay_seconds", "1");
 
+        // S6: Live rough preview in Prepare (stock behavior by default: off).
+        if (get("live_preview_enabled").empty())
+            set_bool("live_preview_enabled", false);
+        if (get("live_preview_supports").empty())
+            set_bool("live_preview_supports", true);
+        if (get("live_preview_brim_raft").empty())
+            set_bool("live_preview_brim_raft", true);
+        if (get("live_preview_infill").empty())
+            set_bool("live_preview_infill", true);
+        if (get("live_preview_debounce_ms").empty())
+            set("live_preview_debounce_ms", "250");
+        if (get("live_preview_max_objects").empty())
+            set("live_preview_max_objects", "3");
+        if (get("live_preview_max_ms").empty())
+            set("live_preview_max_ms", "1500");
+
         if (get("drop_project_action").empty())
             set_bool("drop_project_action", true);
 

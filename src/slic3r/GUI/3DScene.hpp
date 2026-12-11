@@ -244,6 +244,10 @@ public:
         bool                slice_error : 1;
     };
 
+    // S6: Non-selectable rough live preview overlay (excluded from camera navigation,
+    // bounding boxes, collision checks, and export).
+    bool                    is_preview_overlay { false };
+
     // Is mouse or rectangle selection over this object to select/deselect it ?
     EHoverState         	hover;
 

@@ -50,15 +50,17 @@ public:
         Bed,
         Volume,
         Gizmo,
-        FallbackGizmo // Is used for gizmo grabbers which will be hit after all grabbers of Gizmo type
+        FallbackGizmo, // Is used for gizmo grabbers which will be hit after all grabbers of Gizmo type
+        LivePreviewSupport // S6/S9/S10: pickable live-preview support islands in Prepare
     };
 
     enum class EIdBase
     {
-        Bed    = 0,
-        Volume = 1000, // Must be greater than PartPlateList::MAX_PLATES_COUNT * PartPlate::GRABBER_COUNT
-        Gizmo  = 1000000,
-        FallbackGizmo = 2000000
+        Bed                = 0,
+        Volume             = 1000, // Must be greater than PartPlateList::MAX_PLATES_COUNT * PartPlate::GRABBER_COUNT
+        Gizmo              = 1000000,
+        FallbackGizmo      = 2000000,
+        LivePreviewSupport = 3000000
     };
 
     // Orca: Navigation needs the closest visible scene surface, without picking-specific
@@ -85,6 +87,7 @@ private:
     std::vector<std::shared_ptr<SceneRaycasterItem>> m_volumes;
     std::vector<std::shared_ptr<SceneRaycasterItem>> m_gizmos;
     std::vector<std::shared_ptr<SceneRaycasterItem>> m_fallback_gizmos;
+    std::vector<std::shared_ptr<SceneRaycasterItem>> m_live_preview_supports;
 
     // When set to true, if checking gizmos returns a valid hit,
     // the search is not performed on other types
@@ -114,6 +117,11 @@ public:
 
     HitResult hit(const Vec2d& mouse_pos, const Camera& camera, const ClippingPlane* clipping_plane = nullptr,
         EHitMode mode = EHitMode::Picking, const VolumeHitFilter& volume_filter = {}) const;
+
+    // S6/S9/S10: Dedicated picking query against registered LivePreviewSupport island raycasters
+    // without interfering with normal object selection or camera navigation raycasts.
+    HitResult hit_live_preview_support(const Vec2d& mouse_pos, const Camera& camera,
+        const ClippingPlane* clipping_plane = nullptr) const;
 
 #if ENABLE_RAYCAST_PICKING_DEBUG
     void render_hit(const Camera& camera);

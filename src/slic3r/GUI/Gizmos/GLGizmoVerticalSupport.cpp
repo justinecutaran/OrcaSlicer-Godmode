@@ -9,6 +9,7 @@
 #include "slic3r/GUI/Gizmos/GLGizmoUtils.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
+#include "slic3r/GUI/LivePreview.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/Selection.hpp"
 #include "slic3r/GUI/Shortcuts.hpp"
@@ -244,8 +245,11 @@ void GLGizmoVerticalSupport::notify_buttress_ui_changed()
 {
     if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
         tab->update_changed_ui();
-    if (Plater *plater = wxGetApp().plater())
+    if (Plater *plater = wxGetApp().plater()) {
         plater->update_ui_from_settings();
+        if (LivePreviewService *lp = plater->live_preview())
+            lp->on_model_changed(to_tier_mask(LivePreviewTier::Supports));
+    }
 }
 
 GLGizmoVerticalSupport::ResolvedButtressPreviewParams GLGizmoVerticalSupport::read_preview_params(const ModelObject *mo) const

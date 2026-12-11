@@ -27,6 +27,7 @@
 #include <memory>
 #include "slic3r/GUI/SceneRaycaster.hpp"
 #include "slic3r/GUI/Camera.hpp"
+#include "slic3r/GUI/LivePreview.hpp"
 #include "slic3r/GUI/GCodeViewer.hpp"
 #include <optional>
 #include <map>
@@ -8010,6 +8011,26 @@ bool GLCanvas3D::_init_main_toolbar()
     if (!m_main_toolbar.add_item(item))
         return false;
 
+    // S6: Live rough preview dropdown button (Supports / Brim & Raft / Infill slice).
+    item.name = "livepreview";
+    item.icon_filename = m_is_dark ? "toolbar_live_preview_dark.svg" : "toolbar_live_preview.svg";
+    item.tooltip = _utf8(L("Live rough preview (supports, brim/raft, infill)"));
+    item.sprite_id++;
+    item.left.toggable = true;
+    item.left.action_callback = []() {};
+    item.left.render_callback = [this](float left, float right, float bottom, float top) {
+        if (m_canvas != nullptr) {
+            if (LivePreviewService *lp = wxGetApp().plater()->live_preview())
+                lp->render_toolbar_dropdown(*this, left, right, bottom, top);
+        }
+    };
+    item.visibility_callback = [this]() -> bool {
+        return current_printer_technology() == ptFFF;
+    };
+    item.enabling_callback = GLToolbarItem::Default_Enabling_Callback;
+    if (!m_main_toolbar.add_item(item))
+        return false;
+
     update_shortcut_tooltips();
     return true;
 }
@@ -8384,6 +8405,11 @@ void GLCanvas3D::_picking_pass()
             m_gizmos.set_hover_id(-1);
             break;
         }
+        case SceneRaycaster::EType::LivePreviewSupport:
+        {
+            m_gizmos.set_hover_id(-1);
+            break;
+        }
         default:
         {
             assert(false);
@@ -8410,6 +8436,7 @@ void GLCanvas3D::_picking_pass()
     case SceneRaycaster::EType::Bed:   { object_type = "Bed"; break; }
     case SceneRaycaster::EType::Gizmo: { object_type = "Gizmo element"; break; }
     case SceneRaycaster::EType::FallbackGizmo: { object_type = "Gizmo2 element"; break; }
+    case SceneRaycaster::EType::LivePreviewSupport: { object_type = "Live preview support island"; break; }
     case SceneRaycaster::EType::Volume:
     {
         if (m_volumes.volumes[hit.raycaster_id]->is_wipe_tower)
@@ -8668,6 +8695,22 @@ void GLCanvas3D::_render_plate_modifiers()
             v->render();
         }
     }
+}
+
+void GLCanvas3D::_render_live_preview_overlays()
+{
+    if (m_canvas_type != ECanvasType::CanvasView3D)
+        return;
+    if (LivePreviewService *lp = wxGetApp().plater()->live_preview())
+        lp->render_overlays(*this);
+}
+
+void GLCanvas3D::_render_live_preview_hud()
+{
+    if (m_canvas_type != ECanvasType::CanvasView3D)
+        return;
+    if (LivePreviewService *lp = wxGetApp().plater()->live_preview())
+        lp->render_hud(*this);
 }
 
 void GLCanvas3D::_render_imex_ghost_tooltip()
@@ -10160,6 +10203,7 @@ void GLCanvas3D::_render_objects(GLVolumeCollection::ERenderType type, bool with
             // render them right after the main transparent pass while the shader is still bound.
             _render_imex_ghosts();
             _render_plate_modifiers();
+            _render_live_preview_overlays();
             break;
         }
         }
@@ -10563,6 +10607,7 @@ void GLCanvas3D::_render_overlays()
     _render_3d_navigator();
 
     _render_canvas_toolbar();
+    _render_live_preview_hud();
 
     // Recorded by the scene pass, which a reused frame skips.
     wxGetApp().plater()->get_partplate_list().render_hover_tooltip();
@@ -12594,7 +12639,7 @@ bool is_printable_nav_volume(const GLVolumeCollection& volumes, int vol_idx)
     const GLVolume* v = volumes.volumes[vol_idx];
     if (v == nullptr || !v->is_active)
         return false;
-    return !v->is_modifier && !v->is_wipe_tower && !v->is_sla_pad() && !v->is_sla_support();
+    return !v->is_preview_overlay && !v->is_modifier && !v->is_wipe_tower && !v->is_sla_pad() && !v->is_sla_support();
 }
 } // namespace
 

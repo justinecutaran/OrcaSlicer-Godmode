@@ -10,6 +10,7 @@
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/Shortcuts.hpp"
 #include "slic3r/GUI/ImGuiWrapper.hpp"
+#include "slic3r/GUI/LivePreview.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/GUI_ObjectList.hpp"
 #include "slic3r/GUI/format.hpp"
@@ -613,6 +614,10 @@ void GLGizmoFdmSupports::update_model_object()
         wxGetApp().obj_list()->update_info_items(std::find(mos.begin(), mos.end(), mo) - mos.begin());
 
         m_parent.post_event(SimpleEvent(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
+        if (Plater *plater = wxGetApp().plater()) {
+            if (LivePreviewService *lp = plater->live_preview())
+                lp->on_model_changed(to_tier_mask(LivePreviewTier::Supports));
+        }
     }
 
     //BBS: invalid volume_support status
@@ -747,12 +752,12 @@ void GLGizmoFdmSupports::invalid_support_volumes(bool invalid_step)
     std::unique_lock<std::mutex> lck(m_mutex);
     m_volume_valid = false;
 
-    if ((invalid_step) && (m_edit_state == state_generating) && m_print_instance.print_object)
-    {
-        Print *print = m_print_instance.print_object->print();
-        if (print) {
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "cancel the print";
-            print->cancel();
+    if ((invalid_step) && (m_edit_state == state_generating)) {
+        m_cancel = true;
+        std::lock_guard<std::mutex> scratch_lck(m_scratch_mutex);
+        if (m_active_scratch_print != nullptr) {
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " cancel scratch live support preview";
+            m_active_scratch_print->cancel();
         }
     }
     m_edit_state = state_idle;
@@ -839,12 +844,26 @@ void GLGizmoFdmSupports::update_support_volumes()
 void GLGizmoFdmSupports::run_thread()
 {
     try {
-        Print *print = m_print_instance.print_object->print();
+        // S6: Route FDM support gizmo preview through isolated scratch Tier 1 builder —
+        // NEVER calls print->restart() or mutates Plater's real Print state!
+        const ModelObject *mo = m_c->selection_info()->model_object();
+        if (!mo || wxGetApp().preset_bundle == nullptr)
+            goto _finished;
 
-        print->restart();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ",before generate_support_preview";
-        m_print_instance.print_object->generate_support_preview();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ",after generate_support_preview";
+        const DynamicPrintConfig cfg_copy = wxGetApp().preset_bundle->full_config();
+        Model                    single_model;
+        ModelObject             *mo_copy = single_model.add_object(*mo);
+        if (!mo_copy)
+            goto _finished;
+
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", before isolated scratch support preview";
+        indexed_triangle_set preview_its = LivePreviewService::build_support_preview_mesh_for_object(
+            *mo_copy,
+            cfg_copy,
+            [this]() { return m_cancel; },
+            &m_active_scratch_print,
+            &m_scratch_mutex);
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", after isolated scratch support preview";
 
         if (m_cancel)
         {
@@ -852,19 +871,14 @@ void GLGizmoFdmSupports::run_thread()
             goto _finished;
         }
 
-        std::unique_lock<std::mutex> lck(m_mutex);
-        m_support_volume = new GLVolume(0.5f, 0.5f, 0.5f, 0.5f);
-        //m_support_volume->is_support_part = true;
-        m_support_volume->force_native_color = true;
-        m_support_volume->set_render_color();
-        lck.unlock();
-
         auto record_timestamp = [this]()
         {
-            const ModelObject* mo = m_c->selection_info()->model_object();
+            const ModelObject* cur_mo = m_c->selection_info()->model_object();
+            if (!cur_mo)
+                return;
 
             int volume_id = -1;
-            for (const ModelVolume* mv : mo->volumes) {
+            for (const ModelVolume* mv : cur_mo->volumes) {
                 if (!mv->is_model_part())
                     continue;
 
@@ -873,36 +887,30 @@ void GLGizmoFdmSupports::run_thread()
             }
         };
 
-        if (m_cancel)
+        if (preview_its.indices.empty())
         {
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", cancelled";
+            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", no support geometry found";
+            record_timestamp();
             goto _finished;
         }
 
-        if (!m_print_instance.print_object->support_layers().size())
+        std::unique_ptr<GLVolume> new_vol = std::make_unique<GLVolume>(0.f, 0.7f, 0.f, 0.7f);
+        new_vol->is_preview_overlay = true;
+        new_vol->force_native_color = true;
+        new_vol->set_render_color({ 0.f, 0.7f, 0.f, 0.7f });
+        new_vol->model.init_from(preview_its);
+
         {
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ",no support layer found, update status to 100%\n";
-            print->set_status(100, L("Support generated"));
-            goto _finished;
+            std::unique_lock<std::mutex> lck(m_mutex);
+            if (m_support_volume)
+                delete m_support_volume;
+            m_support_volume = new_vol.release();
         }
-        GLModel::Geometry init_data;
-        init_data.format = { GLModel::Geometry::EPrimitiveType::Triangles, GLModel::Geometry::EVertexLayout::P3N3 };
-        for (const SupportLayer *support_layer : m_print_instance.print_object->support_layers())
-        {
-            for (const ExtrusionEntity *extrusion_entity : support_layer->support_fills.entities)
-            {
-                _3DScene::extrusionentity_to_verts(extrusion_entity, float(support_layer->print_z), m_print_instance.shift, init_data);
-            }
-        }
-        m_support_volume->model.init_from(std::move(init_data));
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ", finished extrusionentity_to_verts, update status to 100%";
-        print->set_status(100, L("Support generated"));
-        
+
         record_timestamp();
     }
     catch (...) {
-        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ",exception catched, mostly cancelling from gui!";
-        //wxTheApp->OnUnhandledException();
+        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ", exception caught in isolated support preview";
     }
 
 _finished:

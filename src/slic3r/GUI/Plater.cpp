@@ -1,4 +1,5 @@
 #include "Plater.hpp"
+#include "LivePreview.hpp"
 #include "../Utils/NetworkAgent.hpp"
 #include "IPrinterAgent.hpp"
 #include "CalibUtils.hpp"
@@ -7351,6 +7352,7 @@ struct Plater::priv
     ProjectDirtyStateManager dirty_state;
 
     BackgroundSlicingProcess    background_process;
+    std::unique_ptr<LivePreviewService> live_preview_service;
     bool suppressed_backround_processing_update { false };
 
     // TODO: A mechanism would be useful for blocking the plater interactions:
@@ -8146,6 +8148,8 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
         view3D_canvas->Bind(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS, [this](SimpleEvent&) {
             delayed_error_message.clear();
             this->background_process_timer.Start(500, wxTIMER_ONE_SHOT);
+            if (live_preview_service)
+                live_preview_service->on_model_changed();
             });
         view3D_canvas->Bind(EVT_GLCANVAS_OBJECT_SELECT, &priv::on_object_select, this);
         view3D_canvas->Bind(EVT_GLCANVAS_RIGHT_CLICK, &priv::on_right_click, this);
@@ -8476,10 +8480,15 @@ Plater::priv::priv(Plater *q, MainFrame *main_frame)
     //    sidebar->collapse(is_collapsed);
     //}
     update_sidebar(true);
+    live_preview_service = std::make_unique<LivePreviewService>(*q);
 }
 
 Plater::priv::~priv()
 {
+    if (live_preview_service) {
+        live_preview_service->shutdown();
+        live_preview_service.reset();
+    }
     if (config != nullptr)
         delete config;
     // Saves the database of visited (already shown) hints into hints.ini.
@@ -10743,6 +10752,8 @@ void Plater::priv::selection_changed()
     }
     if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
         print_tab->update_changed_ui();
+    if (live_preview_service)
+        live_preview_service->on_selection_changed();
 }
 
 void Plater::priv::object_list_changed()
@@ -10769,6 +10780,12 @@ void Plater::priv::object_list_changed()
     wxGetApp().params_panel()->notify_object_config_changed();
     if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
         print_tab->update_changed_ui();
+    if (live_preview_service) {
+        if (model.objects.empty())
+            live_preview_service->clear_overlays(view3D ? view3D->get_canvas3d() : nullptr);
+        else
+            live_preview_service->on_model_changed();
+    }
 
     q->mark_plate_toolbar_image_dirty();
 }
@@ -22205,6 +22222,8 @@ void Plater::on_config_change(const DynamicPrintConfig &config)
         this->p->schedule_background_process();
         update_title_dirty_status();
         p->schedule_auto_reslice_if_needed();
+        if (p->live_preview_service && !diff_keys.empty())
+            p->live_preview_service->on_config_changed(diff_keys);
     }
 }
 
@@ -22866,6 +22885,8 @@ void Plater::suppress_background_process(const bool stop_background_process)
 
 // Expose the slicing process to the device GUI.
 BackgroundSlicingProcess& Plater::background_process() { return p->background_process; }
+LivePreviewService* Plater::live_preview() { return p->live_preview_service.get(); }
+const LivePreviewService* Plater::live_preview() const { return p->live_preview_service.get(); }
 
 void Plater::center_selection()             { p->center_selection(); }
 void Plater::drop_selection()               { p->drop_selection(); }

@@ -96,6 +96,7 @@ namespace UndoRedo {
 
 namespace GUI {
 class SyncAmsInfoDialog;
+class LivePreviewService;
 class MainFrame;
 struct TopSurfaceTileSpec;
 struct BoBatchPlateRequest;
@@ -626,6 +627,8 @@ public:
     // Expose the slicing process so the device GUI can read the current
     // GCodeProcessorResult (e.g. the nozzle grouping for print-dispatch mapping).
     BackgroundSlicingProcess& background_process();
+    LivePreviewService* live_preview();
+    const LivePreviewService* live_preview() const;
     /* -1: send current gcode if not specified
      * -2: send all gcode to target machine */
     int send_gcode(int plate_idx = -1, Export3mfProgressFn proFn = nullptr);

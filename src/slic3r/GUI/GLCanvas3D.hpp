@@ -1163,6 +1163,8 @@ public:
     float get_top_toolbar_height() const;
     int get_main_toolbar_height() const { return m_main_toolbar.get_height(); }
     int get_main_toolbar_width() const { return m_main_toolbar.get_width(); }
+    GLToolbar& get_main_toolbar() { return m_main_toolbar; }
+    const GLToolbar& get_main_toolbar() const { return m_main_toolbar; }
     float get_assemble_view_toolbar_width() const { return m_assemble_view_toolbar.get_width(); }
     float get_assemble_view_toolbar_height() const { return m_assemble_view_toolbar.get_height(); }
     float get_assembly_paint_toolbar_width() const { return m_paint_toolbar_width; }
@@ -1583,6 +1585,8 @@ private:
     // IMEX ghost hover tooltip: filament swatch + label drawn as an ImGui overlay.
     void _render_imex_ghost_tooltip();
     void _render_plate_modifiers();
+    void _render_live_preview_overlays();
+    void _render_live_preview_hud();
     void _render_section_view_caps();
     void _render_wireframe_overlay();
     bool _is_below_plate_view_active() const;
