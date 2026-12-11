@@ -3,6 +3,7 @@
 
 #include "libslic3r/BoundingBox.hpp"
 #include "3DScene.hpp"
+#include "CameraNavigationMath.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
@@ -76,6 +77,13 @@ private:
     std::pair<double, double> m_frustrum_zs;
 
     BoundingBoxf3 m_scene_box;
+
+    // S7: Auto-zoom recenter guard (suppresses spurious recenter on background reload
+    // while user is zoomed in manually inspecting a detail).
+    bool                   m_user_navigated_since_auto_zoom{ false };
+    AutoZoomSceneSignature m_last_auto_zoom_scene;
+    bool                   m_pending_auto_zoom_is_explicit{ false };
+    std::string            m_pending_auto_zoom_caller;
 
 public:
     Camera() { set_default_orientation(); }
@@ -154,11 +162,25 @@ public:
 #endif // ENABLE_CAMERA_STATISTICS
 
     // translate the camera in world space
-    void translate_world(const Vec3d& displacement) { set_target(m_target + displacement); }
+    void translate_world(const Vec3d& displacement) { translate(displacement); }
 
     // BBS rotate the camera on a sphere having center == target
     void rotate_on_sphere_with_target(double delta_azimut_rad, double delta_zenit_rad, bool apply_limits, Vec3d target);
     void rotate_local_with_target(const Vec3d& rotation_rad, Vec3d target);
+    // S7: Keep m_target and m_distance synchronized to the camera's forward axis at the active pivot depth.
+    void sync_target_to_pivot(const Vec3d& pivot);
+
+    // S7: Auto-zoom recenter guard helpers.
+    void mark_user_navigated();
+    void clear_user_navigated(const char* caller_tag = nullptr);
+    bool has_user_navigated_since_auto_zoom() const { return m_user_navigated_since_auto_zoom; }
+    void request_zoom_to_bed(const char* caller_tag, bool is_explicit = false);
+    void request_zoom_to_plate(int plate_idx, const char* caller_tag, bool is_explicit = false);
+    void request_zoom_to_volumes(const char* caller_tag, bool is_explicit = false);
+    bool consume_pending_auto_zoom_explicit();
+    const std::string& pending_auto_zoom_caller() const { return m_pending_auto_zoom_caller; }
+    bool should_skip_automatic_zoom(const AutoZoomSceneSignature& current_scene, bool is_explicit) const;
+    void record_auto_zoom_scene(const AutoZoomSceneSignature& scene);
 
     // rotate the camera on a sphere having center == m_target and radius == m_distance
     // using the given variations of spherical coordinates
@@ -175,8 +197,10 @@ public:
     bool is_looking_front() const { return abs(get_dir_up().dot(Vec3d::UnitZ())-1) < 0.001; }
     // forces camera right vector to be parallel to XY plane
     void recover_from_free_camera() {
-        if (std::abs(get_dir_right()(2)) > EPSILON)
+        if (std::abs(get_dir_right()(2)) > EPSILON) {
+            update_target();
             look_at(get_position(), m_target, Vec3d::UnitZ());
+        }
     }
 
     //BBS store and load camera view

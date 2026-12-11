@@ -100,6 +100,7 @@ add_executable(${_TEST_NAME}_tests
     test_texture_import.cpp
     test_instance_lock.cpp
     test_vertical_buttress_serialization.cpp
+    test_camera_navigation.cpp
     ../libnest2d/printer_parts.cpp
     )
 

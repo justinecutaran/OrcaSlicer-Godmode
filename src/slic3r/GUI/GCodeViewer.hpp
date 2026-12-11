@@ -2,6 +2,7 @@
 #define slic3r_GCodeViewer_hpp_
 
 #include "3DScene.hpp"
+#include "CameraNavigationMath.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "IMSlider.hpp"
@@ -379,6 +380,20 @@ mutable bool m_no_render_path { false };
     std::array<float, 4> m_clipping_plane{ 0.0f, 0.0f, 0.0f, 1.0f };
     bool m_loaded_as_preview{ false };
 
+    // S7: Lazy cached spatial index over currently visible Preview toolpath segments
+    // for cursor-pivot orbit, zoom-to-cursor, and perspective pan depth.
+    struct ToolpathPickCache
+    {
+        uint64_t            generation{ 0 };
+        libvgcode::Interval visible_range{ 0, 0 };
+        uint64_t            roles_mask{ 0 };
+        bool                travels_visible{ false };
+        bool                valid{ false };
+        ToolpathPickGrid    grid;
+    };
+    uint64_t                  m_pick_data_generation{ 0 };
+    mutable ToolpathPickCache m_pick_cache;
+
 public:
     GCodeViewer();
     ~GCodeViewer();
@@ -436,6 +451,10 @@ public:
     const float                get_max_print_height() const { return m_max_print_height; }
     bool                       is_machine_frame_transform_active() const { return m_machine_frame_transform_active; }
     const BoundingBoxf3& get_paths_bounding_box() const { return m_paths_bounding_box; }
+    // S7: Paths bounding box clamped to the active layer slider Z range.
+    BoundingBoxf3        get_visible_paths_bounding_box() const;
+    // S7: Ray/screen-space pick against currently visible toolpath segments in Preview.
+    std::optional<Vec3d> pick_visible_toolpath_point(const Vec2d& screen_pos, const Camera& camera, double tolerance_px = 12.0) const;
     const BoundingBoxf3& get_max_bounding_box() const { return m_max_bounding_box; }
     const BoundingBoxf3& get_shell_bounding_box() const { return m_shell_bounding_box; }
     std::vector<double> get_layers_zs() const {

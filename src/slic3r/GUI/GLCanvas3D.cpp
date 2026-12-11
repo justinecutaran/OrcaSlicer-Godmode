@@ -2246,7 +2246,7 @@ void GLCanvas3D::set_model(Model* model)
 void GLCanvas3D::bed_shape_changed()
 {
     refresh_camera_scene_box();
-    wxGetApp().plater()->get_camera().requires_zoom_to_bed = true;
+    wxGetApp().plater()->get_camera().request_zoom_to_bed("GLCanvas3D::bed_shape_changed", false);
     m_dirty = true;
 }
 
@@ -2460,13 +2460,16 @@ void GLCanvas3D::zoom_to_plate(int plate_idx)
 
 void GLCanvas3D::select_view(const std::string& direction)
 {
-    wxGetApp().plater()->get_camera().select_view(direction);
+    Camera& cam = wxGetApp().plater()->get_camera();
+    cam.clear_user_navigated("GLCanvas3D::select_view");
+    cam.select_view(direction);
     if (m_canvas != nullptr)
         m_canvas->Refresh();
 }
 
 void GLCanvas3D::select_plate()
 {
+    wxGetApp().plater()->get_camera().clear_user_navigated("GLCanvas3D::select_plate");
     wxGetApp().plater()->get_partplate_list().select_plate_view();
     if (m_canvas != nullptr)
         m_canvas->Refresh();
@@ -2618,22 +2621,45 @@ void GLCanvas3D::_render_frame(bool scene_dirty, bool only_init)
     camera.set_viewport(0, 0, std::max(10u, (unsigned int)cnv_size.get_width()), std::max(10u, (unsigned int)cnv_size.get_height()));
     camera.apply_viewport();
 
-    if (camera.requires_zoom_to_bed) {
-        zoom_to_bed();
-        _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
-        camera.requires_zoom_to_bed = false;
-    }
+    if (camera.requires_zoom_to_bed ||
+        camera.requires_zoom_to_plate > REQUIRES_ZOOM_TO_PLATE_IDLE ||
+        camera.requires_zoom_to_volumes) {
+        const bool                   is_explicit   = camera.consume_pending_auto_zoom_explicit();
+        const AutoZoomSceneSignature current_scene = _compute_auto_zoom_scene_signature();
+        const bool                   skip_auto     = camera.should_skip_automatic_zoom(current_scene, is_explicit);
 
-    if (camera.requires_zoom_to_plate > REQUIRES_ZOOM_TO_PLATE_IDLE) {
-        zoom_to_plate(camera.requires_zoom_to_plate);
-        _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
-        camera.requires_zoom_to_plate = REQUIRES_ZOOM_TO_PLATE_IDLE;
-    }
+        if (camera.requires_zoom_to_bed) {
+            if (skip_auto) {
+                BOOST_LOG_TRIVIAL(debug) << "GLCanvas3D: skipping auto zoom_to_bed (caller="
+                                         << camera.pending_auto_zoom_caller() << ") after manual user navigation";
+            } else {
+                zoom_to_bed();
+                _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
+            }
+            camera.requires_zoom_to_bed = false;
+        }
 
-    if (camera.requires_zoom_to_volumes) {
-        zoom_to_volumes();
-        _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
-        camera.requires_zoom_to_volumes = false;
+        if (camera.requires_zoom_to_plate > REQUIRES_ZOOM_TO_PLATE_IDLE) {
+            if (skip_auto) {
+                BOOST_LOG_TRIVIAL(debug) << "GLCanvas3D: skipping auto zoom_to_plate=" << camera.requires_zoom_to_plate
+                                         << " (caller=" << camera.pending_auto_zoom_caller() << ") after manual user navigation";
+            } else {
+                zoom_to_plate(camera.requires_zoom_to_plate);
+                _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
+            }
+            camera.requires_zoom_to_plate = REQUIRES_ZOOM_TO_PLATE_IDLE;
+        }
+
+        if (camera.requires_zoom_to_volumes) {
+            if (skip_auto) {
+                BOOST_LOG_TRIVIAL(debug) << "GLCanvas3D: skipping auto zoom_to_volumes (caller="
+                                         << camera.pending_auto_zoom_caller() << ") after manual user navigation";
+            } else {
+                zoom_to_volumes();
+                _resize((unsigned int)cnv_size.get_width(), (unsigned int)cnv_size.get_height());
+            }
+            camera.requires_zoom_to_volumes = false;
+        }
     }
 
     camera.apply_projection(_max_bounding_box(true, true, true));
@@ -4781,6 +4807,7 @@ void GLCanvas3D::on_gesture(wxGestureEvent &evt)
             m_gesture_pan_anchor = get_camera_pan_anchor(camera, ECameraNavigationType::Gesture,
                 screen_position - screen_delta);
         pan_camera(camera, screen_delta, *m_gesture_pan_anchor);
+        camera.mark_user_navigated();
         if (evt.IsGestureEnd())
             m_gesture_pan_anchor.reset();
     } else if (evt.GetEventType() == wxEVT_GESTURE_ZOOM) {
@@ -4788,6 +4815,7 @@ void GLCanvas3D::on_gesture(wxGestureEvent &evt)
         if (evt.IsGestureStart())
             zoom_start = camera.get_zoom();
         camera.set_zoom(zoom_start * static_cast<wxZoomGestureEvent&>(evt).GetZoomFactor());
+        camera.mark_user_navigated();
     } else if (evt.GetEventType() == wxEVT_GESTURE_ROTATE) {
         // Orca: Rotation starts a different navigation operation, so a previous pan anchor
         // must not be reused; rotation and pan fallbacks share the same navigation pivot.
@@ -4804,6 +4832,7 @@ void GLCanvas3D::on_gesture(wxGestureEvent &evt)
         else
             camera.rotate_on_sphere(-rotate, 0, rotate_limit);
         camera.auto_type(Camera::EType::Perspective);
+        camera.mark_user_navigated();
     }
     m_dirty = true;
 }
@@ -5498,6 +5527,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 }
 
                 camera.auto_type(Camera::EType::Perspective);
+                camera.mark_user_navigated();
                 m_dirty = true;
                 if (drag_past_threshold)
                     m_mouse.ignore_right_up = true;
@@ -5533,6 +5563,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                     m_mouse.drag.camera_pan_anchor = get_camera_pan_anchor(camera, ECameraNavigationType::Mouse,
                         m_mouse.drag.start_position_2D.cast<double>());
                 pan_camera(camera, screen_delta, *m_mouse.drag.camera_pan_anchor);
+                camera.mark_user_navigated();
                 m_dirty = true;
                 if (drag_past_threshold)
                     m_mouse.ignore_right_up = true;
@@ -8322,15 +8353,54 @@ BoundingBoxf3 GLCanvas3D::_max_bounding_box(bool include_gizmos, bool include_be
     return bb;
 }
 
+AutoZoomSceneSignature GLCanvas3D::_compute_auto_zoom_scene_signature() const
+{
+    AutoZoomSceneSignature sig;
+    if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data())
+        sig.bbox = m_gcode_viewer.get_paths_bounding_box();
+    if (!sig.bbox.defined)
+        sig.bbox = volumes_bounding_box(true);
+    if (!sig.bbox.defined)
+        sig.bbox = _current_plate_box();
+    if (!sig.bbox.defined)
+        sig.bbox = m_bed.build_volume().bounding_volume();
+
+    // Stable FNV-1a signature over active model object IDs so adding/removing objects
+    // is detected even if overall bounding box happens to be similar.
+    uint64_t h = 14695981039346656037ULL;
+    if (m_model != nullptr) {
+        for (const ModelObject* mo : m_model->objects) {
+            if (!mo)
+                continue;
+            h ^= uint64_t(mo->id().id);
+            h *= 1099511628211ULL;
+            h ^= uint64_t(mo->instances.size());
+            h *= 1099511628211ULL;
+        }
+    }
+    sig.object_signature = h;
+    return sig;
+}
+
 void GLCanvas3D::_zoom_to_box(const BoundingBoxf3& box, double margin_factor)
 {
-    wxGetApp().plater()->get_camera().zoom_to_box(box, margin_factor);
+    BOOST_LOG_TRIVIAL(debug) << "GLCanvas3D::_zoom_to_box canvas_type=" << int(m_canvas_type)
+                             << " defined=" << box.defined
+                             << " center=(" << (box.defined ? box.center().x() : 0.0)
+                             << "," << (box.defined ? box.center().y() : 0.0)
+                             << "," << (box.defined ? box.center().z() : 0.0)
+                             << ") margin=" << margin_factor;
+    Camera& cam = wxGetApp().plater()->get_camera();
+    cam.zoom_to_box(box, margin_factor);
+    cam.record_auto_zoom_scene(_compute_auto_zoom_scene_signature());
     m_dirty = true;
 }
 
 void GLCanvas3D::_update_camera_zoom(double zoom)
 {
-    wxGetApp().plater()->get_camera().update_zoom(zoom);
+    Camera& cam = wxGetApp().plater()->get_camera();
+    cam.update_zoom(zoom);
+    cam.mark_user_navigated();
     m_dirty = true;
 }
 
@@ -11561,6 +11631,7 @@ void GLCanvas3D::_render_canvas_toolbar()
         ImTextureID z_hover_id  = m_gizmos.get_icon_texture_id(m_is_dark ? GLGizmosManager::MENU_ICON_NAME::IC_CANVAS_ZOOM_DARK_HOVER : GLGizmosManager::MENU_ICON_NAME::IC_CANVAS_ZOOM_HOVER);
 
         if (ImGui::ImageButton3(z_normal_id, z_hover_id, btn_size)) {
+            wxGetApp().plater()->get_camera().clear_user_navigated("GLCanvas3D::fit_button");
 #ifdef SLIC3R_CAD
             // The Design tab selects and sketches outside the canvas's selection and volumes, so
             // it names what to frame. Framed along the current view, which is often square to a
@@ -11710,8 +11781,10 @@ void GLCanvas3D::_render_canvas_toolbar()
             wxGetApp().focus_mode(),
             [this]{
                 wxGetApp().toggle_focus_mode();
-                if (wxGetApp().focus_mode())
+                if (wxGetApp().focus_mode()) {
+                    wxGetApp().plater()->get_camera().clear_user_navigated("GLCanvas3D::focus_mode");
                     zoom_to_plate(REQUIRES_ZOOM_TO_CUR_PLATE);
+                }
                 m_dirty = true;
             }
         );
@@ -12643,14 +12716,85 @@ bool is_printable_nav_volume(const GLVolumeCollection& volumes, int vol_idx)
 }
 } // namespace
 
+std::optional<Vec3d> GLCanvas3D::_raycast_nav_surface_at(const Camera& camera, const Vec2d& sp, bool include_bed) const
+{
+    const Vec3d cam_pos = camera.get_position();
+    const Vec3d cam_fwd = camera.get_dir_forward();
+    auto is_valid_hit = [&](const Vec3d& p) {
+        return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
+    };
+
+    auto printable_nav_filter = [this](int vol_idx) {
+        return is_printable_nav_volume(m_volumes, vol_idx);
+    };
+
+    const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
+    const bool          bed_visible    = include_bed && is_bed_visible();
+
+    if (m_canvas_type == ECanvasType::CanvasPreview) {
+        // Step 1 (S7): Pick visible G-code toolpaths under cursor (clipped to active layer/move range & section plane).
+        if (m_gcode_viewer.has_data()) {
+            if (auto tp_hit = m_gcode_viewer.pick_visible_toolpath_point(sp, camera, 12.0);
+                tp_hit.has_value() && is_valid_hit(*tp_hit))
+                return tp_hit;
+        }
+
+        // Step 2 (S7): Printable object shell fallback (e.g. SLA shells, excluding preview overlays & modifiers).
+        const SceneRaycaster::HitResult vol_hit = m_scene_raycaster.hit(
+            sp, camera, &clipping_plane, SceneRaycaster::EHitMode::VolumesOnly, printable_nav_filter);
+        if (vol_hit.is_valid()) {
+            const Vec3d p = vol_hit.position.cast<double>();
+            if (is_valid_hit(p))
+                return p;
+        }
+
+        // Step 3 (S7): G-code AABB fallback clamped to the active layer-slider Z range.
+        if (m_gcode_viewer.has_data()) {
+            const BoundingBoxf3 gbox = m_gcode_viewer.get_visible_paths_bounding_box();
+            if (gbox.defined) {
+                Vec3d ray_o, ray_d;
+                CameraUtils::ray_from_screen_pos(camera, sp, ray_o, ray_d);
+                if (ray_o.allFinite() && ray_d.allFinite()) {
+                    double t_min = 0.0;
+                    double t_max = 0.0;
+                    if (ray_intersects_aabb(ray_o, ray_d, gbox, 0.0, t_min, t_max) && t_max > EPSILON) {
+                        const double t_hit = t_min > EPSILON ? t_min : 0.5 * (t_min + t_max);
+                        const Vec3d  p     = ray_o + t_hit * ray_d;
+                        if (is_valid_hit(p))
+                            return p;
+                    }
+                }
+            }
+        }
+
+        // Step 4 (S7): Visible bed surface fallback.
+        if (bed_visible) {
+            const SceneRaycaster::HitResult bed_hit = m_scene_raycaster.hit(
+                sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly, printable_nav_filter);
+            if (bed_hit.is_valid()) {
+                const Vec3d p = bed_hit.position.cast<double>();
+                if (is_valid_hit(p))
+                    return p;
+            }
+        }
+        return std::nullopt;
+    }
+
+    const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
+        sp, camera, &clipping_plane,
+        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
+        printable_nav_filter);
+    if (hit.is_valid()) {
+        const Vec3d p = hit.position.cast<double>();
+        if (is_valid_hit(p))
+            return p;
+    }
+    return std::nullopt;
+}
+
 std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings& cfg, const Vec2d& screen_pos) const
 {
     Camera& camera = wxGetApp().plater()->get_camera();
-    const Vec3d cam_pos  = camera.get_position();
-    const Vec3d cam_fwd  = camera.get_dir_forward();
-    auto is_valid_pivot = [&](const Vec3d& p) {
-        return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
-    };
 
     auto printable_nav_filter = [this](int vol_idx) {
         return is_printable_nav_volume(m_volumes, vol_idx);
@@ -12662,7 +12806,7 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
         if (!m_selection.is_empty())
             return m_selection.get_bounding_box().center();
         if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data()) {
-            const BoundingBoxf3 gbox = m_gcode_viewer.get_paths_bounding_box();
+            const BoundingBoxf3 gbox = m_gcode_viewer.get_visible_paths_bounding_box();
             if (gbox.defined)
                 return gbox.center();
         }
@@ -12689,76 +12833,7 @@ std::optional<Vec3d> GLCanvas3D::resolve_orbit_pivot(const CameraControlSettings
     };
 
     auto raycast_surface_at = [&](const Vec2d& sp) -> std::optional<Vec3d> {
-        const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
-        const bool bed_visible = is_bed_visible();
-        if (m_canvas_type == ECanvasType::CanvasPreview) {
-            // Try volumes first if pickable, then intersect ray against G-code bounding box,
-            // then fall back to visible bed surface.
-            const SceneRaycaster::HitResult vol_hit = m_scene_raycaster.hit(
-                sp, camera, &clipping_plane, SceneRaycaster::EHitMode::VolumesOnly, printable_nav_filter);
-            if (vol_hit.is_valid()) {
-                const Vec3d p = vol_hit.position.cast<double>();
-                if (is_valid_pivot(p))
-                    return p;
-            }
-            if (m_gcode_viewer.has_data()) {
-                const BoundingBoxf3 gbox = m_gcode_viewer.get_paths_bounding_box();
-                if (gbox.defined) {
-                    Vec3d ray_o, ray_d;
-                    CameraUtils::ray_from_screen_pos(camera, sp, ray_o, ray_d);
-                    if (ray_o.allFinite() && ray_d.allFinite()) {
-                        double t_min = 0.0;
-                        double t_max = std::numeric_limits<double>::max();
-                        bool hit_box = true;
-                        for (int axis = 0; axis < 3; ++axis) {
-                            if (std::abs(ray_d[axis]) < 1e-9) {
-                                if (ray_o[axis] < gbox.min[axis] || ray_o[axis] > gbox.max[axis]) {
-                                    hit_box = false;
-                                    break;
-                                }
-                            } else {
-                                double t1 = (gbox.min[axis] - ray_o[axis]) / ray_d[axis];
-                                double t2 = (gbox.max[axis] - ray_o[axis]) / ray_d[axis];
-                                if (t1 > t2) std::swap(t1, t2);
-                                t_min = std::max(t_min, t1);
-                                t_max = std::min(t_max, t2);
-                                if (t_min > t_max) {
-                                    hit_box = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if (hit_box && t_max > EPSILON) {
-                            const double t_hit = t_min > EPSILON ? t_min : 0.5 * (t_min + t_max);
-                            const Vec3d p = ray_o + t_hit * ray_d;
-                            if (is_valid_pivot(p))
-                                return p;
-                        }
-                    }
-                }
-            }
-            if (bed_visible) {
-                const SceneRaycaster::HitResult bed_hit = m_scene_raycaster.hit(
-                    sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly, printable_nav_filter);
-                if (bed_hit.is_valid()) {
-                    const Vec3d p = bed_hit.position.cast<double>();
-                    if (is_valid_pivot(p))
-                        return p;
-                }
-            }
-            return std::nullopt;
-        }
-
-        const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
-            sp, camera, &clipping_plane,
-            bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
-            printable_nav_filter);
-        if (hit.is_valid()) {
-            const Vec3d p = hit.position.cast<double>();
-            if (is_valid_pivot(p))
-                return p;
-        }
-        return std::nullopt;
+        return _raycast_nav_surface_at(camera, sp, true);
     };
 
     switch (cfg.orbit_pivot) {
@@ -12819,21 +12894,10 @@ std::optional<Vec3d> GLCanvas3D::resolve_zoom_anchor_3d(const Camera& camera, co
         return p.allFinite() && (p - cam_pos).dot(cam_fwd) > EPSILON;
     };
 
-    // 1. Prefer 3D raycast surface hit under cursor (ignoring modifiers and non-printable volumes).
-    auto printable_nav_filter = [this](int vol_idx) {
-        return is_printable_nav_volume(m_volumes, vol_idx);
-    };
-    const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
-    const bool bed_visible = is_bed_visible();
-    const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(
-        screen_pos, camera, &clipping_plane,
-        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
-        printable_nav_filter);
-    if (hit.is_valid()) {
-        const Vec3d p = hit.position.cast<double>();
-        if (is_valid_anchor(p))
-            return p;
-    }
+    // 1. Prefer 3D surface hit under cursor (including visible toolpaths in Preview,
+    //    ignoring modifiers, preview overlays, and non-printable volumes).
+    if (auto hit = _raycast_nav_surface_at(camera, screen_pos, true); hit.has_value())
+        return hit;
 
     // 2. Fallback: intersect screen ray with active build-plate bed plane Z = plate_z (avoids
     //    background depth=1.0 backward jumps on empty sky!).
@@ -12893,6 +12957,7 @@ void GLCanvas3D::_apply_camera_zoom_at_screen_pos(
 
 void GLCanvas3D::_handle_middle_dclick(CameraMiddleDClickAction action)
 {
+    wxGetApp().plater()->get_camera().clear_user_navigated("GLCanvas3D::_handle_middle_dclick");
     switch (action) {
     case CameraMiddleDClickAction::ZoomToFitPlate:
         if (m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.has_data())
@@ -13058,21 +13123,12 @@ Vec3d GLCanvas3D::get_camera_pan_anchor(Camera& camera, ECameraNavigationType na
         return anchor.allFinite() && (anchor - camera_position).dot(camera_forward) > EPSILON;
     };
 
-    // Orca: Prefer the nearest visible printable volume or bed surface and exclude gizmos,
-    // modifiers/non-printable volumes, and selected-volume picking priority from navigation depth selection.
-    auto printable_nav_filter = [this](int vol_idx) {
-        return is_printable_nav_volume(m_volumes, vol_idx);
-    };
-    const ClippingPlane clipping_plane = get_raycaster_clipping_plane();
+    // Orca: Prefer the nearest visible toolpath (in Preview), printable volume, or bed surface
+    // and exclude gizmos, preview overlays, modifiers/non-printable volumes, and selected-volume
+    // picking priority from navigation depth selection.
     const bool bed_visible = is_bed_visible();
-    const SceneRaycaster::HitResult hit = m_scene_raycaster.hit(screen_position, camera, &clipping_plane,
-        bed_visible ? SceneRaycaster::EHitMode::SceneOnly : SceneRaycaster::EHitMode::VolumesOnly,
-        printable_nav_filter);
-    if (hit.is_valid()) {
-        const Vec3d hit_position = hit.position.cast<double>();
-        if (is_valid_anchor(hit_position))
-            return hit_position;
-    }
+    if (auto hit = _raycast_nav_surface_at(camera, screen_position, true); hit.has_value())
+        return *hit;
 
     // Orca: When the cursor is just outside the visible plate, use the point under it on the active
     // plate plane. Using the plate center here would give it a different perspective depth.

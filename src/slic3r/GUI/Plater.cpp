@@ -12945,7 +12945,7 @@ void Plater::priv::set_current_panel(wxPanel* panel, bool no_slice)
 
         // BBS set default view and zoom
         if (first_enter_assemble) {
-            wxGetApp().plater()->get_camera().requires_zoom_to_volumes = true;
+            wxGetApp().plater()->get_camera().request_zoom_to_volumes("Plater::select_view_3D(Assemble)", true);
             first_enter_assemble = false;
         }
 
@@ -16244,7 +16244,7 @@ int Plater::new_project(bool skip_confirm, bool silent, const wxString& project_
     // BBS set default view and zoom
     p->select_view_3D("3D");
     p->select_view("topfront");
-    p->camera.requires_zoom_to_bed = true;
+    p->camera.request_zoom_to_bed("Plater::new_project", true);
     enable_sidebar(!m_only_gcode);
 
     up_to_date(true, false);
@@ -16376,7 +16376,7 @@ void Plater::load_project(wxString const& filename2,
     //p->select_view_3D("3D");
     if (!m_exported_file) {
         p->select_view("topfront");
-        p->camera.requires_zoom_to_plate = REQUIRES_ZOOM_TO_ALL_PLATE;
+        p->camera.request_zoom_to_plate(REQUIRES_ZOOM_TO_ALL_PLATE, "Plater::load_project", true);
         wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
     }
     else {
@@ -18786,9 +18786,9 @@ void Plater::load_gcode(const wxString& filename)
 
     // show results
     p->preview->reload_print(m_only_gcode);
-    //BBS: zoom to bed 0 for gcode preview
-    //p->preview->get_canvas3d()->zoom_to_gcode();
-    p->preview->get_canvas3d()->zoom_to_plate(0);
+    //BBS: zoom to bed 0 for gcode preview (skip auto-zoom if user already navigated manually on reload)
+    const bool gcode_is_new_file = (filename != m_last_loaded_gcode);
+    p->camera.request_zoom_to_plate(0, "Plater::load_gcode", gcode_is_new_file);
 
     if (p->preview->get_canvas3d()->get_gcode_layers_zs().empty()) {
         unload_file_settings();
@@ -23173,9 +23173,12 @@ void Plater::apply_background_progress()
 int Plater::select_plate(int plate_index, bool need_slice)
 {
     int ret;
+    const int prev_plate_index = p->partplate_list.get_curr_plate_index();
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(" %1%: plate %2%, need_slice %3% ")%__LINE__ %plate_index  %need_slice;
     take_snapshot("select partplate!");
     ret = p->partplate_list.select_plate(plate_index);
+    if (!ret && prev_plate_index != plate_index)
+        p->camera.clear_user_navigated("Plater::select_plate");
     if (!ret) {
         if (is_view3D_shown())
             wxGetApp().plater()->canvas3D()->render();
@@ -24103,7 +24106,7 @@ int Plater::add_plate()
 
     // BBS set default view
     //get_camera().select_view("topfront");
-    p->camera.requires_zoom_to_plate = REQUIRES_ZOOM_TO_ALL_PLATE;
+    p->camera.request_zoom_to_plate(REQUIRES_ZOOM_TO_ALL_PLATE, "Plater::add_plate", true);
     return new_plate;
 }
 

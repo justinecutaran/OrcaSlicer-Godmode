@@ -24,6 +24,7 @@
 #endif // ENABLE_CAMERA_STATISTICS
 
 #include <glad/gl.h>
+#include <boost/log/trivial.hpp>
 
 namespace Slic3r {
 namespace GUI {
@@ -100,6 +101,9 @@ void Camera::set_target(const Vec3d& target)
     const Vec3d new_target = target;
     const Vec3d new_displacement = new_target - m_target;
     if (!new_displacement.isApprox(Vec3d::Zero())) {
+        BOOST_LOG_TRIVIAL(debug) << "Camera::set_target old=(" << m_target.x() << "," << m_target.y() << "," << m_target.z()
+                                 << ") new=(" << new_target.x() << "," << new_target.y() << "," << new_target.z()
+                                 << ") dist=" << m_distance << " zoom=" << m_zoom;
         m_target = new_target;
         m_view_matrix.translate(-new_displacement);
     }
@@ -437,6 +441,93 @@ void Camera::debug_render() const
 }
 #endif // ENABLE_CAMERA_STATISTICS
 
+void Camera::sync_target_to_pivot(const Vec3d& pivot)
+{
+    const SyncTargetResult synced = compute_synced_target_for_pivot(
+        get_position(),
+        get_dir_forward(),
+        m_distance,
+        m_zoom,
+        m_type == EType::Perspective,
+        min_zoom(),
+        max_zoom(),
+        pivot);
+    m_distance = synced.distance;
+    m_zoom     = synced.zoom;
+    update_target();
+    update_zenit();
+}
+
+void Camera::mark_user_navigated()
+{
+    m_user_navigated_since_auto_zoom = true;
+}
+
+void Camera::clear_user_navigated(const char* caller_tag)
+{
+    if (m_user_navigated_since_auto_zoom) {
+        BOOST_LOG_TRIVIAL(debug) << "Camera::clear_user_navigated caller="
+                                 << (caller_tag ? caller_tag : "unknown");
+    }
+    m_user_navigated_since_auto_zoom = false;
+}
+
+void Camera::request_zoom_to_bed(const char* caller_tag, bool is_explicit)
+{
+    BOOST_LOG_TRIVIAL(debug) << "Camera::request_zoom_to_bed caller="
+                             << (caller_tag ? caller_tag : "unknown")
+                             << " explicit=" << is_explicit
+                             << " user_navigated=" << m_user_navigated_since_auto_zoom;
+    requires_zoom_to_bed = true;
+    m_pending_auto_zoom_is_explicit = m_pending_auto_zoom_is_explicit || is_explicit;
+    m_pending_auto_zoom_caller = caller_tag ? caller_tag : "unknown";
+    if (is_explicit)
+        m_user_navigated_since_auto_zoom = false;
+}
+
+void Camera::request_zoom_to_plate(int plate_idx, const char* caller_tag, bool is_explicit)
+{
+    BOOST_LOG_TRIVIAL(debug) << "Camera::request_zoom_to_plate plate=" << plate_idx
+                             << " caller=" << (caller_tag ? caller_tag : "unknown")
+                             << " explicit=" << is_explicit
+                             << " user_navigated=" << m_user_navigated_since_auto_zoom;
+    requires_zoom_to_plate = plate_idx;
+    m_pending_auto_zoom_is_explicit = m_pending_auto_zoom_is_explicit || is_explicit;
+    m_pending_auto_zoom_caller = caller_tag ? caller_tag : "unknown";
+    if (is_explicit)
+        m_user_navigated_since_auto_zoom = false;
+}
+
+void Camera::request_zoom_to_volumes(const char* caller_tag, bool is_explicit)
+{
+    BOOST_LOG_TRIVIAL(debug) << "Camera::request_zoom_to_volumes caller="
+                             << (caller_tag ? caller_tag : "unknown")
+                             << " explicit=" << is_explicit
+                             << " user_navigated=" << m_user_navigated_since_auto_zoom;
+    requires_zoom_to_volumes = true;
+    m_pending_auto_zoom_is_explicit = m_pending_auto_zoom_is_explicit || is_explicit;
+    m_pending_auto_zoom_caller = caller_tag ? caller_tag : "unknown";
+    if (is_explicit)
+        m_user_navigated_since_auto_zoom = false;
+}
+
+bool Camera::consume_pending_auto_zoom_explicit()
+{
+    const bool v = m_pending_auto_zoom_is_explicit;
+    m_pending_auto_zoom_is_explicit = false;
+    return v;
+}
+
+bool Camera::should_skip_automatic_zoom(const AutoZoomSceneSignature& current_scene, bool is_explicit) const
+{
+    return should_skip_auto_zoom(m_user_navigated_since_auto_zoom, is_explicit, m_last_auto_zoom_scene, current_scene);
+}
+
+void Camera::record_auto_zoom_scene(const AutoZoomSceneSignature& scene)
+{
+    m_last_auto_zoom_scene = scene;
+}
+
 void Camera::rotate_on_sphere_with_target(double delta_azimut_rad, double delta_zenit_rad, bool apply_limits, Vec3d target)
 {
     m_zenit += Geometry::rad2deg(delta_zenit_rad);
@@ -456,6 +547,7 @@ void Camera::rotate_on_sphere_with_target(double delta_azimut_rad, double delta_
     m_view_rotation *= rot_z * Eigen::AngleAxisd(delta_zenit_rad, rot_z.inverse() * get_dir_right());
     m_view_rotation.normalize();
     m_view_matrix.fromPositionOrientationScale(m_view_rotation * (-target) + translation, m_view_rotation, Vec3d(1., 1., 1.));
+    sync_target_to_pivot(target);
 }
 
 
@@ -490,7 +582,7 @@ void Camera::rotate_local_with_target(const Vec3d& rotation_rad, Vec3d target)
         m_view_rotation *= Eigen::Quaterniond(Eigen::AngleAxisd(angle, axis));
         m_view_rotation.normalize();
 	    m_view_matrix.fromPositionOrientationScale(m_view_rotation * (-target) + translation, m_view_rotation, Vec3d(1., 1., 1.));
-	    update_zenit();
+	    sync_target_to_pivot(target);
 	}
 }
 
@@ -689,6 +781,7 @@ void Camera::set_distance(double distance)
 void Camera::load_camera_view(Camera& cam)
 {
     m_target = cam.get_target();
+    m_distance = cam.get_distance();
     m_zoom = cam.get_zoom();
     m_scene_box = cam.get_scene_box();
     m_viewport = cam.get_viewport();
@@ -697,10 +790,14 @@ void Camera::load_camera_view(Camera& cam)
     m_view_rotation = cam.get_view_rotation();
     m_frustrum_zs = cam.get_z_range();
     m_zenit = cam.get_zenit();
+    m_user_navigated_since_auto_zoom = cam.m_user_navigated_since_auto_zoom;
+    m_last_auto_zoom_scene = cam.m_last_auto_zoom_scene;
 }
 
 void Camera::look_at(const Vec3d& position, const Vec3d& target, const Vec3d& up)
 {
+    BOOST_LOG_TRIVIAL(debug) << "Camera::look_at pos=(" << position.x() << "," << position.y() << "," << position.z()
+                             << ") target=(" << target.x() << "," << target.y() << "," << target.z() << ")";
     const Vec3d unit_z = (position - target).normalized();
     const Vec3d unit_x = up.cross(unit_z).normalized();
     const Vec3d unit_y = unit_z.cross(unit_x).normalized();

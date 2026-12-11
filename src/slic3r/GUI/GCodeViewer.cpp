@@ -17,6 +17,7 @@
 #include "Shortcuts.hpp"
 #include "Plater.hpp"
 #include "Camera.hpp"
+#include "CameraUtils.hpp"
 #include "I18N.hpp"
 #include "format.hpp"
 #include "GUI.hpp"
@@ -1644,6 +1645,9 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     // send data to the viewer
     m_viewer.reset_default_extrusion_roles_colors();
     m_viewer.load(std::move(data));
+    ++m_pick_data_generation;
+    m_pick_cache.valid = false;
+    m_pick_cache.grid.clear();
 
     // Belt printers: libvgcode labels a layer with the height of its toolpaths, which
     // on a tilted layer is wherever its last extrusion happened to end, and the layer
@@ -1914,6 +1918,9 @@ void GCodeViewer::load_as_preview(libvgcode::GCodeInputData&& data)
     m_viewer.set_extrusion_role_color(libvgcode::EGCodeExtrusionRole::SolidInfill,              { 255, 127, 127 });
     m_viewer.set_extrusion_role_color(libvgcode::EGCodeExtrusionRole::WipeTower,                { 127, 255, 127 });
     m_viewer.load(std::move(data));
+    ++m_pick_data_generation;
+    m_pick_cache.valid = false;
+    m_pick_cache.grid.clear();
 
     const libvgcode::AABox bbox = m_viewer.get_extrusion_bounding_box();
     const BoundingBoxf3 paths_bounding_box(libvgcode::convert(bbox[0]).cast<double>(), libvgcode::convert(bbox[1]).cast<double>());
@@ -1946,6 +1953,9 @@ void GCodeViewer::reset()
     m_only_gcode_in_preview = false;
 
     m_viewer.reset();
+    ++m_pick_data_generation;
+    m_pick_cache.valid = false;
+    m_pick_cache.grid.clear();
 
     m_paths_bounding_box = BoundingBoxf3();
     m_max_bounding_box = BoundingBoxf3();
@@ -5816,6 +5826,119 @@ void GCodeViewer::pop_combo_style()
 void GCodeViewer::render_slider(int canvas_width, int canvas_height) {
     m_moves_slider->render(canvas_width, canvas_height);
     m_layers_slider->render(canvas_width, canvas_height);
+}
+
+BoundingBoxf3 GCodeViewer::get_visible_paths_bounding_box() const
+{
+    BoundingBoxf3 box = m_paths_bounding_box;
+    if (!box.defined || !has_data())
+        return box;
+
+    const std::vector<float> layer_zs = m_viewer.get_layers_zs();
+    const auto&              z_range  = m_viewer.get_layers_view_range();
+    if (!layer_zs.empty() && z_range[0] <= z_range[1] && z_range[1] < layer_zs.size()) {
+        const double max_z = double(layer_zs[z_range[1]]);
+        const double min_z = (z_range[0] == 0)
+            ? box.min.z()
+            : std::max(box.min.z(), double(layer_zs[z_range[0] - 1]));
+        box.min.z() = std::clamp(min_z, box.min.z(), box.max.z());
+        box.max.z() = std::clamp(max_z, box.min.z(), box.max.z());
+    }
+    return box;
+}
+
+std::optional<Vec3d> GCodeViewer::pick_visible_toolpath_point(
+    const Vec2d&  screen_pos,
+    const Camera& camera,
+    double        tolerance_px) const
+{
+    if (!has_data())
+        return std::nullopt;
+
+    const size_t total_verts = m_viewer.get_vertices_count();
+    if (total_verts < 2)
+        return std::nullopt;
+
+    const libvgcode::Interval visible_range = m_viewer.get_view_visible_range();
+    const size_t              min_v         = std::min(visible_range[0], total_verts - 1);
+    const size_t              max_v         = std::min(visible_range[1], total_verts - 1);
+    if (max_v <= min_v)
+        return std::nullopt;
+
+    uint64_t roles_mask = 0;
+    for (size_t r = 0; r < libvgcode::GCODE_EXTRUSION_ROLES_COUNT && r < 64; ++r) {
+        if (m_viewer.is_extrusion_role_visible(static_cast<libvgcode::EGCodeExtrusionRole>(r)))
+            roles_mask |= (uint64_t(1) << r);
+    }
+    const bool travels_visible = m_viewer.is_option_visible(libvgcode::EOptionType::Travels);
+
+    // Lazily rebuild spatial pick grid only when G-code data, layer/move slider range,
+    // or role/travel visibility actually changed.
+    if (!m_pick_cache.valid ||
+        m_pick_cache.generation != m_pick_data_generation ||
+        m_pick_cache.visible_range[0] != min_v ||
+        m_pick_cache.visible_range[1] != max_v ||
+        m_pick_cache.roles_mask != roles_mask ||
+        m_pick_cache.travels_visible != travels_visible)
+    {
+        auto is_valid_pos = [](const libvgcode::Vec3& p) {
+            return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) &&
+                   std::abs(p[0]) < 1.0e6f && std::abs(p[1]) < 1.0e6f && std::abs(p[2]) < 1.0e6f;
+        };
+
+        std::vector<ToolpathSegment3D> segs;
+        segs.reserve(std::min<size_t>(max_v - min_v, 500000));
+
+        const libvgcode::PathVertex* prev = &m_viewer.get_vertex_at(min_v);
+        for (size_t i = min_v + 1; i <= max_v; ++i) {
+            const libvgcode::PathVertex& curr = m_viewer.get_vertex_at(i);
+            const bool is_line_seg = (curr.type == prev->type) &&
+                                     (prev->type != libvgcode::EMoveType::Seam) &&
+                                     (curr.position != prev->position) &&
+                                     is_valid_pos(prev->position) &&
+                                     is_valid_pos(curr.position);
+            if (is_line_seg) {
+                const bool extrude_vis = curr.is_extrusion() && m_viewer.is_extrusion_role_visible(curr.role);
+                const bool travel_vis  = travels_visible && curr.is_travel();
+                if (extrude_vis || travel_vis) {
+                    ToolpathSegment3D seg;
+                    seg.p0         = Vec3f(prev->position[0], prev->position[1], prev->position[2]);
+                    seg.p1         = Vec3f(curr.position[0], curr.position[1], curr.position[2]);
+                    seg.half_width = extrude_vis ? std::max(0.1f, 0.5f * curr.width) : 0.1f;
+                    seg.layer_id   = curr.layer_id;
+                    seg.is_travel  = travel_vis;
+                    segs.push_back(seg);
+                }
+            }
+            prev = &curr;
+        }
+
+        m_pick_cache.grid.build(std::move(segs));
+        m_pick_cache.generation      = m_pick_data_generation;
+        m_pick_cache.visible_range   = { min_v, max_v };
+        m_pick_cache.roles_mask      = roles_mask;
+        m_pick_cache.travels_visible = travels_visible;
+        m_pick_cache.valid           = true;
+    }
+
+    if (m_pick_cache.grid.empty())
+        return std::nullopt;
+
+    Vec3d ray_o, ray_d;
+    CameraUtils::ray_from_screen_pos(camera, screen_pos, ray_o, ray_d);
+    if (!ray_o.allFinite() || !ray_d.allFinite())
+        return std::nullopt;
+
+    const bool has_clip = (m_clipping_plane[0] != 0.0f || m_clipping_plane[1] != 0.0f || m_clipping_plane[2] != 0.0f);
+    return m_pick_cache.grid.pick(
+        ray_o,
+        ray_d,
+        screen_pos,
+        camera.get_view_matrix(),
+        camera.get_projection_matrix(),
+        camera.get_viewport(),
+        tolerance_px,
+        has_clip ? &m_clipping_plane : nullptr);
 }
 
 } // namespace GUI

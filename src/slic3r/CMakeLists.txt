@@ -91,6 +91,7 @@ set(SLIC3R_GUI_SOURCES
     GUI/Camera.hpp
     GUI/CameraControlConfig.cpp
     GUI/CameraControlConfig.hpp
+    GUI/CameraNavigationMath.hpp
     GUI/CameraPopup.cpp
     GUI/CameraPopup.hpp
     GUI/CameraUtils.cpp

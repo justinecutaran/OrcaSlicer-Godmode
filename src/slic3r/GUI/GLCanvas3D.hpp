@@ -1526,6 +1526,8 @@ private:
     BoundingBoxf3 _max_bounding_box(bool include_gizmos, bool include_bed_model, bool include_plates) const;
 
     void _zoom_to_box(const BoundingBoxf3& box, double margin_factor = DefaultCameraZoomToBoxMarginFactor);
+    AutoZoomSceneSignature _compute_auto_zoom_scene_signature() const;
+    std::optional<Vec3d> _raycast_nav_surface_at(const Camera& camera, const Vec2d& screen_pos, bool include_bed) const;
     void _update_camera_zoom(double zoom);
 
     void _refresh_if_shown_on_screen(bool scene_dirty = true);
