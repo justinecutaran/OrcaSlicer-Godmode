@@ -4,6 +4,7 @@
 #include "CalibUtils.hpp"
 #include "Flashforge.hpp"
 #include "libslic3r/Config.hpp"
+#include "libslic3r/Support/StabilityButtress.hpp"
 #include "libslic3r_version.h"
 
 #include <boost/assert/source_location.hpp>
@@ -9545,6 +9546,12 @@ std::vector<size_t> Plater::priv::load_files(const std::vector<fs::path>& input_
                             error_message += _u8L("Please correct them in the Param tabs");
                             notify_manager->bbl_show_3mf_warn_notification(error_message);
                         }
+                        if (FFFSupport::has_legacy_vertical_stability_without_lines(model, config)) {
+                            q->get_notification_manager()->push_notification(
+                                NotificationType::CustomNotification,
+                                NotificationManager::NotificationLevel::WarningNotificationLevel,
+                                _u8L("Automatic vertical stability buttresses were replaced by placed vertical supports. Use the Vertical support tool to place buttress lines."));
+                        }
                     }
                     // BambuStudio projects routinely carry values Orca replaces; log them rather than showing a dialog on every open.
                     if (is_bambu_studio_project)
@@ -10734,6 +10741,8 @@ void Plater::priv::selection_changed()
     } else {
         view3D->render();
     }
+    if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
+        print_tab->update_changed_ui();
 }
 
 void Plater::priv::object_list_changed()
@@ -10758,6 +10767,8 @@ void Plater::priv::object_list_changed()
     main_frame->update_slice_print_status(MainFrame::eEventObjectUpdate, can_slice);
 
     wxGetApp().params_panel()->notify_object_config_changed();
+    if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
+        print_tab->update_changed_ui();
 
     q->mark_plate_toolbar_image_dirty();
 }
@@ -15646,6 +15657,8 @@ void Plater::priv::update_after_undo_redo(const UndoRedo::Snapshot& snapshot, bo
         this->view3D->get_canvas3d()->get_gizmos_manager().update_after_undo_redo(snapshot);
 
     wxGetApp().obj_list()->update_after_undo_redo();
+    if (Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT))
+        print_tab->update_changed_ui();
 
     if (wxGetApp().get_mode() == comSimple && model_has_advanced_features(this->model)) {
         // If the user jumped to a snapshot that require user interface with advanced features, switch to the advanced mode without asking.

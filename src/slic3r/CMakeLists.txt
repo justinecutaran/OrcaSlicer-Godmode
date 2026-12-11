@@ -197,6 +197,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Gizmos/GLGizmoEmboss.hpp
     GUI/Gizmos/GLGizmoFdmSupports.cpp
     GUI/Gizmos/GLGizmoFdmSupports.hpp
+    GUI/Gizmos/GLGizmoVerticalSupport.cpp
+    GUI/Gizmos/GLGizmoVerticalSupport.hpp
     GUI/Gizmos/GLGizmoFlatten.cpp
     GUI/Gizmos/GLGizmoFlatten.hpp
     GUI/Gizmos/GLGizmoFuzzySkin.cpp

@@ -1281,6 +1281,7 @@ ModelObject& ModelObject::assign_copy(const ModelObject &rhs)
     this->sla_points_status           = rhs.sla_points_status;
     this->sla_drain_holes             = rhs.sla_drain_holes;
     this->brim_points                 = rhs.brim_points;
+    this->buttress_lines              = rhs.buttress_lines;
     this->layer_config_ranges         = rhs.layer_config_ranges;
     this->layer_height_profile        = rhs.layer_height_profile;
     this->printable                   = rhs.printable;
@@ -1322,6 +1323,7 @@ ModelObject& ModelObject::assign_copy(ModelObject &&rhs)
     this->sla_points_status           = std::move(rhs.sla_points_status);
     this->sla_drain_holes             = std::move(rhs.sla_drain_holes);
     this->brim_points                 = std::move(rhs.brim_points);
+    this->buttress_lines              = std::move(rhs.buttress_lines);
     this->layer_config_ranges         = std::move(rhs.layer_config_ranges);
     this->layer_height_profile        = std::move(rhs.layer_height_profile);
     this->printable                   = std::move(rhs.printable);
@@ -1940,6 +1942,9 @@ void ModelObject::translate(double x, double y, double z)
     for (ModelVolume *v : this->volumes) {
         v->translate(x, y, z);
     }
+    const Vec3d delta(x, y, z);
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.translate(delta);
 
     if (m_bounding_box_approx_valid)
         m_bounding_box_approx.translate(x, y, z);
@@ -1952,6 +1957,8 @@ void ModelObject::scale(const Vec3d &versor)
     for (ModelVolume *v : this->volumes) {
         v->scale(versor);
     }
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.scale(versor);
     this->invalidate_bounding_box();
 }
 
@@ -1960,6 +1967,8 @@ void ModelObject::rotate(double angle, Axis axis)
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.rotate(angle, axis);
     center_around_origin();
     this->invalidate_bounding_box();
 }
@@ -1969,6 +1978,8 @@ void ModelObject::rotate(double angle, const Vec3d& axis)
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.rotate(angle, axis);
 
     //BBS update assemble transformation when modify volume rotation
     for (int i = 0; i < instances.size(); i++) {
@@ -1984,6 +1995,8 @@ void ModelObject::mirror(Axis axis)
     for (ModelVolume *v : this->volumes) {
         v->mirror(axis);
     }
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.mirror(axis);
     this->invalidate_bounding_box();
 }
 
@@ -1994,6 +2007,9 @@ void ModelObject::scale_mesh_after_creation(const float scale)
         v->scale_geometry_after_creation(scale);
         v->set_offset(Vec3d(scale, scale, scale).cwiseProduct(v->get_offset()));
     }
+    const Vec3d versor(scale, scale, scale);
+    for (VerticalButtressLine &line : this->buttress_lines)
+        line.scale(versor);
     this->invalidate_bounding_box();
 }
 
@@ -2011,6 +2027,7 @@ void ModelObject::convert_units(ModelObjectPtrs& new_objects, ConversionType con
     new_object->sla_drain_holes.clear();
     new_object->sla_points_status = sla::PointsStatus::NoPoints;
     new_object->brim_points.clear();
+    new_object->buttress_lines.clear();
     new_object->clear_volumes();
     new_object->input_file.clear();
 
@@ -2381,6 +2398,7 @@ ModelObjectPtrs ModelObject::merge_volumes(std::vector<int>& vol_indeces)
     upper->sla_drain_holes.clear();
     upper->sla_points_status = sla::PointsStatus::NoPoints;
     upper->brim_points.clear();
+    upper->buttress_lines.clear();
     upper->clear_volumes();
     upper->input_file.clear();
 
@@ -2483,6 +2501,12 @@ void ModelObject::bake_xy_rotation_into_meshes(size_t instance_idx)
         model_volume->set_offset(volume_offset_correction * volume_trafo.get_offset());
         // reset the source to disable reload from disk
         model_volume->source = ModelVolume::Source();
+    }
+
+    for (VerticalButtressLine &line : this->buttress_lines) {
+        Transform3d line_trsf = Transform3d::Identity();
+        line_trsf.linear() = mesh_trafo_3x3;
+        line.transform(line_trsf);
     }
 
     this->invalidate_bounding_box();
@@ -4303,6 +4327,17 @@ bool model_brim_points_data_changed(const ModelObject& mo, const ModelObject& mo
         return true;
     for (size_t i = 0; i < mo.brim_points.size(); ++i) {
         if (mo.brim_points[i] != mo_new.brim_points[i])
+            return true;
+    }
+    return false;
+}
+
+bool model_buttress_lines_data_changed(const ModelObject& mo, const ModelObject& mo_new)
+{
+    if (mo.buttress_lines.size() != mo_new.buttress_lines.size())
+        return true;
+    for (size_t i = 0; i < mo.buttress_lines.size(); ++i) {
+        if (mo.buttress_lines[i] != mo_new.buttress_lines[i])
             return true;
     }
     return false;

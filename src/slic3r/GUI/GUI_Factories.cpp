@@ -130,7 +130,14 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"tree_support_bp_diameter","",51},{"tree_support_min_height_to_model","",52},{"tree_support_max_diameter_increase_to_model","",53},
                     {"support_bridge_override","",54},{"support_bridge_pattern","",55},{"support_bridge_line_spacing","",56},
                     {"support_bridge_zigzag_amplitude","",57},{"support_bridge_interface_spacing","",58},
-                    {"support_bridge_rib_spacing","",59},{"support_bridge_rib_width","",60},{"support_bridge_rib_min_span","",61}
+                    {"support_bridge_rib_spacing","",59},{"support_bridge_rib_width","",60},{"support_bridge_rib_min_span","",61},
+                    {"support_stability_buttress_width","",62},{"support_stability_top_width","",63},{"support_stability_taper","",64},
+                    {"support_stability_height_ratio","",65},{"support_stability_extend","",66},{"support_stability_thickness","",67},
+                    {"support_stability_standoff","",68},{"support_stability_inset","",69},{"support_stability_min_reach","",70},
+                    {"support_stability_base_boost","",71},{"support_stability_base_boost_height","",72},
+                    {"support_stability_connector_lines","",73},{"support_stability_connector_spacing","",74},
+                    {"support_stability_connector_width","",75},{"support_stability_connector_gap","",76},
+                    {"support_stability_connector_interval","",77}
                     }},
     { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
                   }}

@@ -3453,10 +3453,6 @@ void TabPrint::build()
         optgroup->append_single_option_line("support_on_build_plate_only", "support_settings_support#on-build-plate-only");
         optgroup->append_single_option_line("support_critical_regions_only", "support_settings_support#support-critical-regions-only");
         optgroup->append_single_option_line("support_remove_small_overhang", "support_settings_support#ignore-small-overhangs");
-        optgroup->append_single_option_line("support_vertical_stability", "support_settings_support#vertical-stability");
-        optgroup->append_single_option_line("support_stability_min_aspect_ratio", "support_settings_support#vertical-stability");
-        optgroup->append_single_option_line("support_stability_height_ratio", "support_settings_support#vertical-stability");
-        optgroup->append_single_option_line("support_stability_buttress_width", "support_settings_support#vertical-stability");
         optgroup->append_single_option_line("combine_overlapping_supports", "support_settings_support#combine-overlapping-supports");
         //optgroup->append_single_option_line("enforce_support_layers", "support_settings_support");
 
@@ -3547,6 +3543,24 @@ void TabPrint::build()
         optgroup->append_single_option_line("support_bridge_rib_spacing", "support_settings_advanced");
         optgroup->append_single_option_line("support_bridge_rib_width", "support_settings_advanced");
         optgroup->append_single_option_line("support_bridge_rib_min_span", "support_settings_advanced");
+
+        optgroup = page->new_optgroup(L("Vertical support"), L"param_support");
+        optgroup->append_single_option_line("support_stability_buttress_width", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_top_width", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_taper", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_height_ratio", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_extend", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_thickness", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_standoff", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_inset", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_min_reach", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_base_boost", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_base_boost_height", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_connector_lines", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_connector_spacing", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_connector_width", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_connector_gap", "support_settings_support#vertical-stability");
+        optgroup->append_single_option_line("support_stability_connector_interval", "support_settings_support#vertical-stability");
 
     page = add_options_page(L("Multimaterial"), "custom-gcode_multi_material"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Prime tower"), L"param_tower");
@@ -10891,7 +10905,40 @@ ConfigManipulation Tab::get_config_manipulation()
         return on_value_change(opt_key, value);
     };
 
-    return ConfigManipulation(load_config, cb_toggle_field, cb_toggle_line, cb_value_change, nullptr, this, cb_set_option_label);
+    auto cb_has_vertical_buttresses = [this]() -> bool {
+        Plater *plater = wxGetApp().plater();
+        if (!plater)
+            return false;
+        const Model &model = plater->model();
+        if (dynamic_cast<const TabPrintObject*>(this) || dynamic_cast<const TabPrintPart*>(this) || dynamic_cast<const TabPrintLayer*>(this)) {
+            const Selection &sel = plater->get_selection();
+            if (sel.is_empty())
+                return false;
+            const int obj_idx = sel.get_object_idx();
+            if (obj_idx >= 0 && size_t(obj_idx) < model.objects.size() && model.objects[obj_idx] != nullptr)
+                return model.objects[obj_idx]->has_buttress_lines();
+            for (const auto &[idx, _] : sel.get_content()) {
+                if (idx >= 0 && size_t(idx) < model.objects.size() && model.objects[idx] != nullptr && model.objects[idx]->has_buttress_lines())
+                    return true;
+            }
+            return false;
+        }
+        if (PartPlate *plate = plater->get_partplate_list().get_curr_plate()) {
+            const ModelObjectPtrs plate_objs = plate->get_objects_on_this_plate();
+            for (const ModelObject *mo : plate_objs) {
+                if (mo != nullptr && mo->has_buttress_lines())
+                    return true;
+            }
+            return false;
+        }
+        for (const ModelObject *mo : model.objects) {
+            if (mo != nullptr && mo->has_buttress_lines())
+                return true;
+        }
+        return false;
+    };
+
+    return ConfigManipulation(load_config, cb_toggle_field, cb_toggle_line, cb_value_change, nullptr, this, cb_set_option_label, cb_has_vertical_buttresses);
 }
 
 

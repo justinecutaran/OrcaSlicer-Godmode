@@ -45,6 +45,7 @@ private:
     std::function<void(const std::string &, const wxString &, int opt_index)> cb_set_option_label = nullptr;
     // callback to propagation of changed value, if needed
     std::function<void(const std::string&, const boost::any&)>  cb_value_change = nullptr;
+    std::function<bool()>                                       cb_has_vertical_buttresses = nullptr;
     //BBS: change local config to const DynamicPrintConfig
     const DynamicPrintConfig* local_config = nullptr;
     //ModelConfig* local_config = nullptr;
@@ -60,12 +61,14 @@ public:
         //BBS: change local config to DynamicPrintConfig
         const DynamicPrintConfig* local_config = nullptr,
         wxWindow* msg_dlg_parent  = nullptr,
-        std::function<void(const std::string &, const wxString &, int opt_index)> cb_set_option_label = nullptr) :
+        std::function<void(const std::string &, const wxString &, int opt_index)> cb_set_option_label = nullptr,
+        std::function<bool()> cb_has_vertical_buttresses = nullptr) :
         load_config(load_config),
         cb_toggle_field(cb_toggle_field),
         cb_toggle_line(cb_toggle_line),
         cb_set_option_label(cb_set_option_label),
         cb_value_change(cb_value_change),
+        cb_has_vertical_buttresses(cb_has_vertical_buttresses),
         m_msg_dlg_parent(msg_dlg_parent),
         local_config(local_config) {}
     ConfigManipulation() {}
@@ -76,7 +79,10 @@ public:
         cb_toggle_line = nullptr;
         cb_set_option_label = nullptr;
         cb_value_change = nullptr;
+        cb_has_vertical_buttresses = nullptr;
     }
+
+    void    set_has_vertical_buttresses_callback(std::function<bool()> cb) { cb_has_vertical_buttresses = std::move(cb); }
 
     bool    is_applying() const;
 

@@ -97,6 +97,7 @@ set(lisbslic3r_sources
     Brim.cpp
     BrimEarsPoint.hpp
     Brim.hpp
+    VerticalButtressLine.hpp
     BuildVolume.cpp
     BuildVolume.hpp
     calib.cpp

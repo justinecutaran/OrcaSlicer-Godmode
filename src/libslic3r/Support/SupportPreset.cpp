@@ -52,6 +52,8 @@ bool starts_with(const std::string &s, const char *prefix)
 bool is_support_geometry_key(const std::string &key)
 {
     if (key == "enable_support" ||
+        key == "support_vertical_stability" ||
+        starts_with(key, "support_stability_") ||
         key == "support_process_preset" ||
         key == "support_process_preset_scope" ||
         key == "support_acceleration" ||
@@ -275,6 +277,22 @@ const std::vector<std::string>& support_affecting_keys()
             "support_interface_acceleration",
             "support_max_volumetric_speed",
             "dont_slow_down_support",
+            "support_stability_height_ratio",
+            "support_stability_buttress_width",
+            "support_stability_top_width",
+            "support_stability_taper",
+            "support_stability_extend",
+            "support_stability_thickness",
+            "support_stability_standoff",
+            "support_stability_inset",
+            "support_stability_min_reach",
+            "support_stability_base_boost",
+            "support_stability_base_boost_height",
+            "support_stability_connector_lines",
+            "support_stability_connector_spacing",
+            "support_stability_connector_width",
+            "support_stability_connector_gap",
+            "support_stability_connector_interval",
         };
         auto append_unique = [&out](const std::vector<std::string> &src) {
             for (const std::string &k : src)

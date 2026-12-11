@@ -15,6 +15,7 @@
 #include "slic3r/GUI/Gizmos/GLGizmoFlatten.hpp"
 //#include "slic3r/GUI/Gizmos/GLGizmoSlaSupports.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoFdmSupports.hpp"
+#include "slic3r/GUI/Gizmos/GLGizmoVerticalSupport.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoFuzzySkin.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoBrimEars.hpp"
 #include "slic3r/GUI/Gizmos/GLGizmoCut.hpp"
@@ -181,6 +182,9 @@ void GLGizmosManager::switch_gizmos_icon_filename()
         case(EType::FdmSupports):
             gizmo->set_icon_filename(m_is_dark ? "toolbar_support_dark.svg" : "toolbar_support.svg");
             break;
+        case(EType::VerticalSupport):
+            gizmo->set_icon_filename(m_is_dark ? "toolbar_vertical_support_dark.svg" : "toolbar_vertical_support.svg");
+            break;
         case(EType::Seam):
             gizmo->set_icon_filename(m_is_dark ? "toolbar_seam_dark.svg" : "toolbar_seam.svg");
             break;
@@ -246,6 +250,7 @@ bool GLGizmosManager::init()
     m_gizmos.emplace_back(new GLGizmoCut3D(m_parent, m_is_dark ? "toolbar_cut_dark.svg" : "toolbar_cut.svg", EType::Cut));
     m_gizmos.emplace_back(new GLGizmoMeshBoolean(m_parent, m_is_dark ? "toolbar_meshboolean_dark.svg" : "toolbar_meshboolean.svg", EType::MeshBoolean));
     m_gizmos.emplace_back(new GLGizmoFdmSupports(m_parent, m_is_dark ? "toolbar_support_dark.svg" : "toolbar_support.svg", EType::FdmSupports));
+    m_gizmos.emplace_back(new GLGizmoVerticalSupport(m_parent, m_is_dark ? "toolbar_vertical_support_dark.svg" : "toolbar_vertical_support.svg", EType::VerticalSupport));
     m_gizmos.emplace_back(new GLGizmoSeam(m_parent, m_is_dark ? "toolbar_seam_dark.svg" : "toolbar_seam.svg", EType::Seam));
     m_gizmos.emplace_back(new GLGizmoFuzzySkin(m_parent, m_is_dark ? "toolbar_fuzzy_skin_paint_dark.svg" : "toolbar_fuzzy_skin_paint.svg", EType::FuzzySkin));
     m_gizmos.emplace_back(new GLGizmoMmuSegmentation(m_parent, m_is_dark ? "mmu_segmentation_dark.svg" : "mmu_segmentation.svg", EType::MmSegmentation));
@@ -500,7 +505,7 @@ void GLGizmosManager::set_hover_id(int id)
 
 void GLGizmosManager::update_section_view()
 {
-    if (m_current != FdmSupports && m_current != Seam && m_current != MmSegmentation && m_current != FuzzySkin && m_current != BrimEars)
+    if (m_current != FdmSupports && m_current != VerticalSupport && m_current != Seam && m_current != MmSegmentation && m_current != FuzzySkin && m_current != BrimEars)
         return;
 
     CommonGizmosDataObjects::ObjectClipper* clipper = m_common_gizmos_data ? m_common_gizmos_data->object_clipper() : nullptr;
@@ -595,6 +600,8 @@ bool GLGizmosManager::gizmo_event(SLAGizmoEventType action, const Vec2d& mouse_p
         return dynamic_cast<GLGizmoHollow*>(m_gizmos[Hollow].get())->gizmo_event(action, mouse_position, shift_down, alt_down, control_down);
     else*/ if (m_current == FdmSupports)
         return dynamic_cast<GLGizmoFdmSupports*>(m_gizmos[FdmSupports].get())->gizmo_event(action, mouse_position, shift_down, alt_down, control_down);
+    else if (m_current == VerticalSupport)
+        return dynamic_cast<GLGizmoVerticalSupport*>(m_gizmos[VerticalSupport].get())->gizmo_event(action, mouse_position, shift_down, alt_down, control_down);
     else if (m_current == Seam)
         return dynamic_cast<GLGizmoSeam*>(m_gizmos[Seam].get())->gizmo_event(action, mouse_position, shift_down, alt_down, control_down);
     else if (m_current == MmSegmentation)
@@ -1118,6 +1125,10 @@ bool GLGizmosManager::on_key(wxKeyEvent& evt)
             else if (keyCode == WXK_SHIFT)
                 gizmo_event(SLAGizmoEventType::ShiftDown, Vec2d::Zero(), evt.ShiftDown(), evt.AltDown(), evt.CmdDown());
         }
+        else if (m_current == VerticalSupport) {
+            if (keyCode == WXK_DELETE || keyCode == WXK_BACK)
+                processed = gizmo_event(SLAGizmoEventType::Delete);
+        }
 
         if (!processed) {
             if (auto painter = dynamic_cast<GLGizmoPainterBase*>(get_current()); painter != nullptr) {
@@ -1527,6 +1538,9 @@ bool GLGizmosManager::is_in_editing_mode(bool error_notification) const
     } else*/ if (m_current == BrimEars) {
         dynamic_cast<GLGizmoBrimEars *>(get_current())->update_model_object();
         return false;
+    } else if (m_current == VerticalSupport) {
+        dynamic_cast<GLGizmoVerticalSupport *>(get_current())->update_model_object();
+        return false;
     } else {
         return false;
     }
@@ -1558,6 +1572,8 @@ std::string get_name_from_gizmo_etype(GLGizmosManager::EType type)
         return "MeshBoolean";
     case GLGizmosManager::EType::FdmSupports:
         return "FdmSupports";
+    case GLGizmosManager::EType::VerticalSupport:
+        return "VerticalSupport";
     case GLGizmosManager::EType::Seam:
         return "Seam";
     case GLGizmosManager::EType::Emboss:

@@ -493,6 +493,12 @@ static t_config_enum_values s_keys_map_SupportBridgePattern {
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportBridgePattern)
 
+static t_config_enum_values s_keys_map_SupportStabilityTaper {
+    { "linear",   sstLinear },
+    { "ease_out", sstEaseOut }
+};
+CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(SupportStabilityTaper)
+
 static t_config_enum_values s_keys_map_SupportType{
     { "normal(auto)",   stNormalAuto },
     { "tree(auto)", stTreeAuto },
@@ -8348,40 +8354,181 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("support_vertical_stability", coBool);
-    def->label = L("Vertical stability buttresses");
+    def->label = L("Vertical stability buttresses (deprecated)");
     def->category = L("Support");
-    def->tooltip = L("Automatically generates tapered opposing buttress fins bracing tall, slender, vertically unstable models against wobble and tipping during printing.");
+    def->tooltip = L("Deprecated. Automatic vertical stability buttresses were replaced by placed vertical supports using the Vertical support tool.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("support_stability_min_aspect_ratio", coFloat);
-    def->label = L("Stability min aspect ratio");
+    def->label = L("Stability min aspect ratio (deprecated)");
     def->category = L("Support");
-    def->tooltip = L("Minimum height-to-minimum-width aspect ratio required before vertical stability buttress fins are generated for an object.");
+    def->tooltip = L("Deprecated. Kept for backward compatibility with older project files.");
     def->min = 1.;
     def->max = 20.;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(3.0));
 
     def = this->add("support_stability_height_ratio", coPercent);
-    def->label = L("Stability buttress height");
+    def->label = L("Default height ratio");
     def->category = L("Support");
-    def->tooltip = L("Percentage of total model height braced by the tapered vertical stability buttress fins.");
+    def->tooltip = L("Default percentage of model height used when placing a vertical support with Auto height ratio enabled.");
     def->sidetext = "%";
-    def->min = 20;
-    def->max = 95;
+    def->min = 5;
+    def->max = 100;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(60));
 
     def = this->add("support_stability_buttress_width", coFloat);
-    def->label = L("Stability buttress base width");
+    def->label = L("Base width");
     def->category = L("Support");
-    def->tooltip = L("Outward base footprint width of each stability buttress fin at the build plate (tapers to zero at the top of the buttress).");
+    def->tooltip = L("Outward footprint width of each vertical support buttress column at its bottom Z.");
     def->sidetext = L("mm");
-    def->min = 2.;
-    def->max = 50.;
+    def->min = 0.4;
+    def->max = 200.;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(8.0));
+
+    def = this->add("support_stability_top_width", coFloat);
+    def->label = L("Top width");
+    def->category = L("Support");
+    def->tooltip = L("Outward reach of the vertical support buttress column at its top Z. Set to 0 to taper down to Minimum reach.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 100.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_stability_taper", coEnum);
+    def->label = L("Taper profile");
+    def->category = L("Support");
+    def->tooltip = L("Controls how the buttress width tapers from Base width at the bottom to Top width at the top.");
+    def->enum_keys_map = &ConfigOptionEnum<SupportStabilityTaper>::get_enum_values();
+    def->enum_values.push_back("linear");
+    def->enum_values.push_back("ease_out");
+    def->enum_labels.push_back(L("Linear"));
+    def->enum_labels.push_back(L("Ease out"));
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionEnum<SupportStabilityTaper>(sstLinear));
+
+    def = this->add("support_stability_extend", coFloat);
+    def->label = L("Top extension");
+    def->category = L("Support");
+    def->tooltip = L("Extra vertical height above the placed line's top Z to continue the buttress column.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 50.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_stability_thickness", coFloat);
+    def->label = L("Column thickness");
+    def->category = L("Support");
+    def->tooltip = L("Lateral thickness of each vertical support buttress column.");
+    def->sidetext = L("mm");
+    def->min = 0.4;
+    def->max = 30.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.6));
+
+    def = this->add("support_stability_standoff", coFloat);
+    def->label = L("Wall standoff");
+    def->category = L("Support");
+    def->tooltip = L("XY standoff distance between the main buttress column and the model wall. Set to 0 to inherit Support/object XY distance.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_stability_inset", coFloat);
+    def->label = L("Wall inset");
+    def->category = L("Support");
+    def->tooltip = L("Inward projection depth of the buttress fin before standoff trimming, ensuring clean wall contact on sloped or curved surfaces.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 10.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.5));
+
+    def = this->add("support_stability_min_reach", coFloat);
+    def->label = L("Minimum reach");
+    def->category = L("Support");
+    def->tooltip = L("Minimum outward reach of the buttress column near its top.");
+    def->sidetext = L("mm");
+    def->min = 0.4;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.2));
+
+    def = this->add("support_stability_base_boost", coPercent);
+    def->label = L("Base flare");
+    def->category = L("Support");
+    def->tooltip = L("Extra lateral thickness percentage applied near the bottom of the buttress column to improve build plate adhesion.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(35));
+
+    def = this->add("support_stability_base_boost_height", coPercent);
+    def->label = L("Base flare height");
+    def->category = L("Support");
+    def->tooltip = L("Bottom percentage of the buttress height span over which Base flare tapers out.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(15));
+
+    def = this->add("support_stability_connector_lines", coInt);
+    def->label = L("Connector lines");
+    def->category = L("Support");
+    def->tooltip = L("Number of parallel connector lines bridging between the buttress column and the model wall (0 = disabled, 1-3 lines).");
+    def->min = 0;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("support_stability_connector_spacing", coFloat);
+    def->label = L("Connector spacing");
+    def->category = L("Support");
+    def->tooltip = L("Center-to-center spacing between parallel connector lines when 2 or 3 connector lines are enabled.");
+    def->sidetext = L("mm");
+    def->min = 0.2;
+    def->max = 20.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.5));
+
+    def = this->add("support_stability_connector_width", coFloat);
+    def->label = L("Connector width");
+    def->category = L("Support");
+    def->tooltip = L("Width of each connector line. Set to 0 to use Support line width.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 10.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_stability_connector_gap", coFloat);
+    def->label = L("Connector wall gap");
+    def->category = L("Support");
+    def->tooltip = L("XY gap between connector lines and the model wall. Default 0 creates direct zero-gap contact.");
+    def->sidetext = L("mm");
+    def->min = 0.;
+    def->max = 2.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("support_stability_connector_interval", coInt);
+    def->label = L("Connector layer interval");
+    def->category = L("Support");
+    def->tooltip = L("Emit connector lines every N layers (1 = every layer).");
+    def->sidetext = L("layers");
+    def->min = 1;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
 
     // BBS: change type to common float.
     // It may be rounded to mulitple layer height when independent_support_layer_height is false.

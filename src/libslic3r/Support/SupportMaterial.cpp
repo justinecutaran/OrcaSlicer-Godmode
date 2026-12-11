@@ -439,7 +439,7 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     // If raft is to be generated, the 1st top_contact layer will contain the 1st object layer silhouette without holes.
     SupportGeneratorLayersPtr top_contacts = this->top_contact_layers(object, buildplate_covered, layer_storage);
     const std::vector<FFFSupport::StabilityButtressSpec> buttress_specs =
-        FFFSupport::analyze_vertical_stability(object, *m_object_config);
+        FFFSupport::build_buttress_specs_from_lines(object, *m_object_config, &m_support_params);
     if (top_contacts.empty() && buttress_specs.empty())
         // Nothing is supported, no supports are generated.
         return;
@@ -502,14 +502,27 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     // Fill in intermediate layers between the top / bottom support contact layers, trim them by the object.
     this->generate_base_layers(object, bottom_contacts, top_contacts, intermediate_layers, layer_support_areas);
 
-    // Vertical-stability buttress fins for tall, slender models.
+    // Placed vertical-stability buttress columns & zero-gap connectors (S5).
+    // Unioned AFTER generate_base_layers() so normal gap_xy trimming never erases zero-gap connectors.
+    struct LayerButtressConnectors {
+        double    print_z = 0.0;
+        Polygons  connector_polygons;
+        Polylines connector_centerlines;
+    };
+    std::vector<LayerButtressConnectors> buttress_connectors_by_z;
     if (!buttress_specs.empty()) {
+        double min_buttress_z = std::numeric_limits<double>::max();
         double max_buttress_z = 0.0;
-        for (const FFFSupport::StabilityButtressSpec &spec : buttress_specs)
-            max_buttress_z = std::max(max_buttress_z, spec.max_z_mm);
+        for (const FFFSupport::StabilityButtressSpec &spec : buttress_specs) {
+            min_buttress_z = std::min(min_buttress_z, spec.z_bottom_mm);
+            max_buttress_z = std::max(max_buttress_z, spec.effective_top_z_mm());
+        }
 
-        // Ensure intermediate_layers covers every object layer up to max_buttress_z even if top_contacts was empty or lower.
+        // Ensure intermediate_layers covers every object layer within [min_buttress_z, max_buttress_z]
+        // even when top_contacts is empty or lower.
         for (const Layer *obj_layer : object.layers()) {
+            if (obj_layer->print_z < min_buttress_z - EPSILON)
+                continue;
             if (obj_layer->print_z > max_buttress_z + EPSILON)
                 break;
             auto it = std::find_if(intermediate_layers.begin(), intermediate_layers.end(),
@@ -527,10 +540,10 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
         std::sort(intermediate_layers.begin(), intermediate_layers.end(),
             [](const SupportGeneratorLayer *a, const SupportGeneratorLayer *b) { return a->print_z < b->print_z; });
 
+        size_t buttress_layer_idx = 0;
         for (SupportGeneratorLayer *sup_layer : intermediate_layers) {
-            if (sup_layer->print_z > max_buttress_z + EPSILON)
+            if (sup_layer->print_z < min_buttress_z - EPSILON || sup_layer->print_z > max_buttress_z + EPSILON)
                 continue;
-            // Find closest object layer at or above sup_layer->print_z for XY clearance trimming.
             Polygons obj_polys;
             for (const Layer *obj_layer : object.layers()) {
                 if (obj_layer->print_z >= sup_layer->bottom_z - EPSILON &&
@@ -538,10 +551,18 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
                     polygons_append(obj_polys, to_polygons(obj_layer->lslices));
                 }
             }
-            Polygons buttress = FFFSupport::generate_buttress_layer_polygons(
-                buttress_specs, sup_layer->print_z, obj_polys, m_support_params.gap_xy);
-            if (!buttress.empty())
-                sup_layer->polygons = union_(sup_layer->polygons, buttress);
+            FFFSupport::ButtressLayerGeometry geom = FFFSupport::generate_buttress_layer_geometry(
+                buttress_specs, sup_layer->print_z, buttress_layer_idx, obj_polys, m_support_params.gap_xy);
+            ++buttress_layer_idx;
+            if (!geom.column_polygons.empty())
+                sup_layer->polygons = union_(sup_layer->polygons, geom.column_polygons);
+            if (!geom.connector_polygons.empty() || !geom.connector_centerlines.empty()) {
+                LayerButtressConnectors lc;
+                lc.print_z               = sup_layer->print_z;
+                lc.connector_polygons    = std::move(geom.connector_polygons);
+                lc.connector_centerlines = std::move(geom.connector_centerlines);
+                buttress_connectors_by_z.emplace_back(std::move(lc));
+            }
         }
     }
 
@@ -650,6 +671,39 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
         projected_bridge_regions = collect_projected_bridge_regions_for_support_layers(object, object.support_layers());
     generate_support_toolpaths(object.support_layers(), *m_object_config, m_support_params, m_slicing_params, raft_layers, bottom_contacts, top_contacts, intermediate_layers, interface_layers, base_interface_layers,
         projected_bridge_regions.empty() ? nullptr : &projected_bridge_regions);
+
+    // Append zero-gap buttress connector polygons & direct single-line ExtrusionPaths AFTER
+    // normal support toolpaths and XY gap trims so zero-gap connectors are never erased.
+    if (!buttress_connectors_by_z.empty()) {
+        const float conn_width = float(m_support_params.buttress.resolved_connector_width);
+        const float nozzle_d   = m_support_params.support_material_flow.nozzle_diameter();
+        for (SupportLayer *sl : object.support_layers()) {
+            auto it = std::find_if(buttress_connectors_by_z.begin(), buttress_connectors_by_z.end(),
+                [z = sl->print_z](const LayerButtressConnectors &lc) {
+                    return std::abs(lc.print_z - z) < EPSILON;
+                });
+            if (it == buttress_connectors_by_z.end())
+                continue;
+            if (!it->connector_polygons.empty()) {
+                Polygons merged = to_polygons(sl->support_islands);
+                polygons_append(merged, it->connector_polygons);
+                sl->support_islands = union_ex(merged);
+            }
+            if (!it->connector_centerlines.empty()) {
+                const Flow conn_flow(conn_width, float(sl->height), nozzle_d);
+                for (const Polyline &pl : it->connector_centerlines) {
+                    if (pl.points.size() < 2)
+                        continue;
+                    auto *path = new ExtrusionPath(ExtrusionRole::erSupportMaterial,
+                        float(conn_flow.mm3_per_mm()), float(conn_flow.width()), float(conn_flow.height()));
+                    path->polyline.points.reserve(pl.points.size());
+                    for (const Point &pt : pl.points)
+                        path->polyline.points.emplace_back(pt.x(), pt.y(), coord_t(0));
+                    sl->support_fills.entities.push_back(path);
+                }
+            }
+        }
+    }
 
 #ifdef SLIC3R_DEBUG
     {

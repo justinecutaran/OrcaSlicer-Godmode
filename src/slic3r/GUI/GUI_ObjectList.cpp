@@ -3913,6 +3913,12 @@ void ObjectList::merge(bool to_multipart_object)
                 p.set_transform(transformation_matrix);
                 new_object->brim_points.push_back(p);
             }
+            // merge vertical buttress lines
+            VerticalButtressLines temp_buttress_lines = object->buttress_lines;
+            for (auto &line : temp_buttress_lines) {
+                line.transform(transformation_matrix);
+                new_object->buttress_lines.push_back(line);
+            }
         }
 
         if (!merge_result.conflicting_object_keys.empty() || !merge_result.conflicting_layer_ranges.empty()) {
@@ -3945,6 +3951,9 @@ void ObjectList::merge(bool to_multipart_object)
         const Transform3d& new_object_inverse_matrix = new_object_trsf.get_matrix().inverse();
         for (auto& p : new_object->brim_points) {
             p.set_transform(new_object_inverse_matrix);
+        }
+        for (auto &line : new_object->buttress_lines) {
+            line.transform(new_object_inverse_matrix);
         }
         //BBS: notify it before remove
         notify_instance_updated(m_objects->size() - 1);

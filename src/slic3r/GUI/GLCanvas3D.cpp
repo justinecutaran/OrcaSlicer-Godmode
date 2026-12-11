@@ -2173,7 +2173,7 @@ void GLCanvas3D::toggle_model_objects_visibility(bool visible, const ModelObject
                         && !vol->is_modifier) {
                         vol->force_neutral_color = true;
                     }
-                    else if (gizmo_type == GLGizmosManager::BrimEars)
+                    else if (gizmo_type == GLGizmosManager::BrimEars || gizmo_type == GLGizmosManager::VerticalSupport)
                         vol->force_neutral_color = false;
                     else if (gizmo_type == GLGizmosManager::MmSegmentation)
                         vol->is_active = false;
@@ -5121,6 +5121,7 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
     auto is_box_select_gizmo_blocked = [this]() -> bool {
         const auto gtype = m_gizmos.get_current_type();
         return gtype == GLGizmosManager::FdmSupports
+            || gtype == GLGizmosManager::VerticalSupport
             || gtype == GLGizmosManager::Seam
             || gtype == GLGizmosManager::Cut
             || gtype == GLGizmosManager::MmSegmentation

@@ -20,6 +20,7 @@
 #include "libslic3r/ObjectID.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/BrimEarsPoint.hpp"
+#include "libslic3r/VerticalButtressLine.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/CustomGCode.hpp"
 #include "libslic3r/TextureDisplacement.hpp"
@@ -531,6 +532,7 @@ const std::string ORCA_CAD_RECIPE_FILE = "Metadata/orca_cad.bin";
 const std::string LEGACY_CAD_RECIPE_FILE = "Metadata/SnapOrca_cad.bin";
 const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/layer_config_ranges.xml";
 const std::string BRIM_EAR_POINTS_FILE = "Metadata/brim_ear_points.txt";
+const std::string BUTTRESS_LINES_FILE = "Metadata/vertical_buttress_lines.txt";
 /*const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";*/
 const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/custom_gcode_per_layer.xml";
@@ -1310,6 +1312,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         typedef std::map<int, std::vector<coordf_t>> IdToLayerHeightsProfileMap;
         typedef std::map<int, t_layer_config_ranges> IdToLayerConfigRangesMap;
         typedef std::map<int, BrimPoints>             IdToBrimPointsMap;
+        typedef std::map<int, VerticalButtressLines>  IdToButtressLinesMap;
         /*typedef std::map<int, std::vector<sla::SupportPoint>> IdToSlaSupportPointsMap;
         typedef std::map<int, std::vector<sla::DrainHole>> IdToSlaDrainHolesMap;*/
         using PathToEmbossShapeFileMap = std::map<std::string, std::shared_ptr<std::string>>;
@@ -1506,6 +1509,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         IdToLayerHeightsProfileMap m_layer_heights_profiles;
         IdToLayerConfigRangesMap m_layer_config_ranges;
         IdToBrimPointsMap m_brim_ear_points;
+        IdToButtressLinesMap m_buttress_lines;
         /*IdToSlaSupportPointsMap m_sla_support_points;
         IdToSlaDrainHolesMap    m_sla_drain_holes;*/
         PathToEmbossShapeFileMap m_path_to_emboss_shape_files;
@@ -1593,6 +1597,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         void _extract_sla_support_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_sla_drain_holes_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_brim_ear_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
+        void _extract_buttress_lines_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
 
         void _extract_custom_gcode_per_print_z_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_filament_sequence_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
@@ -1802,6 +1807,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_layer_heights_profiles.clear();
         m_layer_config_ranges.clear();
         m_brim_ear_points.clear();
+        m_buttress_lines.clear();
         //m_sla_support_points.clear();
         m_curr_metadata_name.clear();
         m_curr_characters.clear();
@@ -2319,6 +2325,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                     // extract slic3r config file
                     _extract_brim_ear_points_from_archive(archive, stat);
                 }
+                else if (boost::algorithm::iequals(name, BUTTRESS_LINES_FILE)) {
+                    _extract_buttress_lines_from_archive(archive, stat);
+                }
                 //BBS: disable SLA related files currently
                 /*else if (boost::algorithm::iequals(name, SLA_SUPPORT_POINTS_FILE)) {
                     // extract sla support points file
@@ -2544,6 +2553,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             IdToBrimPointsMap::iterator obj_brim_points = m_brim_ear_points.find(object.second + 1);
             if (obj_brim_points != m_brim_ear_points.end())
                 model_object->brim_points = std::move(obj_brim_points->second);
+
+            IdToButtressLinesMap::iterator obj_buttress_lines = m_buttress_lines.find(object.second + 1);
+            if (obj_buttress_lines != m_buttress_lines.end())
+                model_object->buttress_lines = std::move(obj_buttress_lines->second);
 
             // m_sla_support_points are indexed by a 1 based model object index.
             /*IdToSlaSupportPointsMap::iterator obj_sla_support_points = m_sla_support_points.find(object.second + 1);
@@ -3482,6 +3495,83 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
                 if (!brim_ear_points.empty())
                     m_brim_ear_points.insert({ object_id, brim_ear_points });
+            }
+        }
+    }
+
+    void _BBS_3MF_Importer::_extract_buttress_lines_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
+    {
+        if (stat.m_uncomp_size > 0) {
+            std::string buffer((size_t)stat.m_uncomp_size, 0);
+            mz_bool res = mz_zip_reader_extract_file_to_mem(&archive, stat.m_filename, (void*)buffer.data(), (size_t)stat.m_uncomp_size, 0);
+            if (res == 0) {
+                add_error("Error while reading vertical buttress lines data to buffer");
+                return;
+            }
+
+            while (!buffer.empty() && (buffer.back() == '\n' || buffer.back() == '\r'))
+                buffer.pop_back();
+
+            std::vector<std::string> objects;
+            boost::split(objects, buffer, boost::is_any_of("\n"), boost::token_compress_off);
+
+            int version = 0;
+            const std::string key("buttress_lines_format_version=");
+            if (!objects.empty() && objects[0].find(key) != std::string::npos) {
+                std::string ver_str = objects[0].substr(key.size());
+                version = std::atoi(ver_str.c_str());
+                objects.erase(objects.begin());
+            }
+
+            if (version != buttress_lines_format_version)
+                return;
+
+            for (const std::string &object : objects) {
+                if (object.empty())
+                    continue;
+                std::vector<std::string> object_data;
+                boost::split(object_data, object, boost::is_any_of("|"), boost::token_compress_off);
+                if (object_data.size() != 2) {
+                    add_error("Error while reading vertical buttress object data");
+                    continue;
+                }
+
+                std::vector<std::string> object_data_id;
+                boost::split(object_data_id, object_data[0], boost::is_any_of("="), boost::token_compress_off);
+                if (object_data_id.size() != 2) {
+                    add_error("Error while reading vertical buttress object id");
+                    continue;
+                }
+
+                const int object_id = std::atoi(object_data_id[1].c_str());
+                if (object_id <= 0) {
+                    add_error("Found invalid object id in vertical buttress lines");
+                    continue;
+                }
+
+                if (m_buttress_lines.find(object_id) != m_buttress_lines.end()) {
+                    add_error("Found duplicated vertical buttress lines");
+                    continue;
+                }
+
+                std::vector<std::string> tokens;
+                boost::split(tokens, object_data[1], boost::is_any_of(" \t\r"), boost::token_compress_on);
+                VerticalButtressLines lines;
+                for (size_t i = 0; i + 7 < tokens.size(); i += 8) {
+                    VerticalButtressLine line(
+                        Vec3f(std::strtof(tokens[i + 0].c_str(), nullptr),
+                              std::strtof(tokens[i + 1].c_str(), nullptr),
+                              std::strtof(tokens[i + 2].c_str(), nullptr)),
+                        Vec2f(std::strtof(tokens[i + 3].c_str(), nullptr),
+                              std::strtof(tokens[i + 4].c_str(), nullptr)),
+                        std::strtof(tokens[i + 5].c_str(), nullptr),
+                        std::strtof(tokens[i + 6].c_str(), nullptr),
+                        std::strtof(tokens[i + 7].c_str(), nullptr));
+                    lines.emplace_back(std::move(line));
+                }
+
+                if (!lines.empty())
+                    m_buttress_lines.insert({ object_id, std::move(lines) });
             }
         }
     }
@@ -6599,6 +6689,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool _add_cad_recipe_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_layer_config_ranges_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_brim_ear_points_file_to_archive(mz_zip_archive& archive, Model& model);
+        bool _add_buttress_lines_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_support_points_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_drain_holes_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_print_config_file_to_archive(mz_zip_archive& archive, const DynamicPrintConfig &config);
@@ -7028,6 +7119,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
 
             if (!_add_brim_ear_points_file_to_archive(archive, model)) {
+                close_zip_writer(&archive);
+                return false;
+            }
+
+            if (!_add_buttress_lines_file_to_archive(archive, model)) {
                 close_zip_writer(&archive);
                 return false;
             }
@@ -8397,6 +8493,42 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
             if (!mz_zip_writer_add_mem(&archive, BRIM_EAR_POINTS_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
                 add_error("Unable to add brim ear points file to archive");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool _BBS_3MF_Exporter::_add_buttress_lines_file_to_archive(mz_zip_archive& archive, Model& model)
+    {
+        std::string out;
+        char buffer[1024];
+
+        unsigned int count = 0;
+        for (const ModelObject *object : model.objects) {
+            ++count;
+            const VerticalButtressLines &lines = object->buttress_lines;
+            if (!lines.empty()) {
+                std::snprintf(buffer, sizeof(buffer), "object_id=%u|", count);
+                out += buffer;
+
+                for (size_t i = 0; i < lines.size(); ++i) {
+                    const VerticalButtressLine &l = lines[i];
+                    std::snprintf(buffer, sizeof(buffer),
+                        (i == 0 ? "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g" : " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g"),
+                        double(l.anchor_pos.x()), double(l.anchor_pos.y()), double(l.anchor_pos.z()),
+                        double(l.outward_normal.x()), double(l.outward_normal.y()),
+                        double(l.z_bottom), double(l.z_top), double(l.base_width_override));
+                    out += buffer;
+                }
+                out += "\n";
+            }
+        }
+
+        if (!out.empty()) {
+            out = std::string("buttress_lines_format_version=") + std::to_string(buttress_lines_format_version) + "\n" + out;
+            if (!mz_zip_writer_add_mem(&archive, BUTTRESS_LINES_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
+                add_error("Unable to add vertical buttress lines file to archive");
                 return false;
             }
         }

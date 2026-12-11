@@ -92,6 +92,7 @@ public:
         Cut,
         MeshBoolean,
         FdmSupports,
+        VerticalSupport,
         Seam,
         FuzzySkin,
         MmSegmentation,

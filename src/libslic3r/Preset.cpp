@@ -1316,6 +1316,11 @@ static std::vector<std::string> s_Preset_print_options{
     "raft_corner_radius", "raft_circular", "raft_first_layer_relief", "raft_first_layer_relief_margin", "raft_first_layer_relief_slot_width",
     "raft_contact_style", "raft_strut_width", "raft_strut_spacing",
     "support_vertical_stability", "support_stability_min_aspect_ratio", "support_stability_height_ratio", "support_stability_buttress_width",
+    "support_stability_top_width", "support_stability_taper", "support_stability_extend", "support_stability_thickness",
+    "support_stability_standoff", "support_stability_inset", "support_stability_min_reach",
+    "support_stability_base_boost", "support_stability_base_boost_height",
+    "support_stability_connector_lines", "support_stability_connector_spacing", "support_stability_connector_width",
+    "support_stability_connector_gap", "support_stability_connector_interval",
     "combine_overlapping_supports",
     "support_base_pattern", "support_base_pattern_spacing", "support_expansion", "support_style",
     // BBS

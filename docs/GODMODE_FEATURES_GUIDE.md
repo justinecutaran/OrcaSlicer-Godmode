@@ -304,15 +304,31 @@ Selectable under **`Strength → Sparse infill pattern → Truss Wall`**. Genera
 | **Truss internal boundary wall** | `truss_infill_boundary_wall` | `true` | Boolean |
 | **Truss 3D Z-climbing shift** | `truss_infill_z_shift` | `true` | Boolean |
 
-#### Vertical-Stability Buttress Supports
-Under **`Support → Support`**, automatically braces tall, thin, high-aspect-ratio walls or columns even when the model has **zero overhangs**.
+#### Vertical-Stability Buttress Supports (Placed Vertical Support Tool)
+Braces tall, thin, or high-aspect-ratio walls and columns even when the model has **zero overhangs** and **Enable support** is off. Instead of an automatic heuristic, you place exact vertical buttress columns directly on model walls using the dedicated **Vertical support** toolbar tool (right next to Support Painting, shortcut **`J`**):
 
-| UI Label | Config Key | Default | Purpose |
+- **Place:** Hover any vertical or sloped wall to preview the live vertical guide and tapered buttress ghost. **Single left-click** places a buttress from the build plate (or lowest surface below) up to the clicked Z (or the configured **Auto height ratio**). **Left-click & drag vertically** sets an exact `[z_bottom, z_top]` span.
+- **Edit:** Click any placed line to select it, drag its top/bottom handles to adjust Z bounds, drag its stem to slide along the wall perimeter, or **right-click** (or press `Delete`/`Backspace`) to remove it. Enable **Mirror opposing side** in the gizmo panel to automatically place a balanced pair on the opposite wall.
+- **Settings (`Support → Vertical support`):** Always visible in both Global and Per-Object views; automatically greyed out until at least one vertical buttress line is placed. All settings and placed lines round-trip in `.3mf` project files (legacy `.3mf` files with `support_vertical_stability = true` show a one-time migration notice and emit zero automatic buttresses).
+
+| UI Label | Config Key | Default | Range / Purpose |
 |---|---|---|---|
-| **Vertical stability buttresses** | `support_vertical_stability` | `false` | Enables principal-axis stability analysis. |
-| **Stability min aspect ratio** | `support_stability_min_aspect_ratio` | `3.0` | Minimum height-to-thickness ratio to trigger buttresses. |
-| **Stability buttress height** | `support_stability_height_ratio` | `60%` | Buttress height as `%` of island height. |
-| **Stability buttress base width** | `support_stability_buttress_width` | `8.0 mm` | Tapered base width perpendicular to weak axis (2 fins for thin walls, 4 cruciform fins for slender columns). |
+| **Buttress base width** | `support_stability_buttress_width` | `8.0 mm` | `0.4 – 200 mm` — Outward column reach at the bottom (`z_bottom`). |
+| **Buttress top width** | `support_stability_top_width` | `0.0 mm` | `0 – 100 mm` — Outward column reach at `z_top` (`0` tapers to `min_reach`). |
+| **Buttress taper** | `support_stability_taper` | `Linear` | `Linear` or `EaseOut` (quadratic) taper profile along Z. |
+| **Auto height ratio** | `support_stability_height_ratio` | `60%` | `5 – 100%` — Default column height fraction when **Auto height ratio** is enabled in the gizmo. |
+| **Buttress top extension** | `support_stability_extend` | `0.0 mm` | `0 – 50 mm` — Extra vertical extension above `z_top`. |
+| **Buttress thickness** | `support_stability_thickness` | `1.6 mm` | `0.4 – 30 mm` — Lateral fin thickness perpendicular to the wall normal. |
+| **Buttress standoff** | `support_stability_standoff` | `0.0 mm` | `0 – 20 mm` — Main column XY clearance from the wall (`0` = inherit `support_object_xy_distance`). |
+| **Buttress wall inset** | `support_stability_inset` | `0.5 mm` | `0 – 10 mm` — Inward fin overlap before standoff trimming. |
+| **Buttress minimum reach** | `support_stability_min_reach` | `1.2 mm` | `0.4 – 20 mm` — Minimum outward reach floor near the top of the fin. |
+| **Base adhesion flare** | `support_stability_base_boost` | `35%` | `0 – 200%` — Extra bed-adhesion width flare at the bottom of the column. |
+| **Base flare height** | `support_stability_base_boost_height` | `15%` | `0 – 50%` — Bottom fraction of column height over which the flare ramps down. |
+| **Connector lines** | `support_stability_connector_lines` | `1` | `0 – 3` — Number of parallel breakaway connector lines bridging column to wall (`0` = none). |
+| **Connector spacing** | `support_stability_connector_spacing` | `1.5 mm` | `0.2 – 20 mm` — Center-to-center lateral spacing between parallel connectors. |
+| **Connector width** | `support_stability_connector_width` | `0.0 mm` | `0 – 10 mm` — Extrusion width of each connector (`0` = `support_line_width`). |
+| **Connector wall gap** | `support_stability_connector_gap` | `0.0 mm` | `0 – 2 mm` — XY clearance to model wall (`0.0` = literal zero-gap contact, applied after normal XY-gap trimming). |
+| **Connector layer interval** | `support_stability_connector_interval` | `1` | `1 – 50` layers — Emits connectors every `N` layers. |
 
 ---
 

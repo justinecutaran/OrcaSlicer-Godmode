@@ -408,6 +408,11 @@ enum SupportBridgePattern {
     sbpLines,
 };
 
+enum SupportStabilityTaper {
+    sstLinear = 0,
+    sstEaseOut,
+};
+
 // BBS
 enum SupportType {
     stNormalAuto, stTreeAuto, stNormal, stTree
@@ -875,6 +880,7 @@ CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialPattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialStyle)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportMaterialInterfacePattern)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportBridgePattern)
+CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportStabilityTaper)
 // BBS
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SupportType)
 CONFIG_OPTION_ENUM_DECLARE_STATIC_MAPS(SeamPosition)
@@ -1427,6 +1433,20 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               support_stability_min_aspect_ratio))
     ((ConfigOptionPercent,             support_stability_height_ratio))
     ((ConfigOptionFloat,               support_stability_buttress_width))
+    ((ConfigOptionFloat,               support_stability_top_width))
+    ((ConfigOptionEnum<SupportStabilityTaper>, support_stability_taper))
+    ((ConfigOptionFloat,               support_stability_extend))
+    ((ConfigOptionFloat,               support_stability_thickness))
+    ((ConfigOptionFloat,               support_stability_standoff))
+    ((ConfigOptionFloat,               support_stability_inset))
+    ((ConfigOptionFloat,               support_stability_min_reach))
+    ((ConfigOptionPercent,             support_stability_base_boost))
+    ((ConfigOptionPercent,             support_stability_base_boost_height))
+    ((ConfigOptionInt,                 support_stability_connector_lines))
+    ((ConfigOptionFloat,               support_stability_connector_spacing))
+    ((ConfigOptionFloat,               support_stability_connector_width))
+    ((ConfigOptionFloat,               support_stability_connector_gap))
+    ((ConfigOptionInt,                 support_stability_connector_interval))
     ((ConfigOptionFloat,               support_top_z_distance))
     ((ConfigOptionFloat,               support_bottom_z_distance))
     ((ConfigOptionInt,                 enforce_support_layers))

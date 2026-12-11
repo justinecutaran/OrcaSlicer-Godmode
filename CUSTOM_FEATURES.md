@@ -176,14 +176,33 @@ Replaces brittle linear-raster rafts with CAD-grade anti-warp raft geometry unde
   - `Truss 3D Z-climbing shift` (`truss_infill_z_shift`, bool, default `true`)
 - Key files: `src/libslic3r/Fill/FillTrussWall.hpp`, `src/libslic3r/Fill/FillTrussWall.cpp`, `src/libslic3r/Fill/FillBase.hpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/PrintConfig.hpp`, `src/libslic3r/PrintConfig.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `resources/images/param_truss_wall.svg`.
 
-### Vertical-Stability Buttress Supports
-- Settings under **Support → Support**:
-  - `Vertical stability buttresses` (`support_vertical_stability`, bool, default `false`)
-  - `Stability min aspect ratio` (`support_stability_min_aspect_ratio`, default `3.0`)
-  - `Stability buttress height` (`support_stability_height_ratio`, `%`, default `60%`)
-  - `Stability buttress base width` (`support_stability_buttress_width`, mm, default `8.0`)
-- Analyzes each footprint island's principal axes; slender tall walls receive 2 tapered opposing buttress fins perpendicular to the weak axis (and near-circular/square slender columns receive 4 cruciform fins), trimmed by `support_object_xy_distance`. Works even on tall parts with zero overhangs.
-- Key files: `src/libslic3r/Support/StabilityButtress.hpp`, `src/libslic3r/Support/StabilityButtress.cpp`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Print.hpp`, `src/libslic3r/PrintObject.cpp`.
+### Vertical-Stability Buttress Supports (Placed Vertical Support Tool)
+- Dedicated **Vertical support** placement gizmo (`GLGizmoVerticalSupport`, toolbar button right after Support Painting, shortcut `J`, icons `toolbar_vertical_support.svg` / `toolbar_vertical_support_dark.svg`) replaces the legacy automatic heuristic with an explicit vertical line/column placement tool (no freehand brush):
+  - Hover on model walls (`|normal.z| <= 0.92`) displays a live vertical guide line and tapered buttress column ghost.
+  - Single left-click places a vertical buttress line from the build plate (or lowest surface below) up to the clicked Z (or `height_ratio` when **Auto height ratio** is enabled); left-click + vertical drag sets exact `[z_bottom, z_top]`.
+  - Existing lines can be selected, adjusted via draggable top/bottom endpoint handles, slid along the wall perimeter by dragging the stem, removed via right-click or `Delete`/`Backspace`, or mirrored across opposing walls via **Mirror opposing side** (all with full Undo/Redo).
+  - Stored per-object in `ModelObject::buttress_lines` (`VerticalButtressLine`), transformed with object move/scale/rotate/mirror/copy/assemble, and persisted losslessly in `.3mf` (`Metadata/vertical_buttress_lines.txt`, `buttress_lines_format_version=1`, backward-compatible).
+  - Legacy `support_vertical_stability` and `support_stability_min_aspect_ratio` remain registered for `.3mf` compatibility, are hidden from the UI, emit zero automatic buttresses, and trigger a one-time notice when loading legacy `.3mf` files without placed lines.
+- Settings always visible under **Support → Vertical support** (global & per-object; automatically greyed out when no vertical buttress lines exist on the plate/object):
+  - `Buttress base width` (`support_stability_buttress_width`, mm, `0.4–200`, default `8.0`)
+  - `Buttress top width` (`support_stability_top_width`, mm, `0–100`, default `0.0` = tapers to `min_reach`)
+  - `Buttress taper` (`support_stability_taper`: `Linear`, `EaseOut`, default `Linear`)
+  - `Auto height ratio` (`support_stability_height_ratio`, `%`, `5–100%`, default `60%`)
+  - `Buttress top extension` (`support_stability_extend`, mm, `0–50`, default `0.0`)
+  - `Buttress thickness` (`support_stability_thickness`, mm, `0.4–30`, default `1.6`)
+  - `Buttress standoff` (`support_stability_standoff`, mm, `0–20`, default `0.0` = inherit `support_object_xy_distance`)
+  - `Buttress wall inset` (`support_stability_inset`, mm, `0–10`, default `0.5`)
+  - `Buttress minimum reach` (`support_stability_min_reach`, mm, `0.4–20`, default `1.2`)
+  - `Base adhesion flare` (`support_stability_base_boost`, `%`, `0–200%`, default `35%`)
+  - `Base flare height` (`support_stability_base_boost_height`, `%`, `0–50%`, default `15%`)
+  - `Connector lines` (`support_stability_connector_lines`, `0–3`, default `1` — emits 1–3 parallel connector strips bridging column to wall after standard XY-gap trimming)
+  - `Connector spacing` (`support_stability_connector_spacing`, mm, `0.2–20`, default `1.5`)
+  - `Connector width` (`support_stability_connector_width`, mm, `0–10`, default `0.0` = `support_line_width`)
+  - `Connector wall gap` (`support_stability_connector_gap`, mm, `0–2`, default `0.0` = literal zero-gap contact with the model wall)
+  - `Connector layer interval` (`support_stability_connector_interval`, layers, `1–50`, default `1`)
+- Tracks sloped/curved walls per layer via ray-polygon intersection and works even on tall parts with zero overhangs and `enable_support = false`.
+- Key files: `src/libslic3r/VerticalButtressLine.hpp`, `src/libslic3r/Support/StabilityButtress.{hpp,cpp}`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/Model.{hpp,cpp}`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/Format/bbs_3mf.{hpp,cpp}`, `src/slic3r/GUI/Gizmos/GLGizmoVerticalSupport.{hpp,cpp}`, `src/slic3r/GUI/Gizmos/GLGizmosManager.{hpp,cpp}`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.{hpp,cpp}`, `src/slic3r/GUI/Plater.cpp`, `resources/images/toolbar_vertical_support*.svg`, `docs/HLSD/painted-buttress.md`.
+- Tests: `tests/libslic3r/test_vertical_buttress_serialization.cpp` (`[buttress][3mf]`), `tests/libslic3r/test_custom_slicer_features.cpp` (`[StabilityButtress]`), `tests/fff_print/test_painted_buttress.cpp` (`[support][buttress]`).
 
 ---
 

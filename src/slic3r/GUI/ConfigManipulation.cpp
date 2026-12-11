@@ -1076,11 +1076,36 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_field("raft_strut_width", have_raft && raft_contact != rcsStandard, -1, _L("Select Breakaway struts or Velcro rows raft contact style to edit strut width."));
     toggle_field("raft_strut_spacing", have_raft && raft_contact != rcsStandard, -1, _L("Select Breakaway struts or Velcro rows raft contact style to edit strut spacing."));
 
-    const bool have_stability = config->opt_bool("support_vertical_stability");
-    const wxString stability_reason = _L("Enable Vertical stability buttresses to edit this setting.");
-    toggle_field("support_stability_min_aspect_ratio", have_stability, -1, stability_reason);
-    toggle_field("support_stability_height_ratio", have_stability, -1, stability_reason);
-    toggle_field("support_stability_buttress_width", have_stability, -1, stability_reason);
+    // S5: Vertical stability buttress settings are always visible in the Support tab and
+    // greyed out when no vertical buttress lines exist on the active plate / selected object.
+    const bool have_vertical_buttresses = cb_has_vertical_buttresses ? cb_has_vertical_buttresses() : false;
+    const wxString stability_reason = _L("Place vertical supports on an object using the Vertical support tool to edit these settings.");
+    for (const char *key : {
+            "support_stability_buttress_width",
+            "support_stability_top_width",
+            "support_stability_taper",
+            "support_stability_height_ratio",
+            "support_stability_extend",
+            "support_stability_thickness",
+            "support_stability_standoff",
+            "support_stability_inset",
+            "support_stability_min_reach",
+            "support_stability_base_boost",
+            "support_stability_base_boost_height",
+            "support_stability_connector_lines" }) {
+        toggle_field(key, have_vertical_buttresses, -1, stability_reason);
+    }
+    const int conn_lines = config->opt_int("support_stability_connector_lines");
+    const wxString conn_enabled_reason = !have_vertical_buttresses
+        ? stability_reason
+        : _L("Set Connector lines > 0 to edit connector settings.");
+    const wxString conn_spacing_reason = !have_vertical_buttresses
+        ? stability_reason
+        : _L("Set Connector lines >= 2 to edit connector spacing.");
+    toggle_field("support_stability_connector_spacing",  have_vertical_buttresses && conn_lines >= 2, -1, conn_spacing_reason);
+    toggle_field("support_stability_connector_width",    have_vertical_buttresses && conn_lines > 0,  -1, conn_enabled_reason);
+    toggle_field("support_stability_connector_gap",      have_vertical_buttresses && conn_lines > 0,  -1, conn_enabled_reason);
+    toggle_field("support_stability_connector_interval", have_vertical_buttresses && conn_lines > 0,  -1, conn_enabled_reason);
     bool have_support_material = config->opt_bool("enable_support") || have_raft;
     const wxString enable_support_reason = _L("Enable support to edit this setting.");
     const wxString support_reason = is_belt_printer ? enable_support_reason :

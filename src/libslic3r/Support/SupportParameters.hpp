@@ -283,6 +283,28 @@ struct SupportParameters {
                 break;
             }
         }
+
+        // --- S5: Placed vertical stability buttress parameters ---
+        this->buttress.height_ratio_pct        = std::clamp(double(object_config.support_stability_height_ratio.value), 5.0, 100.0);
+        this->buttress.base_width              = std::clamp(double(object_config.support_stability_buttress_width.value), 0.4, 200.0);
+        this->buttress.top_width               = std::clamp(double(object_config.support_stability_top_width.value), 0.0, 100.0);
+        this->buttress.taper                   = object_config.support_stability_taper.value;
+        this->buttress.extend                  = std::clamp(double(object_config.support_stability_extend.value), 0.0, 50.0);
+        this->buttress.thickness               = std::clamp(double(object_config.support_stability_thickness.value), 0.4, 30.0);
+        this->buttress.standoff                = std::clamp(double(object_config.support_stability_standoff.value), 0.0, 20.0);
+        this->buttress.resolved_standoff       = this->buttress.standoff > EPSILON ? this->buttress.standoff : this->gap_xy;
+        this->buttress.inset                   = std::clamp(double(object_config.support_stability_inset.value), 0.0, 10.0);
+        this->buttress.min_reach               = std::clamp(double(object_config.support_stability_min_reach.value), 0.4, 20.0);
+        this->buttress.base_boost_ratio        = std::clamp(double(object_config.support_stability_base_boost.value), 0.0, 200.0) * 0.01;
+        this->buttress.base_boost_height_ratio = std::clamp(double(object_config.support_stability_base_boost_height.value), 0.0, 50.0) * 0.01;
+        this->buttress.connector_lines         = std::clamp(object_config.support_stability_connector_lines.value, 0, 3);
+        this->buttress.connector_spacing       = std::clamp(double(object_config.support_stability_connector_spacing.value), 0.2, 20.0);
+        this->buttress.connector_width         = std::clamp(double(object_config.support_stability_connector_width.value), 0.0, 10.0);
+        this->buttress.resolved_connector_width = this->buttress.connector_width > EPSILON ?
+            this->buttress.connector_width :
+            double(this->support_material_flow.width());
+        this->buttress.connector_gap           = std::clamp(double(object_config.support_stability_connector_gap.value), 0.0, 2.0);
+        this->buttress.connector_interval      = std::clamp(object_config.support_stability_connector_interval.value, 1, 50);
     }
     // Zero-gap interface flags for top / bottom contact.
     bool                    zero_gap_interface_top;
@@ -431,6 +453,28 @@ struct SupportParameters {
         coordf_t             resolved_rib_width         { 0.0 };
         InfillPattern        resolved_base_fill_pattern { ipSupportBase };
     } bridge;
+
+    // --- S5: Placed vertical stability buttress settings ---
+    struct ButtressParams {
+        double                height_ratio_pct         { 60.0 };
+        double                base_width               { 8.0 };
+        double                top_width                { 0.0 };
+        SupportStabilityTaper taper                    { sstLinear };
+        double                extend                   { 0.0 };
+        double                thickness                { 1.6 };
+        double                standoff                 { 0.0 };
+        double                resolved_standoff        { 0.35 };
+        double                inset                    { 0.5 };
+        double                min_reach                { 1.2 };
+        double                base_boost_ratio         { 0.35 };
+        double                base_boost_height_ratio  { 0.15 };
+        int                   connector_lines          { 1 };
+        double                connector_spacing        { 1.5 };
+        double                connector_width          { 0.0 };
+        double                resolved_connector_width { 0.42 };
+        double                connector_gap            { 0.0 };
+        int                   connector_interval       { 1 };
+    } buttress;
 };
 
 } // namespace Slic3r

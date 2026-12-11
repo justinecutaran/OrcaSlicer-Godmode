@@ -154,24 +154,35 @@ TEST_CASE("Subsystem 2B: Vertical-stability buttress supports", "[StabilityButtr
 {
     using namespace Slic3r::FFFSupport;
 
-    SECTION("Stable wide cube receives no buttresses") {
+    SECTION("No placed buttress specs produces empty polygons") {
         const ExPolygons cube = { make_rect_ex(0., 0., 20., 20.) };
-        const auto specs = analyze_vertical_stability(cube, 20.0, 3.0, 60.0, 8.0);
-        REQUIRE(specs.empty());
+        const Polygons polys = generate_buttress_layer_polygons({}, 0.2, 0, to_polygons(cube), 0.35);
+        REQUIRE(polys.empty());
     }
 
-    SECTION("Tall thin wall receives 2 tapered opposing buttresses along weak axis") {
+    SECTION("Opposing placed vertical buttress columns taper cleanly and never intersect the model wall") {
         const ExPolygons wall = { make_rect_ex(0., 0., 5., 30.) };
-        const auto specs = analyze_vertical_stability(wall, 80.0, 3.0, 60.0, 8.0);
-        REQUIRE(specs.size() == 1);
-        REQUIRE_FALSE(specs[0].cruciform);
-        REQUIRE(std::abs(specs[0].weak_axis.x()) > 0.95);
-        REQUIRE(specs[0].max_z_mm == Approx(48.0));
-
         const Polygons wall_polys = to_polygons(wall);
-        const Polygons low_z  = generate_buttress_layer_polygons(specs, 0.2, wall_polys, 0.35);
-        const Polygons high_z = generate_buttress_layer_polygons(specs, 40.0, wall_polys, 0.35);
-        const Polygons past_z = generate_buttress_layer_polygons(specs, 50.0, wall_polys, 0.35);
+
+        StabilityButtressSpec left_spec;
+        left_spec.anchor_xy_s     = Vec2d(scale_(0.0), scale_(15.0));
+        left_spec.outward_dir     = Vec2d(-1.0, 0.0);
+        left_spec.perp_dir        = Vec2d(0.0, 1.0);
+        left_spec.z_bottom_mm     = 0.0;
+        left_spec.z_top_mm        = 48.0;
+        left_spec.base_width_mm   = 8.0;
+        left_spec.fin_thickness_mm = 2.0;
+        left_spec.connector_lines = 0;
+
+        StabilityButtressSpec right_spec = left_spec;
+        right_spec.anchor_xy_s = Vec2d(scale_(5.0), scale_(15.0));
+        right_spec.outward_dir = Vec2d(1.0, 0.0);
+
+        const std::vector<StabilityButtressSpec> specs = { left_spec, right_spec };
+
+        const Polygons low_z  = generate_buttress_layer_polygons(specs, 0.2, 0, wall_polys, 0.35);
+        const Polygons high_z = generate_buttress_layer_polygons(specs, 40.0, 200, wall_polys, 0.35);
+        const Polygons past_z = generate_buttress_layer_polygons(specs, 50.0, 250, wall_polys, 0.35);
 
         REQUIRE(union_ex(low_z).size() == 2);
         REQUIRE(union_ex(high_z).size() == 2);
@@ -179,16 +190,6 @@ TEST_CASE("Subsystem 2B: Vertical-stability buttress supports", "[StabilityButtr
         REQUIRE(past_z.empty());
         // Must never intersect the model wall itself.
         REQUIRE(intersection(low_z, wall_polys).empty());
-    }
-
-    SECTION("Tall square slender column receives 4 cruciform buttress fins") {
-        const ExPolygons pillar = { make_rect_ex(0., 0., 6., 6.) };
-        const auto specs = analyze_vertical_stability(pillar, 80.0, 3.0, 60.0, 8.0);
-        REQUIRE(specs.size() == 1);
-        REQUIRE(specs[0].cruciform);
-
-        const Polygons low_z = generate_buttress_layer_polygons(specs, 0.2, to_polygons(pillar), 0.35);
-        REQUIRE(union_ex(low_z).size() == 4);
     }
 }
 

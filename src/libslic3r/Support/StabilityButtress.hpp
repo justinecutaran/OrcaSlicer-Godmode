@@ -3,45 +3,84 @@
 #include "../ExPolygon.hpp"
 #include "../Point.hpp"
 #include "../Polygon.hpp"
+#include "../Polyline.hpp"
 #include "../PrintConfig.hpp"
 
+#include <cstddef>
 #include <vector>
 
 namespace Slic3r {
+class DynamicPrintConfig;
+class Model;
 class PrintObject;
+struct SupportParameters;
 }
 
 namespace Slic3r::FFFSupport {
 
 struct StabilityButtressSpec
 {
-    Vec2d  center           = Vec2d::Zero(); // scaled coords
-    Vec2d  weak_axis        = Vec2d(1., 0.); // unit vector along narrowest footprint axis
-    Vec2d  strong_axis      = Vec2d(0., 1.); // unit vector perpendicular to weak_axis
-    double half_weak_s      = 0.0;           // half-width of footprint along weak_axis (scaled)
-    double half_strong_s    = 0.0;           // half-width of footprint along strong_axis (scaled)
-    bool   cruciform        = false;         // true for near-square/circular slender columns (4 radial fins)
-    double max_z_mm         = 0.0;           // height up to which the buttress tapers (mm)
-    double base_width_mm    = 8.0;           // outward base reach at z = 0 (mm)
-    double fin_thickness_mm = 2.4;           // fin wall thickness (mm)
+    Vec2d                 anchor_xy_s           = Vec2d::Zero(); // scaled XY anchor on model wall
+    Vec2d                 outward_dir           = Vec2d(1., 0.); // unit XY outward direction of buttress fin
+    Vec2d                 perp_dir              = Vec2d(0., 1.); // unit XY perpendicular to outward_dir
+    double                z_bottom_mm           = 0.0;           // bottom Z (mm)
+    double                z_top_mm              = 0.0;           // top Z (mm, before extend)
+    double                extend_mm             = 0.0;           // extra height above z_top_mm (mm)
+    double                base_width_mm         = 8.0;           // outward reach at z_bottom (mm)
+    double                top_width_mm          = 0.0;           // outward reach at z_top (mm; 0 = taper to min_reach)
+    SupportStabilityTaper taper                 = sstLinear;     // Linear or EaseOut
+    double                fin_thickness_mm      = 1.6;           // lateral column thickness (mm)
+    double                standoff_mm           = 0.0;           // XY standoff from wall (0 = inherit xy_gap_mm)
+    double                inset_mm              = 0.5;           // inward projection before standoff trim (mm)
+    double                min_reach_mm          = 1.2;           // minimum outward reach (mm)
+    double                base_boost_ratio      = 0.35;          // extra base flare fraction (0.35 = +35%)
+    double                base_boost_height_pct = 0.15;          // bottom span fraction receiving base flare (0.15 = 15%)
+    int                   connector_lines       = 1;             // 0..3 parallel connector lines
+    double                connector_spacing_mm  = 1.5;           // center-to-center spacing (mm)
+    double                connector_width_mm    = 0.42;          // resolved connector width (mm)
+    double                connector_gap_mm      = 0.0;           // XY gap to model wall (0 = literal zero-gap)
+    int                   connector_interval    = 1;             // emit connectors every N layers
+
+    double effective_top_z_mm() const { return z_top_mm + std::max(0.0, extend_mm); }
 };
 
-// Analyzes footprint islands and total object height to identify tall, slender, vertically unstable bodies.
-std::vector<StabilityButtressSpec> analyze_vertical_stability(
-    const ExPolygons &base_footprint,
-    double            model_height_mm,
-    double            min_aspect_ratio,
-    double            height_ratio_pct,
-    double            buttress_width_mm);
+struct ButtressLayerGeometry
+{
+    Polygons  column_polygons;
+    Polygons  connector_polygons;
+    Polylines connector_centerlines;
+    double    connector_width_mm = 0.42;
 
-std::vector<StabilityButtressSpec> analyze_vertical_stability(
+    bool empty() const { return column_polygons.empty() && connector_polygons.empty(); }
+};
+
+// Builds buttress column specs exclusively from placed ModelObject::buttress_lines.
+// Returns empty when no vertical buttress lines have been placed (even if legacy support_vertical_stability is true).
+std::vector<StabilityButtressSpec> build_buttress_specs_from_lines(
     const PrintObject       &object,
-    const PrintObjectConfig &config);
+    const PrintObjectConfig &config,
+    const SupportParameters *support_params = nullptr);
 
-// Generates tapered buttress fin polygons for a given support layer Z, trimmed by object_layer_polys + xy_gap_mm.
+// Returns true when legacy automatic vertical stability is enabled in global or object config
+// while no object in the model has placed vertical buttress lines.
+bool has_legacy_vertical_stability_without_lines(
+    const Model              &model,
+    const DynamicPrintConfig &global_config);
+
+// Evaluates buttress column polygons (trimmed by standoff) and zero-gap connector bands
+// (trimmed only by connector_gap) for a single support layer.
+ButtressLayerGeometry generate_buttress_layer_geometry(
+    const std::vector<StabilityButtressSpec> &specs,
+    double                                    layer_z_mm,
+    size_t                                    layer_idx,
+    const Polygons                           &object_layer_polys,
+    double                                    xy_gap_mm);
+
+// Convenience wrapper returning the union of column_polygons and connector_polygons.
 Polygons generate_buttress_layer_polygons(
     const std::vector<StabilityButtressSpec> &specs,
     double                                    layer_z_mm,
+    size_t                                    layer_idx,
     const Polygons                           &object_layer_polys,
     double                                    xy_gap_mm);
 
