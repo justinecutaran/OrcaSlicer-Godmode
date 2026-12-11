@@ -8,6 +8,7 @@
 #include "libslic3r/Polyline.hpp"
 #include "Print.hpp"
 #include "SupportMaterial.hpp"
+#include "SupportIslandOverride.hpp"
 #include "libslic3r/Slicing.hpp"
 #include "libslic3r/Support/SupportLayer.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -439,7 +440,9 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
     // If raft is to be generated, the 1st top_contact layer will contain the 1st object layer silhouette without holes.
     SupportGeneratorLayersPtr top_contacts = this->top_contact_layers(object, buildplate_covered, layer_storage);
     const std::vector<FFFSupport::StabilityButtressSpec> buttress_specs =
-        FFFSupport::build_buttress_specs_from_lines(object, *m_object_config, &m_support_params);
+        m_skip_buttresses
+            ? std::vector<FFFSupport::StabilityButtressSpec>{}
+            : FFFSupport::build_buttress_specs_from_lines(object, *m_object_config, &m_support_params);
     if (top_contacts.empty() && buttress_specs.empty())
         // Nothing is supported, no supports are generated.
         return;
@@ -2518,6 +2521,13 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
                 , iRun
 #endif // SLIC3R_DEBUG
             );
+
+        // S10: Partition contacts/overhangs when running a per-island geometry zone.
+        if (m_zone_mask != nullptr) {
+            overhang_polygons = m_zone_mask->filter_polygons(overhang_polygons, layer.print_z);
+            contact_polygons  = m_zone_mask->filter_polygons(contact_polygons,  layer.print_z);
+            enforcer_polygons = m_zone_mask->filter_polygons(enforcer_polygons, layer.print_z);
+        }
 
         // Now apply the contact areas to the layer where they need to be made.
         if (!contact_polygons.empty() || !overhang_polygons.empty()) {

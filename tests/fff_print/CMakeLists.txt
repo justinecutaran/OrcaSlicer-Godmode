@@ -41,6 +41,7 @@ add_executable(${_TEST_NAME}_tests
 	test_support_bridge_settings.cpp
 	test_painted_buttress.cpp
 	test_support_interface_layers.cpp
+	test_support_island_geometry_zones.cpp
 	test_support_island_overrides.cpp
 	test_support_material.cpp
 	test_support_parameters.cpp

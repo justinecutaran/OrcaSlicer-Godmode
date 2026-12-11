@@ -36,6 +36,7 @@ namespace Slic3r
 {
 class PrintObject;
 class TreeSupport;
+struct SupportZoneMask;
 class SupportLayer;
 
 struct LayerHeightData
@@ -390,6 +391,10 @@ public:
 
     void detect_overhangs(bool check_support_necessity = false);
 
+    // S10: Optional transient overhang inclusion/exclusion mask for partitioned per-island generator runs.
+    // When nullptr (default), zero extra polygon ops occur.
+    void set_zone_mask(const SupportZoneMask *mask) { m_zone_mask = mask; }
+
     SupportNode* create_node(const Point  position,
         const int    distance_to_top,
         const int    obj_layer_nr,
@@ -438,6 +443,7 @@ private:
     std::unique_ptr<TreeSupport3D::TreeModelVolumes> m_model_volumes;
     PrintObject    *m_object;
     const PrintObjectConfig* m_object_config;
+    const SupportZoneMask*   m_zone_mask { nullptr };
     SlicingParameters        m_slicing_params;
     // Various precomputed support parameters to be shared with external functions.
     SupportParameters   m_support_params;

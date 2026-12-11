@@ -66,6 +66,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   31. [Bridge-Specific Support Settings (`support_bridge_*`)](#31-bridge-specific-support-settings-support_bridge_)
   32. [Live Rough Preview in Prepare (Supports, Brim/Raft, Infill)](#32-live-rough-preview-in-prepare-supports-brimraft-infill)
   33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
+  34. [Per-Island Support Type & Geometry Overrides (Mixed Normal + Tree Zones)](#34-per-island-support-type--geometry-overrides-mixed-normal--tree-zones)
 
 ---
 
@@ -619,9 +620,30 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 #### Highlights & Safety
 - **Visual feedback:** Overridden islands render with a subtle amber tint; Ctrl-selected or active Object-List override islands highlight in cyan.
 - **Orphan protection:** If you rotate or edit the model so a previously configured support island moves or disappears, your override is **never deleted silently**—it stays in the Objects list dimmed with a warning icon and tooltip `"No support island found at this location"`.
-- **Full persistence & backward compatibility:** Saved cleanly in `.3mf` (`Metadata/support_island_overrides.config`), Undo/Redo, and object copies. When no island overrides are configured, slicing produces byte-identical G-code. *(Geometry and support-type island overrides are shown greyed out and enabled in S10.)*
+- **Full persistence & backward compatibility:** Saved cleanly in `.3mf` (`Metadata/support_island_overrides.config`), Undo/Redo, and object copies. When no island overrides are configured, slicing produces byte-identical G-code.
 
 *(Full design doc: [`docs/HLSD/support-island-overrides.md`](HLSD/support-island-overrides.md))*
+
+---
+
+### 34. Per-Island Support Type & Geometry Overrides (Mixed Normal + Tree Zones)
+
+**Problem solved:** Sometimes one overhang on a model needs snug rectilinear support with a tight `0.1 mm` Z-gap and 3 interface layers, while a tall delicate spire on the *same* model needs Organic Tree supports or `On build plate only`. Previously, support type, style, Z-gaps, and interface counts could only be set once per entire object.
+
+#### How to use
+1. Select any **Support Island** child entity in the **Objects** list (created via Live Rough Preview right-click or `Ctrl + click`, see #33).
+2. In its settings tab, change any **support type or geometry setting**—including:
+   - **`Support type`** (`normal(auto)`, `tree(auto)`, `normal(manual)`, `tree(manual)`) & **`Support style`** (`Grid`, `Snug`, `Organic`, `Tree Slim`, `Tree Strong`, `Tree Hybrid`)
+   - **`Top Z distance`**, **`Bottom Z distance`**, **`Top interface layers`**, **`Bottom interface layers`**, **`On build plate only`**, **`Threshold angle`**, **`Object XY distance`**
+   - **All `tree_support_*` branch/trunk/collision parameters** (automatically unlocked whenever the island selects a Tree type, even if the parent object is Normal)
+   - **Bridge-support rib spacing/width/minimum span** (`support_bridge_rib_*`)
+3. Slice normally (or watch Live Rough Preview update immediately in Prepare!). Only the 5 **Raft** keys (`raft_*`) remain disabled per island because a raft lifts the entire object Z frame.
+
+#### Collision-Free Multi-Zone Engine
+- **Zero overhead fast path:** If no island changes a geometry key (fill/speed overrides only or no overrides), the slicer runs a single pass with byte-identical output.
+- **Partitioned zones & collision-free merge:** Each geometry-overridden island runs its own isolated support generator pass (`TreeSupport` / `TreeSupport3D` or `PrintObjectSupportMaterial`) on its partitioned overhang zone, then merges all zones into strictly Z-ascending layers with automatic XY overlap clipping (overridden islands take priority over default Zone 0; support interfaces always take priority over support bases) and shared-raft deduplication.
+
+*(Full design doc: [`docs/HLSD/support-island-geometry-zones.md`](HLSD/support-island-geometry-zones.md))*
 
 ---
 

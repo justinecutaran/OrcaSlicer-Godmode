@@ -426,4 +426,158 @@ bool support_island_override_has_geometry_keys(
     return false;
 }
 
+Polygons SupportZoneMask::filter_polygons(const Polygons &polys, double z_mm) const
+{
+    if (polys.empty() || this->empty())
+        return polys;
+
+    Polygons out = polys;
+
+    if (!include_regions.empty()) {
+        Polygons inc_mask;
+        for (const Region &r : include_regions) {
+            if (z_mm + EPSILON >= r.z_min && z_mm - EPSILON <= r.z_max && !r.area_xy.empty())
+                polygons_append(inc_mask, r.area_xy);
+        }
+        if (inc_mask.empty())
+            return {};
+        out = intersection(out, union_(inc_mask));
+        if (out.empty())
+            return {};
+    }
+
+    if (!exclude_regions.empty()) {
+        Polygons exc_mask;
+        for (const Region &r : exclude_regions) {
+            if (z_mm + EPSILON >= r.z_min && z_mm - EPSILON <= r.z_max && !r.area_xy.empty())
+                polygons_append(exc_mask, r.area_xy);
+        }
+        if (!exc_mask.empty())
+            out = diff(out, union_(exc_mask));
+    }
+
+    return out;
+}
+
+ExPolygons SupportZoneMask::filter_expolygons(const ExPolygons &expolys, double z_mm) const
+{
+    if (expolys.empty() || this->empty())
+        return expolys;
+
+    ExPolygons out = expolys;
+
+    if (!include_regions.empty()) {
+        Polygons inc_mask;
+        for (const Region &r : include_regions) {
+            if (z_mm + EPSILON >= r.z_min && z_mm - EPSILON <= r.z_max && !r.area_xy.empty())
+                polygons_append(inc_mask, r.area_xy);
+        }
+        if (inc_mask.empty())
+            return {};
+        out = intersection_ex(out, union_(inc_mask));
+        if (out.empty())
+            return {};
+    }
+
+    if (!exclude_regions.empty()) {
+        Polygons exc_mask;
+        for (const Region &r : exclude_regions) {
+            if (z_mm + EPSILON >= r.z_min && z_mm - EPSILON <= r.z_max && !r.area_xy.empty())
+                polygons_append(exc_mask, r.area_xy);
+        }
+        if (!exc_mask.empty())
+            out = diff_ex(out, union_(exc_mask));
+    }
+
+    return out;
+}
+
+bool SupportZoneMask::contains_point(const Point &pt_slice, double z_mm) const
+{
+    if (this->empty())
+        return true;
+
+    if (!include_regions.empty()) {
+        bool in_inc = false;
+        for (const Region &r : include_regions) {
+            if (z_mm + EPSILON < r.z_min || z_mm - EPSILON > r.z_max)
+                continue;
+            for (const Polygon &p : r.area_xy) {
+                if (!p.empty() && p.contains(pt_slice)) {
+                    in_inc = true;
+                    break;
+                }
+            }
+            if (in_inc)
+                break;
+        }
+        if (!in_inc)
+            return false;
+    }
+
+    if (!exclude_regions.empty()) {
+        for (const Region &r : exclude_regions) {
+            if (z_mm + EPSILON < r.z_min || z_mm - EPSILON > r.z_max)
+                continue;
+            for (const Polygon &p : r.area_xy) {
+                if (!p.empty() && p.contains(pt_slice))
+                    return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+std::vector<SupportZoneMask::Region> build_support_zone_mask_regions(
+    const SupportIslandOverride &ov,
+    const Vec2d                 &center_offset_mm,
+    double                       expand_xy_mm,
+    double                       pad_z_bottom_mm,
+    double                       pad_z_top_mm)
+{
+    std::vector<SupportZoneMask::Region> regions;
+    regions.reserve(ov.seeds.size());
+
+    const float expand_scaled = float(scale_(std::max(0.0, expand_xy_mm)));
+
+    for (const SupportIslandSeed &seed : ov.seeds) {
+        Polygons base_xy;
+        if (!seed.overhang_footprint_xy.empty()) {
+            base_xy = seed.overhang_footprint_xy;
+        } else if (seed.bbox_xy.defined) {
+            const Vec2d mn = seed.bbox_xy.min - center_offset_mm;
+            const Vec2d mx = seed.bbox_xy.max - center_offset_mm;
+            Polygon rect;
+            rect.points = {
+                Point::new_scale(mn.x(), mn.y()),
+                Point::new_scale(mx.x(), mn.y()),
+                Point::new_scale(mx.x(), mx.y()),
+                Point::new_scale(mn.x(), mx.y()),
+            };
+            base_xy.push_back(std::move(rect));
+        } else {
+            const Vec2d pt = seed.seed_point_obj.head<2>() - center_offset_mm;
+            const double r = std::max(expand_xy_mm, 3.0);
+            Polygon rect;
+            rect.points = {
+                Point::new_scale(pt.x() - r, pt.y() - r),
+                Point::new_scale(pt.x() + r, pt.y() - r),
+                Point::new_scale(pt.x() + r, pt.y() + r),
+                Point::new_scale(pt.x() - r, pt.y() + r),
+            };
+            base_xy.push_back(std::move(rect));
+        }
+
+        SupportZoneMask::Region reg;
+        reg.area_xy = expand_scaled > 0.f ? offset(union_(base_xy), expand_scaled) : union_(base_xy);
+        reg.z_min   = std::max(0.0, seed.z_min - std::max(0.0, pad_z_bottom_mm));
+        reg.z_max   = seed.z_max + std::max(0.0, pad_z_top_mm);
+        if (!reg.area_xy.empty())
+            regions.push_back(std::move(reg));
+    }
+
+    return regions;
+}
+
 } // namespace Slic3r

@@ -25,6 +25,9 @@
 #include "SLA/IndexedMesh.hpp"
 #include "Support/SupportMaterial.hpp"
 #include "Support/SupportCommon.hpp"
+#include "Support/SupportIslandOverride.hpp"
+#include "Support/SupportMerge.hpp"
+#include "Support/SupportPreset.hpp"
 #include "Support/SupportSpotsGenerator.hpp"
 #include "Support/TreeSupport.hpp"
 #include "Surface.hpp"
@@ -5327,65 +5330,284 @@ void PrintObject::combine_infill()
 
 void PrintObject::_generate_support_material()
 {
-    const PrintObjectConfig &sup_cfg = this->support_config();
-    if (is_tree(sup_cfg.support_type.value) && (m_config.enable_support.value || m_config.enforce_support_layers.value > 0)) {
-        TreeSupport tree_support(*this, m_slicing_params);
-        tree_support.throw_on_cancel = [this]() { this->throw_if_canceled(); };
-        tree_support.generate();
-    }
-    else {
-        // The normal generator anchors its layer grid at the slicing frame origin
-        // (SlicingParameters: first layer at first_print_layer_height, raft at
-        // z = 0), so it has to see the object layers in that frame.  On a belt the
-        // object layers carry the global Z offset (PrintObject::slice()), which is
-        // negative for the leading half of the belt: a top contact below z = 0
-        // then turns the intermediate-layer count negative and the generator
-        // allocates layers until memory runs out.  Lift the offset off the object
-        // layers and the belt floor for the duration of the run and put it back
-        // on everything, including the new support layers, afterwards (organic
-        // tree support is shifted the same way below).
-        const double global_z = m_belt_global_z_offset;
-        const bool   unshift  = std::abs(global_z) > EPSILON;
-        auto shift_object_frame = [this, global_z](double sign) {
-            for (Layer *layer : m_layers)
-                layer->print_z += sign * global_z;
-            m_slicing_params.belt_floor_z_shift += sign * global_z;
-        };
-        if (unshift)
-            shift_object_frame(-1.);
-        try {
-            PrintObjectSupportMaterial support_material(this, m_slicing_params);
-            support_material.generate(*this);
-        } catch (...) {
+    auto run_single_zone = [this](const SupportZoneMask *zone_mask, bool skip_buttresses) {
+        const PrintObjectConfig &sup_cfg = this->support_config();
+        if (is_tree(sup_cfg.support_type.value) && (m_config.enable_support.value || m_config.enforce_support_layers.value > 0)) {
+            TreeSupport tree_support(*this, m_slicing_params);
+            tree_support.set_zone_mask(zone_mask);
+            tree_support.throw_on_cancel = [this]() { this->throw_if_canceled(); };
+            tree_support.generate();
+        }
+        else {
+            // The normal generator anchors its layer grid at the slicing frame origin
+            // (SlicingParameters: first layer at first_print_layer_height, raft at
+            // z = 0), so it has to see the object layers in that frame.  On a belt the
+            // object layers carry the global Z offset (PrintObject::slice()), which is
+            // negative for the leading half of the belt: a top contact below z = 0
+            // then turns the intermediate-layer count negative and the generator
+            // allocates layers until memory runs out.  Lift the offset off the object
+            // layers and the belt floor for the duration of the run and put it back
+            // on everything, including the new support layers, afterwards (organic
+            // tree support is shifted the same way below).
+            const double global_z = m_belt_global_z_offset;
+            const bool   unshift  = std::abs(global_z) > EPSILON;
+            auto shift_object_frame = [this, global_z](double sign) {
+                for (Layer *layer : m_layers)
+                    layer->print_z += sign * global_z;
+                m_slicing_params.belt_floor_z_shift += sign * global_z;
+            };
             if (unshift)
+                shift_object_frame(-1.);
+            try {
+                PrintObjectSupportMaterial support_material(this, m_slicing_params);
+                support_material.set_zone_mask(zone_mask);
+                support_material.set_skip_buttresses(skip_buttresses);
+                support_material.generate(*this);
+            } catch (...) {
+                if (unshift)
+                    shift_object_frame(1.);
+                throw;
+            }
+            if (unshift) {
                 shift_object_frame(1.);
-            throw;
+                for (SupportLayer *sl : m_support_layers)
+                    sl->print_z += global_z;
+            }
         }
-        if (unshift) {
-            shift_object_frame(1.);
-            for (SupportLayer *sl : m_support_layers)
-                sl->print_z += global_z;
+        // Global Z offset for support layers:
+        // - Normal support: generated in the object frame above and shifted afterwards.
+        // - Non-organic tree support (slim/strong/hybrid): plan_layer_heights() reads
+        //   from globally-offset object layers, so support layers already have it.
+        // - Organic tree support: generate_tree_support_3D() computes its own Z values
+        //   independently and does NOT inherit the offset — apply it here.
+        // Belt floor polygon clipping for non-organic tree support is done inside
+        // draw_circles() before area_groups and toolpaths are built.
+        if (is_tree(sup_cfg.support_type.value) && std::abs(m_belt_global_z_offset) > EPSILON) {
+            // Resolve effective support style (same logic as SupportParameters).
+            auto style = sup_cfg.support_style.value;
+            if (style == smsDefault)
+                style = smsTreeOrganic;
+            if (style == smsTreeOrganic) {
+                for (SupportLayer *sl : m_support_layers)
+                    sl->print_z += m_belt_global_z_offset;
+            }
         }
-    }
-    // Global Z offset for support layers:
-    // - Normal support: generated in the object frame above and shifted afterwards.
-    // - Non-organic tree support (slim/strong/hybrid): plan_layer_heights() reads
-    //   from globally-offset object layers, so support layers already have it.
-    // - Organic tree support: generate_tree_support_3D() computes its own Z values
-    //   independently and does NOT inherit the offset — apply it here.
-    // Belt floor polygon clipping for non-organic tree support is done inside
-    // draw_circles() before area_groups and toolpaths are built.
-    if (is_tree(sup_cfg.support_type.value) && std::abs(m_belt_global_z_offset) > EPSILON) {
-        // Resolve effective support style (same logic as SupportParameters).
-        auto style = sup_cfg.support_style.value;
-        if (style == smsDefault)
-            style = smsTreeOrganic;
-        if (style == smsTreeOrganic) {
-            for (SupportLayer *sl : m_support_layers)
-                sl->print_z += m_belt_global_z_offset;
+    };
+
+    // S10: Check whether any SupportIslandOverride alters any support geometry key
+    // (support_type, support_style, Z-gaps, interface layers, build-plate-only, tree params, etc.).
+    // Fast path: if zero geometry overrides differ from the object's effective support config,
+    // run the stock single-pass generator unchanged (byte-identical to S9 / upstream).
+    struct GeomZoneSpec {
+        const SupportIslandOverride *ov { nullptr };
+        PrintObjectConfig            cfg;
+    };
+    std::vector<GeomZoneSpec> geom_zones;
+    const PrintObjectConfig  &base_sup_cfg = this->support_config();
+    const ModelObject        *mo           = this->model_object();
+
+    if (mo != nullptr && !mo->support_island_overrides.empty() && !m_island_support_configs.empty()) {
+        const auto &geom_keys = support_island_geometry_keys();
+        for (const SupportIslandOverride &ov : mo->support_island_overrides) {
+            if (ov.id == 0)
+                continue;
+            auto it = m_island_support_configs.find(ov.id);
+            if (it == m_island_support_configs.end())
+                continue;
+            const PrintObjectConfig &isl_cfg = it->second;
+            bool differs = false;
+            for (const std::string &k : geom_keys) {
+                const ConfigOption *a = isl_cfg.option(k);
+                const ConfigOption *b = base_sup_cfg.option(k);
+                if (a != nullptr && b != nullptr && *a != *b) {
+                    differs = true;
+                    break;
+                }
+            }
+            if (differs)
+                geom_zones.push_back({ &ov, isl_cfg });
         }
     }
 
+    if (geom_zones.empty()) {
+        run_single_zone(nullptr, false);
+        return;
+    }
+
+    // S10 multi-zone partitioned generation path.
+    // Save all mutable PrintObject state and guarantee restoration on cancel or exception.
+    const PrintObjectConfig                        saved_config                   = m_config;
+    const PrintObjectConfig                        saved_effective_support_config = m_effective_support_config;
+    const bool                                     saved_has_effective_overlay    = m_has_effective_support_overlay;
+    const SlicingParameters                        saved_slicing_params           = m_slicing_params;
+    const std::map<uint32_t, PrintObjectConfig>    saved_island_configs           = m_island_support_configs;
+
+    std::vector<ZoneSupportLayers> zone_outputs;
+    zone_outputs.reserve(geom_zones.size() + 1);
+
+    ScopeGuard restore_state([&] {
+        m_config                        = saved_config;
+        m_effective_support_config      = saved_effective_support_config;
+        m_has_effective_support_overlay = saved_has_effective_overlay;
+        m_slicing_params                = saved_slicing_params;
+        m_island_support_configs        = saved_island_configs;
+        // Free any unconsumed zone layers if unwinding due to cancellation/exception.
+        for (ZoneSupportLayers &z : zone_outputs) {
+            for (SupportLayer *sl : z.layers)
+                delete sl;
+            z.layers.clear();
+        }
+    });
+
+    const Vec2d center_offset_mm(
+        unscale<double>(this->center_offset().x()),
+        unscale<double>(this->center_offset().y()));
+    const double nozzle_d      = m_print->config().nozzle_diameter.get_at(0);
+    const double sup_lw        = std::max(0.2, base_sup_cfg.get_abs_value("support_line_width", nozzle_d));
+    const double layer_h       = std::max(0.05, saved_slicing_params.layer_height);
+    const double expand_xy_mm  = 1.5 * sup_lw;
+    const double pad_z_bot_mm  = 0.5 * layer_h;
+    double       max_top_z_gap = base_sup_cfg.support_top_z_distance.value;
+    for (const GeomZoneSpec &gz : geom_zones)
+        max_top_z_gap = std::max(max_top_z_gap, gz.cfg.support_top_z_distance.value);
+    const double pad_z_top_mm  = std::max(0.6, max_top_z_gap + 2.0 * layer_h);
+
+    // Build per-zone include masks (Zones 1..K) and Zone 0's exclude mask (union of Zones 1..K).
+    std::vector<SupportZoneMask> zone_masks(geom_zones.size());
+    SupportZoneMask              zone0_mask;
+    std::set<uint32_t>           geom_zone_ids;
+    for (size_t i = 0; i < geom_zones.size(); ++i) {
+        geom_zone_ids.insert(geom_zones[i].ov->id);
+        std::vector<SupportZoneMask::Region> regions = build_support_zone_mask_regions(
+            *geom_zones[i].ov, center_offset_mm, expand_xy_mm, pad_z_bot_mm, pad_z_top_mm);
+        zone_masks[i].include_regions = regions;
+        zone0_mask.exclude_regions.insert(zone0_mask.exclude_regions.end(), regions.begin(), regions.end());
+    }
+
+    auto reset_transient_support_state = [this]() {
+        this->clear_support_layers();
+        this->clear_tree_support_preview_cache();
+        for (Layer *layer : m_layers) {
+            layer->loverhangs.clear();
+            layer->loverhangs_bbox = BoundingBox();
+            layer->sharp_tails.clear();
+            layer->cantilevers.clear();
+            layer->sharp_tails_height.clear();
+        }
+    };
+
+    auto build_zone_slicing_params = [this, &saved_slicing_params](const PrintObjectConfig &zone_cfg) {
+        SlicingParameters sp = saved_slicing_params;
+        const PrintConfig &pcfg = m_print->config();
+        const bool indep_lh = m_has_effective_support_overlay
+            ? m_effective_independent_support_layer_height
+            : pcfg.independent_support_layer_height.value;
+
+        const coordf_t top_z_gap = zone_cfg.support_top_z_distance.value;
+        const coordf_t bot_z_gap = zone_cfg.support_bottom_z_distance.value;
+        const bool zero_top      = (top_z_gap == 0.0);
+        sp.zero_gap_interface_top =
+            zone_cfg.support_interface_top_layers.value > 0 && zero_top;
+        const int bot_layers = (zone_cfg.support_interface_bottom_layers.value < 0)
+            ? zone_cfg.support_interface_top_layers.value
+            : zone_cfg.support_interface_bottom_layers.value;
+        sp.zero_gap_interface_bottom =
+            bot_layers > 0 && (bot_z_gap == 0.0 || zero_top);
+
+        if (sp.zero_gap_interface_bottom) {
+            sp.gap_object_support = 0.0;
+        } else {
+            sp.gap_object_support = bot_z_gap;
+            if (!indep_lh && sp.layer_height > EPSILON)
+                sp.gap_object_support = std::round(sp.gap_object_support / sp.layer_height + EPSILON) * sp.layer_height;
+        }
+
+        if (sp.zero_gap_interface_top) {
+            sp.gap_support_object = 0.0;
+        } else {
+            sp.gap_support_object = top_z_gap;
+            if (!indep_lh && sp.layer_height > EPSILON)
+                sp.gap_support_object = std::round(sp.gap_support_object / sp.layer_height + EPSILON) * sp.layer_height;
+        }
+        return sp;
+    };
+
+    auto apply_raft_and_layer_invariants = [&saved_config](PrintObjectConfig &zone_cfg) {
+        zone_cfg.layer_height               = saved_config.layer_height;
+        zone_cfg.raft_layers                = saved_config.raft_layers;
+        zone_cfg.raft_contact_distance      = saved_config.raft_contact_distance;
+        zone_cfg.raft_expansion             = saved_config.raft_expansion;
+        zone_cfg.raft_first_layer_density   = saved_config.raft_first_layer_density;
+        zone_cfg.raft_first_layer_expansion = saved_config.raft_first_layer_expansion;
+    };
+
+    std::set<uint32_t> matched_zone_ids;
+
+    // 1. Run default Zone 0 (everything outside overridden geometry zones).
+    //    Keep only S9 fill-only island configs active during Zone 0 so fill-only islands
+    //    continue to receive per-island toolpath parameters without re-applying geometry zones.
+    {
+        m_print->throw_if_canceled();
+        reset_transient_support_state();
+
+        std::map<uint32_t, PrintObjectConfig> fill_only_cfgs;
+        for (const auto &[id, cfg] : saved_island_configs) {
+            if (geom_zone_ids.count(id) == 0)
+                fill_only_cfgs.emplace(id, cfg);
+        }
+        m_config                        = saved_config;
+        m_effective_support_config      = saved_effective_support_config;
+        m_has_effective_support_overlay = saved_has_effective_overlay;
+        m_slicing_params                = saved_slicing_params;
+        m_island_support_configs        = std::move(fill_only_cfgs);
+
+        run_single_zone(&zone0_mask, /*skip_buttresses=*/false);
+
+        for (uint32_t id : m_matched_island_override_ids)
+            matched_zone_ids.insert(id);
+
+        ZoneSupportLayers z0;
+        z0.override_id = 0;
+        z0.layers.swap(m_support_layers);
+        zone_outputs.push_back(std::move(z0));
+    }
+
+    // 2. Run each geometry-overridden island zone (Zones 1..K).
+    for (size_t i = 0; i < geom_zones.size(); ++i) {
+        m_print->throw_if_canceled();
+        reset_transient_support_state();
+
+        PrintObjectConfig zone_cfg = geom_zones[i].cfg;
+        apply_raft_and_layer_invariants(zone_cfg);
+
+        m_config                        = zone_cfg;
+        m_effective_support_config      = zone_cfg;
+        m_has_effective_support_overlay = true;
+        m_slicing_params                = build_zone_slicing_params(zone_cfg);
+        m_island_support_configs.clear();
+
+        run_single_zone(&zone_masks[i], /*skip_buttresses=*/true);
+
+        ZoneSupportLayers zk;
+        zk.override_id = geom_zones[i].ov->id;
+        zk.layers.swap(m_support_layers);
+        if (!zk.layers.empty())
+            matched_zone_ids.insert(zk.override_id);
+        zone_outputs.push_back(std::move(zk));
+    }
+
+    // Restore object configs/slicing params before merging so PrintObject is in its canonical state.
+    m_config                        = saved_config;
+    m_effective_support_config      = saved_effective_support_config;
+    m_has_effective_support_overlay = saved_has_effective_overlay;
+    m_slicing_params                = saved_slicing_params;
+    m_island_support_configs        = saved_island_configs;
+    m_matched_island_override_ids   = std::move(matched_zone_ids);
+
+    reset_transient_support_state();
+
+    const double raft_top_z = saved_slicing_params.has_raft() ? saved_slicing_params.raft_contact_top_z : 0.0;
+    merge_support_layer_zones(*this, zone_outputs, raft_top_z);
 }
 
 // BBS

@@ -5,12 +5,15 @@
 #include "../Polygon.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace Slic3r {
 
 class PrintObject;
-using PrintObjectPtrs = std::vector<PrintObject*>;
+class SupportLayer;
+using PrintObjectPtrs  = std::vector<PrintObject*>;
+using SupportLayerPtrs = std::vector<SupportLayer*>;
 
 // Clips support extrusions in `collection` (in object-local coords, shifted to plate
 // coordinates by `obj_shift`) against `keepout_world` polygons.
@@ -33,5 +36,26 @@ size_t merge_overlapping_supports_between_objects(
     PrintObjectPtrs &objects,
     bool             enable_merge,
     bool             is_by_object_sequence = false);
+
+// S10: Support layers produced by one partitioned zone run on a single PrintObject.
+// `override_id == 0` identifies the default zone; `override_id > 0` identifies a
+// geometry-overridden SupportIslandOverride zone.
+struct ZoneSupportLayers
+{
+    uint32_t         override_id { 0 };
+    SupportLayerPtrs layers;
+};
+
+// S10: Collision-free, Z-aligned merge of support layers generated across multiple
+// partitioned zones on the same PrintObject.
+// Takes ownership of all SupportLayer* in `zones`, resolves XY overlaps between
+// vertically overlapping layers (overridden zones have priority over Zone 0; support
+// interfaces take priority over support bases), deduplicates raft layers above
+// `raft_top_z`, merges coincident-Z layers, and writes the sorted result into
+// `object.support_layers_mut()`.
+void merge_support_layer_zones(
+    PrintObject                    &object,
+    std::vector<ZoneSupportLayers> &zones,
+    double                          raft_top_z = 0.0);
 
 } // namespace Slic3r

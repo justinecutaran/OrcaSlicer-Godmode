@@ -23,6 +23,7 @@
 #include "libslic3r/TriangleSelector.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/Flow.hpp"
+#include "libslic3r/Support/SupportIslandOverride.hpp"
 #include "libslic3r/Polyline.hpp"
 #include "libslic3r/Support/SupportParameters.hpp"
 #include "libslic3r/Utils.hpp"
@@ -1175,6 +1176,15 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
     auto blockers  = m_object->slice_support_blockers();
     m_vertical_enforcer_points.clear();
     m_object->project_and_append_custom_facets(false, EnforcerBlockerType::ENFORCER, enforcers, &m_vertical_enforcer_points);
+    if (m_zone_mask != nullptr && !m_vertical_enforcer_points.empty()) {
+        m_vertical_enforcer_points.erase(
+            std::remove_if(m_vertical_enforcer_points.begin(), m_vertical_enforcer_points.end(),
+                [this](const std::pair<Vec3f, Vec3f> &pt_n) {
+                    const Point pt_slice(coord_t(pt_n.first.x()), coord_t(pt_n.first.y()));
+                    return !m_zone_mask->contains_point(pt_slice, double(pt_n.first.z()));
+                }),
+            m_vertical_enforcer_points.end());
+    }
     m_object->project_and_append_custom_facets(false, EnforcerBlockerType::BLOCKER, blockers);
 
     if (is_auto(stype) && config_remove_small_overhangs) {
@@ -1285,6 +1295,23 @@ void TreeSupport::detect_overhangs(bool check_support_necessity/* = false*/)
 
         // add sharp tail overhangs
         append(layer->loverhangs, sharp_tail_overhangs);
+
+        // S10: Partition overhangs per island zone when running a geometry-overridden zone.
+        if (m_zone_mask != nullptr && !layer->loverhangs.empty()) {
+            ExPolygons det_ex(layer->loverhangs.begin(), layer->loverhangs.begin() + std::min<size_t>(nDetected, layer->loverhangs.size()));
+            ExPolygons enf_ex(layer->loverhangs.begin() + std::min<size_t>(nDetected, layer->loverhangs.size()),
+                              layer->loverhangs.begin() + std::min<size_t>(nEnforced, layer->loverhangs.size()));
+            ExPolygons st_ex(layer->loverhangs.begin() + std::min<size_t>(nEnforced, layer->loverhangs.size()), layer->loverhangs.end());
+            det_ex = m_zone_mask->filter_expolygons(det_ex, layer->print_z);
+            enf_ex = m_zone_mask->filter_expolygons(enf_ex, layer->print_z);
+            st_ex  = m_zone_mask->filter_expolygons(st_ex,  layer->print_z);
+            layer->loverhangs.clear();
+            nDetected = int(det_ex.size());
+            append(layer->loverhangs, std::move(det_ex));
+            nEnforced = int(layer->loverhangs.size() + enf_ex.size());
+            append(layer->loverhangs, std::move(enf_ex));
+            append(layer->loverhangs, std::move(st_ex));
+        }
 
         // fill overhang_types
         for (size_t i = 0; i < layer->loverhangs.size(); i++)

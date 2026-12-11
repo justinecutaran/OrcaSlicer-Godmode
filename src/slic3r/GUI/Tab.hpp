@@ -734,7 +734,7 @@ protected:
 	virtual void    update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
 };
 
-// S9: Per-support-island settings tab (child of ModelObject in Object List).
+// S9/S10: Per-support-island settings tab (child of ModelObject in Object List).
 class TabPrintSupportIsland : public TabPrintModel
 {
 public:
@@ -750,7 +750,7 @@ protected:
 	virtual void    update() override;
 	virtual void    notify_changed(ObjectBase* object) override;
 private:
-	void            apply_s9_geometry_key_gating();
+	void            apply_s10_raft_key_gating();
 	ModelObject*    m_parent_object { nullptr };
 	uint32_t        m_override_id { 0 };
 	ModelConfig     m_island_model_config;

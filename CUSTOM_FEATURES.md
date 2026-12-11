@@ -605,8 +605,7 @@ Lets users right-click (or `Ctrl + click` to multi-select) individual 3D support
   - `Right-click` on a live support island opens a context menu: `"Support island settings..."`, `"Edit support island settings"`, `"Remove island from group"` / `"Delete support island settings"`, and `"Add to existing support island..."` submenu.
   - Child `itSupportIsland` nodes appear directly under parent `itObject` in the Object List (renameable & deletable with Undo/Redo). Overrides whose target overhang moves or disappears are never silently deleted—they are flagged `orphaned` (dimmed/italic + `obj_warning` icon + tooltip `"No support island found at this location"`).
 - **Per-island settings & precedence (`TabPrintSupportIsland`, `SupportIslandOverride.{hpp,cpp}`):**
-  - Editable keys: all `support_island_overridable_keys()` (base/interface patterns & spacings, bridge-support fill keys, speeds, line width, flow, accel, jerk, MVS, cooling bypass) plus non-destructive S8 Support Process Preset (`support_process_preset` + `support_process_preset_scope`).
-  - Geometry/type keys (`support_island_geometry_keys()`) are visible but greyed out with tooltip `"Geometry and support-type island overrides are enabled in S10."`.
+  - Editable keys: all `support_island_overridable_keys()` (base/interface patterns & spacings, bridge-support fill keys, speeds, line width, flow, accel, jerk, MVS, cooling bypass), all `support_island_geometry_keys()` (see Feature #34), plus non-destructive S8 Support Process Preset (`support_process_preset` + `support_process_preset_scope`). Only raft keys (`raft_*`) remain object/global-only.
   - Strict resolution precedence: `island.config > island Support Process Preset overlay > object/S8 > global`.
 - **Slicing, G-code & persistence (`PrintApply.cpp`, `SupportCommon.cpp`, `GCode.cpp`, `bbs_3mf.cpp`):**
   - Zero overhead and byte-identical G-code when no island overrides exist.
@@ -614,6 +613,24 @@ Lets users right-click (or `Ctrl + click` to multi-select) individual 3D support
   - Persisted in `.3mf` sidecar `Metadata/support_island_overrides.config` (version `1`, backward-compatible with older `.3mf` files), Undo/Redo cereal snapshots, and `ModelObject` copies.
 - Key files: `src/libslic3r/Support/SupportIslandOverride.{hpp,cpp}`, `src/libslic3r/Support/SupportParameters.hpp`, `src/libslic3r/Support/SupportCommon.{hpp,cpp}`, `src/libslic3r/Support/SupportMaterial.cpp`, `src/libslic3r/Support/TreeSupport3D.cpp`, `src/libslic3r/Support/SupportPreset.cpp`, `src/libslic3r/ExtrusionEntityCollection.{hpp,cpp}`, `src/libslic3r/Model.{hpp,cpp}`, `src/libslic3r/Print.hpp`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/Format/bbs_3mf.{hpp,cpp}`, `src/slic3r/GUI/LivePreview.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.{hpp,cpp}`, `src/slic3r/GUI/ObjectDataViewModel.{hpp,cpp}`, `src/slic3r/GUI/GUI_ObjectList.{hpp,cpp}`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `src/slic3r/GUI/ParamsPanel.{hpp,cpp}`, `src/slic3r/GUI/GUI_App.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/Selection.cpp`, `docs/HLSD/support-island-overrides.md`.
 - Tests: `tests/fff_print/test_support_island_overrides.cpp` (`[support][island]`).
+
+---
+
+## 34. Per-Island Support Type & Geometry Overrides (Partitioned Multi-Zone Support Generation)
+
+Unlocks full per-island support geometry, type, and style overrides on any `SupportIslandOverride` entity so a single `ModelObject` can mix Normal (Grid/Snug) and Tree (Organic/Slim/Strong/Hybrid) supports, independent top/bottom Z-gaps, interface layer counts, `support_on_build_plate_only`, threshold angles, tree-branch parameters, and bridge-support ribs:
+- **Fast path & partitioned multi-zone orchestration (`PrintObject::_generate_support_material()`):**
+  - If zero overrides alter any key in `support_island_geometry_keys()`, runs the exact stock single-pass generator (zero overhead, byte-identical output).
+  - Otherwise, partitions the object's overhangs into Zone 0 (default, excluding overridden zones) and Zones `1..K` (each overridden island's `SupportZoneMask` built via `build_support_zone_mask_regions()`), clears transient per-layer overhang buffers (`loverhangs`, `sharp_tails`, `cantilevers`) and preview caches between zones, preserves object `layer_height` / `raft_*` / `belt_floor_*` invariants across zones, runs `TreeSupport` or `PrintObjectSupportMaterial` per zone, and wraps all mutable `PrintObject` state in an RAII `ScopeGuard` for full cancel/exception safety.
+- **Generator zone masks (`SupportMaterial.{hpp,cpp}`, `TreeSupport.{hpp,cpp}`):**
+  - `PrintObjectSupportMaterial::top_contact_layers()` filters `overhang_polygons`, `contact_polygons`, and `enforcer_polygons` via `m_zone_mask->filter_polygons()`.
+  - `TreeSupport::detect_overhangs()` filters `layer->loverhangs` (preserving `Detected`/`Enforced`/`SharpTail` mapping) and `m_vertical_enforcer_points`, partitioning Organic (`TreeSupport3D`) and Classic/Slim/Strong/Hybrid tree supports uniformly.
+- **Collision-free Z-aligned intra-object merge (`merge_support_layer_zones()` in `SupportMerge.{hpp,cpp}`):**
+  - Resolves XY overlaps across vertically overlapping zone layers using `collect_extrusion_footprint_world()` and `clip_support_extrusion_collection()` with deterministic priority (overridden zones ascending by ID > Zone 0; support interfaces take priority over support bases), deduplicates raft layers above `raft_top_z`, tags overridden zone collections with `support_island_id`, merges coincident-Z layers (`≤ EPSILON`), and re-indexes strictly ascending `SupportLayer`s.
+- **UI unlock (`TabPrintSupportIsland` in `Tab.{hpp,cpp}`):**
+  - All `support_island_geometry_keys()` are editable per island with dynamic style-aware greying (`tree_support_*` unlocks when an island chooses `tree(auto)` even if the parent object is `normal(auto)`). Only the 5 raft keys (`raft_layers`, `raft_contact_distance`, `raft_expansion`, `raft_first_layer_density`, `raft_first_layer_expansion`) remain disabled per island.
+- Key files: `src/libslic3r/Support/SupportIslandOverride.{hpp,cpp}`, `src/libslic3r/Support/SupportMaterial.{hpp,cpp}`, `src/libslic3r/Support/TreeSupport.{hpp,cpp}`, `src/libslic3r/Support/SupportMerge.{hpp,cpp}`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `docs/HLSD/support-island-geometry-zones.md`.
+- Tests: `tests/fff_print/test_support_island_geometry_zones.cpp` (`[support][island][zones]`).
 
 ---
 

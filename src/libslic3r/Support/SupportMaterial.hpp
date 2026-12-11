@@ -14,6 +14,7 @@ namespace Slic3r {
 class PrintObject;
 class PrintConfig;
 class PrintObjectConfig;
+struct SupportZoneMask;
 
 // This class manages raft and supports for a single PrintObject.
 // Instantiated by Slic3r::Print::Object->_support_material()
@@ -37,6 +38,11 @@ public:
 	// New support layers will be added to the object,
 	// with extrusion paths and islands filled in for each support layer.
 	void 		generate(PrintObject &object);
+
+	// S10: Optional transient overhang inclusion/exclusion mask for partitioned per-island generator runs.
+	// When nullptr (default), zero extra polygon ops occur.
+	void        set_zone_mask(const SupportZoneMask *mask) { m_zone_mask = mask; }
+	void        set_skip_buttresses(bool skip) { m_skip_buttresses = skip; }
 
 private:
 	std::vector<Polygons> buildplate_covered(const PrintObject &object) const;
@@ -95,6 +101,9 @@ private:
 	SlicingParameters	     m_slicing_params;
 	// Various precomputed support parameters to be shared with external functions.
 	SupportParameters   	 m_support_params;
+	// S10: Optional zone mask and buttress guard for partitioned per-island runs.
+	const SupportZoneMask   *m_zone_mask { nullptr };
+	bool                     m_skip_buttresses { false };
 };
 
 } // namespace Slic3r

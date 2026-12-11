@@ -112,4 +112,35 @@ bool support_island_override_has_geometry_keys(
     const SupportIslandOverride                     &ov,
     const std::map<std::string, DynamicPrintConfig> *preset_snapshots = nullptr);
 
+// S10: Transient overhang inclusion/exclusion mask used to partition support generator runs per island zone.
+// All polygons are stored in PrintObject slice-frame scaled coordinates.
+struct SupportZoneMask {
+    struct Region {
+        Polygons area_xy;
+        double   z_min { 0.0 };
+        double   z_max { 0.0 };
+    };
+
+    std::vector<Region> include_regions; // non-empty for geometry-overridden Zone k (k >= 1)
+    std::vector<Region> exclude_regions; // non-empty for default Zone 0 (union of Zone 1..K regions)
+
+    bool empty() const { return include_regions.empty() && exclude_regions.empty(); }
+
+    // Filters slice-frame polygons at layer print_z against include/exclude regions.
+    Polygons   filter_polygons(const Polygons &polys, double z_mm) const;
+    ExPolygons filter_expolygons(const ExPolygons &expolys, double z_mm) const;
+    bool       contains_point(const Point &pt_slice, double z_mm) const;
+};
+
+// Builds slice-frame SupportZoneMask::Region entries from a SupportIslandOverride's seeds.
+// Expands each seed's overhang_footprint_xy (or bbox_xy fallback) by `expand_xy_mm`,
+// pads z_min downward by `pad_z_bottom_mm`, and pads z_max upward by `pad_z_top_mm`
+// so the overhang layer directly above the support island's top contact is reliably captured.
+std::vector<SupportZoneMask::Region> build_support_zone_mask_regions(
+    const SupportIslandOverride &ov,
+    const Vec2d                 &center_offset_mm,
+    double                       expand_xy_mm,
+    double                       pad_z_bottom_mm,
+    double                       pad_z_top_mm);
+
 } // namespace Slic3r

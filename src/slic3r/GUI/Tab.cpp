@@ -5237,10 +5237,16 @@ std::vector<std::string> build_support_island_tab_keys()
     return keys;
 }
 
-bool is_support_island_geometry_key(const std::string &key)
+bool is_raft_only_key(const std::string &key)
 {
-    const auto &gkeys = support_island_geometry_keys();
-    return std::find(gkeys.begin(), gkeys.end(), key) != gkeys.end();
+    static const std::array<std::string, 5> k_raft_keys = {
+        "raft_layers",
+        "raft_contact_distance",
+        "raft_expansion",
+        "raft_first_layer_density",
+        "raft_first_layer_expansion",
+    };
+    return std::find(k_raft_keys.begin(), k_raft_keys.end(), key) != k_raft_keys.end();
 }
 } // namespace
 
@@ -5267,34 +5273,37 @@ void TabPrintSupportIsland::set_island_context(ModelObject* parent_object, uint3
     }
 }
 
-void TabPrintSupportIsland::apply_s9_geometry_key_gating()
+void TabPrintSupportIsland::apply_s10_raft_key_gating()
 {
     if (!m_active_page)
         return;
-    const wxString s10_reason = _L("Geometry and support-type island overrides are enabled in S10.");
-    for (const std::string &gk : support_island_geometry_keys())
-        toggle_option(gk, false, -1, s10_reason);
+    // S10: All support geometry & support-type keys are unlocked per island.
+    // Only raft keys remain object/global-only because raft lifts the entire object Z frame.
+    const wxString raft_reason = _L("Raft lifts the entire object and must be configured at the object or global level.");
+    for (const char *rk : { "raft_layers", "raft_contact_distance", "raft_expansion",
+                            "raft_first_layer_density", "raft_first_layer_expansion" })
+        toggle_option(rk, false, -1, raft_reason);
 }
 
 void TabPrintSupportIsland::activate_selected_page(std::function<void()> throw_if_canceled)
 {
     TabPrintModel::activate_selected_page(throw_if_canceled);
-    apply_s9_geometry_key_gating();
+    apply_s10_raft_key_gating();
 }
 
 void TabPrintSupportIsland::update()
 {
     TabPrintModel::update();
-    apply_s9_geometry_key_gating();
+    apply_s10_raft_key_gating();
 }
 
 void TabPrintSupportIsland::on_value_change(const std::string& opt_key, const boost::any& value)
 {
-    // S9: Geometry/support-type keys are gated (read-only until S10).
+    // S10: Keep raft keys read-only at the per-island level; all geometry & fill keys are editable.
     std::string base_key = opt_key;
     if (const auto pos = base_key.find('#'); pos != std::string::npos)
         base_key = base_key.substr(0, pos);
-    if (is_support_island_geometry_key(base_key))
+    if (is_raft_only_key(base_key))
         return;
     TabPrintModel::on_value_change(opt_key, value);
 }
