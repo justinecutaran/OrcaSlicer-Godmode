@@ -48,6 +48,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
 34. [Per-Island Support Type & Geometry Overrides (Partitioned Multi-Zone Support Generation)](#34-per-island-support-type--geometry-overrides-partitioned-multi-zone-support-generation)
 35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
+36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -650,6 +651,28 @@ Upgrades the `Support Painting` gizmo (`GLGizmoFdmSupports`) with two precision 
   - Consistent controls: `Left-click` enforces, `Right-click` blocks, `Shift + Left/Right-click` erases, `Alt + Click` selects closed edge loops, `Ctrl + Scroll` adjusts coplanar angle or strip width/corner radius. Every action records an Undo/Redo snapshot and refreshes Live Rough Preview Tier 1.
 - Key files: `src/libslic3r/Geometry/SupportPaintSelector.{hpp,cpp}`, `src/libslic3r/TriangleSelector.{hpp,cpp}`, `src/libslic3r/CMakeLists.txt`, `src/slic3r/GUI/Gizmos/GLGizmoPainterBase.{hpp,cpp}`, `src/slic3r/GUI/Gizmos/GLGizmoFdmSupports.{hpp,cpp}`, `docs/HLSD/manual-support-selection.md`.
 - Tests: `tests/libslic3r/test_support_paint_selector.cpp` (`[support][paint]`).
+
+---
+
+## 36. Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)
+
+Classifies overhanging perimeter segments by physical tension geometry — **Straight** (flat/gentle ledges), **Convex** (outward curves such as male external threads and bosses where filament tension clamps the bead into the wall), and **Concave** (inward curves such as female internal threads, bores, and inside fillets where filament tension pulls into open air and causes bowstringing) — and gives each geometry independent speed, flow, acceleration, and fan settings completely decoupled from straight `bridge_flow` / `bridge_speed` (100% inert and byte-identical when disabled):
+- **Settings (`Quality → Overhangs`, `comAdvanced`; available globally, per-object, per-plate, per-modifier, and in height ranges):**
+  - `Enable geometry-aware overhangs` (`enable_geometry_overhangs`, bool, default `false`)
+  - `Geometry overhang threshold` (`overhang_geometry_min_overhang`, `%`, default `25%`, range `5–100%`)
+  - `Curved overhang max radius` (`overhang_geometry_max_radius`, mm, default `25.0`, range `1–500`)
+  - `Force Inner/Outer on concave overhangs` (`overhang_concave_inner_first`, bool, default `true`)
+  - Per-geometry profiles (`straight`, `convex`, `concave`):
+    - `overhang_<g>_speed` (`mm/s` or `%`, `0` = inherit; defaults `25` / `35` / `12 mm/s`)
+    - `overhang_<g>_flow` (flow multiplier, `0` = inherit; defaults `1.00` / `1.00` / `1.05` — automatically un-applies `bridge_flow` on `erOverhangPerimeter` so straight-bridge calibration never starves curved overhangs)
+    - `overhang_<g>_acceleration` (`mm/s²`, `0` = inherit)
+    - `overhang_<g>_fan_speed` (`%`, `-1` = inherit standard overhang/layer fan, `0–100` = exact fan %)
+- **Architecture (`OverhangGeometry.{hpp,cpp}`, `ExtrusionProcessor.hpp`, `PerimeterGenerator.cpp`, `GCode.{hpp,cpp}`, `CoolingBuffer.cpp`):**
+  - Uses exact Menger circumcircle curvature over a midpoint arc window combined with the orientation-invariant signed-distance gradient of `prev->lslices` (`d(M + ε·δ̂) - d(M - ε·δ̂)`), remaining 100% immune to `overhang_reverse` loop reversal and open Arachne paths.
+  - `island_has_concave_overhang()` switches only concave-overhanging islands (e.g., female inner threads) to `Inner/Outer` while keeping convex islands (e.g., male screws on the same plate) on global `wall_sequence`.
+  - Emits per-segment `dE * flow_multiplier`, dynamic acceleration transitions, and parameterized `;_OVERHANG_GEOM_FAN_START <pct>` / `;_OVERHANG_GEOM_FAN_END` markers consumed by `CoolingBuffer`.
+- Key files: `src/libslic3r/GCode/OverhangGeometry.{hpp,cpp}`, `src/libslic3r/GCode/ExtrusionProcessor.hpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/geometry-overhangs.md`.
+- Tests: `tests/libslic3r/test_overhang_geometry.cpp`, `tests/fff_print/test_overhang_geometry.cpp` (`[OverhangGeometry]`).
 
 ---
 

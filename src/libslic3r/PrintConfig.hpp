@@ -1636,10 +1636,35 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInt,                  bridge_fan_prespin_ms))
 )
 
+// Geometry-aware overhang options (Straight / Convex / Concave) chained as a
+// single-inheritance base class (avoiding StaticPrintConfig diamond ambiguity
+// while staying well under MSVC's Boost.PP nested-macro expansion limit).
+PRINT_CONFIG_CLASS_DERIVED_DEFINE(
+    PrintRegionGeometryOverhangConfig,
+    (PrintRegionBridgeTierConfig),
+
+    ((ConfigOptionBool,                 enable_geometry_overhangs))
+    ((ConfigOptionPercent,              overhang_geometry_min_overhang))
+    ((ConfigOptionFloat,                overhang_geometry_max_radius))
+    ((ConfigOptionBool,                 overhang_concave_inner_first))
+    ((ConfigOptionFloatOrPercent,       overhang_straight_speed))
+    ((ConfigOptionFloat,                overhang_straight_flow))
+    ((ConfigOptionFloat,                overhang_straight_acceleration))
+    ((ConfigOptionInt,                  overhang_straight_fan_speed))
+    ((ConfigOptionFloatOrPercent,       overhang_convex_speed))
+    ((ConfigOptionFloat,                overhang_convex_flow))
+    ((ConfigOptionFloat,                overhang_convex_acceleration))
+    ((ConfigOptionInt,                  overhang_convex_fan_speed))
+    ((ConfigOptionFloatOrPercent,       overhang_concave_speed))
+    ((ConfigOptionFloat,                overhang_concave_flow))
+    ((ConfigOptionFloat,                overhang_concave_acceleration))
+    ((ConfigOptionInt,                  overhang_concave_fan_speed))
+)
+
 // This object is mapped to Perl as Slic3r::Config::PrintRegion.
 PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     PrintRegionConfig,
-    (PrintRegionBridgeTierConfig),
+    (PrintRegionGeometryOverhangConfig),
 
     ((ConfigOptionInts,  print_extruder_id))
     ((ConfigOptionStrings,  print_extruder_variant))

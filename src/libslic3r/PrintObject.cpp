@@ -1888,6 +1888,10 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "overhang_wall_min_width"
             || opt_key == "overhang_wall_min_angle"
             || opt_key == "overhang_wall_flow_ratio"
+            || opt_key == "enable_geometry_overhangs"
+            || opt_key == "overhang_geometry_min_overhang"
+            || opt_key == "overhang_geometry_max_radius"
+            || opt_key == "overhang_concave_inner_first"
             || opt_key == "wall_direction"
             || opt_key == "enable_overhang_speed"
             || opt_key == "detect_thin_wall"
@@ -1982,7 +1986,19 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bridge_short_fan_speed"
             || opt_key == "bridge_medium_fan_speed"
             || opt_key == "bridge_long_fan_speed"
-            || opt_key == "bridge_fan_prespin_ms") {
+            || opt_key == "bridge_fan_prespin_ms"
+            || opt_key == "overhang_straight_speed"
+            || opt_key == "overhang_straight_flow"
+            || opt_key == "overhang_straight_acceleration"
+            || opt_key == "overhang_straight_fan_speed"
+            || opt_key == "overhang_convex_speed"
+            || opt_key == "overhang_convex_flow"
+            || opt_key == "overhang_convex_acceleration"
+            || opt_key == "overhang_convex_fan_speed"
+            || opt_key == "overhang_concave_speed"
+            || opt_key == "overhang_concave_flow"
+            || opt_key == "overhang_concave_acceleration"
+            || opt_key == "overhang_concave_fan_speed") {
             invalidated |= m_print->invalidate_step(psGCodeExport);
         } else if (
                opt_key == "flush_into_infill"

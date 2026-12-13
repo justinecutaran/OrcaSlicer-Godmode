@@ -68,6 +68,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   33. [Per-Support-Island Settings Entities (Fill/Extrusion & Preset Overrides)](#33-per-support-island-settings-entities-fillextrusion--preset-overrides)
   34. [Per-Island Support Type & Geometry Overrides (Mixed Normal + Tree Zones)](#34-per-island-support-type--geometry-overrides-mixed-normal--tree-zones)
   35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
+  36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
 
 ---
 
@@ -662,6 +663,32 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
    - **Shortcuts:** `Left-click` enforce · `Right-click` block · `Shift + Left/Right-click` erase · `Alt + Click` closed loop · `Ctrl + Mouse wheel` adjust angle / width / radius.
 
 *(Full design doc: [`docs/HLSD/manual-support-selection.md`](HLSD/manual-support-selection.md))*
+
+---
+
+### 36. Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)
+
+**Problem solved:** Straight bridges, convex overhangs (like male external threads and outer bosses), and concave overhangs (like female internal threads, holes, and inside fillets) have opposite tension physics. On a convex screw, circumferential filament tension pulls the bead *into* the wall and clamps it down. On a concave inner thread, that same tension pulls the bead *into empty air* across the bore, causing bowstringing / straight chord shortcuts—made worse because stock OrcaSlicer feeds straight-bridge `bridge_flow` and `bridge_speed` directly into overhanging perimeters (`erOverhangPerimeter`) and ignores curvature sign.
+
+#### How to use
+1. Open **Quality → Overhangs** (global Process, per-object, per-plate, per-modifier, or height range) and check **`Enable geometry-aware overhangs`** (`enable_geometry_overhangs`).
+2. Configure classification thresholds:
+   - **`Geometry overhang threshold`** (`overhang_geometry_min_overhang`, default `25%`) — minimum unsupported percentage of line width to activate geometry profiles (`erOverhangPerimeter` always qualifies).
+   - **`Curved overhang max radius`** (`overhang_geometry_max_radius`, default `25 mm`) — arcs with radius ≤ this value classify as **Convex** or **Concave**; straight edges and gentler arcs classify as **Straight**.
+   - **`Force Inner/Outer on concave overhangs`** (`overhang_concave_inner_first`, default `on`) — automatically prints inner walls before outer walls on islands with concave overhangs (such as female threads) for a lateral weld anchor, while keeping convex male screws on your global wall order.
+3. Tune independent profiles for each geometry:
+
+| Geometry | Speed (`mm/s` or `%`, `0` = inherit) | Flow Ratio (`0` = inherit, decoupled from `bridge_flow`) | Acceleration (`mm/s²`, `0` = inherit) | Fan Speed (`-1` = inherit, `0–100%`) |
+|---|---|---|---|---|
+| **Straight** (`overhang_straight_*`) | Default `25 mm/s` | Default `1.00` | Default `0` | Default `-1` |
+| **Convex** (`overhang_convex_*`) | Default `35 mm/s` | Default `1.00` | Default `0` | Default `-1` |
+| **Concave** (`overhang_concave_*`) | Default `12 mm/s` | Default `1.05` (extra weld squish) | Default `0` | Default `-1` (try `50–75%` on PLA internal threads) |
+
+#### Practical Tips for Internal Threads
+- Because `overhang_<g>_flow` automatically un-applies `bridge_flow` on overhanging perimeters, you can keep aggressive low-flow straight-bridge settings from Bayesian calibration without starving curved overhangs.
+- Changing any of the 12 per-geometry speed/flow/acceleration/fan parameters only invalidates G-code export (`psGCodeExport`), so reslicing to inspect speeds and fan commands in Preview is instantaneous.
+
+*(Full design doc: [`docs/HLSD/geometry-overhangs.md`](HLSD/geometry-overhangs.md))*
 
 ---
 

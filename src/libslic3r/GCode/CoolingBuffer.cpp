@@ -100,11 +100,15 @@ struct CoolingLine
         // Length-tiered bridge fan control markers.
         TYPE_BRIDGE_TIER_FAN_START     = 1 << 24,
         TYPE_BRIDGE_TIER_FAN_END       = 1 << 25,
+        // Geometry-aware overhang fan control markers (Straight / Convex / Concave).
+        TYPE_OVERHANG_GEOM_FAN_START   = 1 << 26,
+        TYPE_OVERHANG_GEOM_FAN_END     = 1 << 27,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
         type(type), line_start(line_start), line_end(line_end),
-        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false), bridge_tier_fan_speed(-2) {}
+        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false),
+        bridge_tier_fan_speed(-2), overhang_geom_fan_speed(-2) {}
 
     bool adjustable(bool slowdown_external_perimeters) const {
         return (this->type & TYPE_ADJUSTABLE) &&
@@ -133,6 +137,8 @@ struct CoolingLine
     bool    slowdown;
     // Requested bridge tier fan speed (-1 = keep base fan, 0..100 = explicit %, -2 = unused).
     int     bridge_tier_fan_speed;
+    // Requested geometry overhang fan speed (0..100 = explicit %, -2 = unused).
+    int     overhang_geom_fan_speed;
 };
 
 // Calculate the required per extruder time stretches.
@@ -578,6 +584,15 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.bridge_tier_fan_speed = (*p != '\0') ? std::clamp(std::atoi(p), -1, 100) : -1;
         } else if (boost::starts_with(sline, ";_BRIDGE_TIER_FAN_END")) {
             line.type = CoolingLine::TYPE_BRIDGE_TIER_FAN_END;
+        } else if (boost::starts_with(sline, ";_OVERHANG_GEOM_FAN_START")) {
+            line.type = CoolingLine::TYPE_OVERHANG_GEOM_FAN_START;
+            constexpr size_t prefix_len = 25; // strlen(";_OVERHANG_GEOM_FAN_START")
+            const char *p = sline.c_str() + prefix_len;
+            while (*p == ' ' || *p == '\t')
+                ++p;
+            line.overhang_geom_fan_speed = (*p != '\0') ? std::clamp(std::atoi(p), 0, 100) : -1;
+        } else if (boost::starts_with(sline, ";_OVERHANG_GEOM_FAN_END")) {
+            line.type = CoolingLine::TYPE_OVERHANG_GEOM_FAN_END;
         } else if (boost::starts_with(sline, "G4 ")) {
             // Parse the wait time.
             line.type = CoolingLine::TYPE_G4;
@@ -932,6 +947,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
     bool need_set_fan = m_belt_band_active;
     bool bridge_tier_fan_active = false;
     int  bridge_tier_fan_speed_req = -2;
+    bool overhang_geom_fan_active = false;
+    int  overhang_geom_fan_speed_req = -2;
 
     // Optional lookahead pre-spin for tiered bridges requesting a fan increase.
     std::unordered_map<size_t, int> prespin_fan_at_line;
@@ -941,6 +958,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
         const size_t barrier_mask = CoolingLine::TYPE_SET_TOOL |
                                     CoolingLine::TYPE_BRIDGE_TIER_FAN_START |
                                     CoolingLine::TYPE_BRIDGE_TIER_FAN_END |
+                                    CoolingLine::TYPE_OVERHANG_GEOM_FAN_START |
+                                    CoolingLine::TYPE_OVERHANG_GEOM_FAN_END |
                                     CoolingLine::TYPE_OVERHANG_FAN_START |
                                     CoolingLine::TYPE_OVERHANG_FAN_END |
                                     CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START |
@@ -1057,6 +1076,14 @@ std::string CoolingBuffer::apply_layer_cooldown(
             bridge_tier_fan_active    = false;
             bridge_tier_fan_speed_req = -2;
             need_set_fan              = true;
+        } else if (line->type & CoolingLine::TYPE_OVERHANG_GEOM_FAN_START) {
+            overhang_geom_fan_active    = true;
+            overhang_geom_fan_speed_req = line->overhang_geom_fan_speed;
+            need_set_fan                = true;
+        } else if (line->type & CoolingLine::TYPE_OVERHANG_GEOM_FAN_END) {
+            overhang_geom_fan_active    = false;
+            overhang_geom_fan_speed_req = -2;
+            need_set_fan                = true;
         }
         else if (line->type & CoolingLine::TYPE_EXTRUDE_END) {
             // Just remove this comment.
@@ -1162,6 +1189,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
             } else if (bridge_tier_fan_control && bridge_tier_fan_active) {
                 set_fan(bridge_tier_fan_speed_req >= 0 ? bridge_tier_fan_speed_req : m_fan_speed);
+            } else if (bridge_tier_fan_control && overhang_geom_fan_active && overhang_geom_fan_speed_req >= 0) {
+                set_fan(overhang_geom_fan_speed_req);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
                 set_fan(overhang_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate internal bridge fan speed control

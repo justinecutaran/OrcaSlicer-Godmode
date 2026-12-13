@@ -846,6 +846,8 @@ protected:
     std::array<int, ExtrusionRole::erCount>  m_role_based_fan_marker_layer;
     int                                      m_bridge_tier_fan_active_speed { -2 };
     int                                      m_bridge_tier_fan_marker_layer { -1 };
+    int                                      m_overhang_geom_fan_active_speed { -2 };
+    int                                      m_overhang_geom_fan_marker_layer { -1 };
     // Markers for the Pressure Equalizer to recognize the extrusion type.
     // The Pressure Equalizer removes the markers from the final G-code.
     bool                                m_enable_extrusion_role_markers;

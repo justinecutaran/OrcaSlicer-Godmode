@@ -2365,6 +2365,161 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(10.));
 
+    // Geometry-Aware Overhang Profiles (Straight / Convex / Concave)
+    def = this->add("enable_geometry_overhangs", coBool);
+    def->label = L("Enable geometry-aware overhangs");
+    def->category = L("Quality");
+    def->tooltip = L("Classify overhanging perimeter segments into Straight, Convex (tension pulls into the wall, e.g. male threads), and Concave (tension pulls into open air, e.g. female threads and holes) and apply independent speed, flow, acceleration, and fan overrides decoupled from straight bridge settings.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("overhang_geometry_min_overhang", coPercent);
+    def->label = L("Geometry overhang threshold");
+    def->category = L("Quality");
+    def->tooltip = L("Minimum unsupported line width percentage required for a perimeter segment to use Straight, Convex, or Concave overhang profiles (100% overhanging perimeters always qualify).");
+    def->sidetext = L("%");
+    def->min = 5.;
+    def->max = 100.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(25.));
+
+    def = this->add("overhang_geometry_max_radius", coFloat);
+    def->label = L("Curved overhang max radius");
+    def->category = L("Quality");
+    def->tooltip = L("Overhang arcs with radius of curvature at or below this value are classified as Convex or Concave. Flatter curves and straight walls above this radius use the Straight overhang profile.");
+    def->sidetext = L("mm");
+    def->min = 1.;
+    def->max = 500.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(25.0));
+
+    def = this->add("overhang_concave_inner_first", coBool);
+    def->label = L("Force Inner/Outer on concave overhangs");
+    def->category = L("Quality");
+    def->tooltip = L("Automatically switch islands with concave overhangs (such as internal threads and holes) to Inner/Outer wall order so inner walls print first as a lateral weld anchor, while keeping convex overhangs on the global wall order.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    // Straight overhang profile
+    def = this->add("overhang_straight_speed", coFloatOrPercent);
+    def->label = L("Straight overhang speed");
+    def->category = L("Quality");
+    def->tooltip = L("Printing speed for straight overhanging walls (mm/s, or % of standard overhang speed). Set to 0 to inherit standard overhang speed.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(25., false));
+
+    def = this->add("overhang_straight_flow", coFloat);
+    def->label = L("Straight overhang flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Extrusion flow ratio for straight overhanging walls, decoupled from straight bridge flow on overhanging perimeters. Set to 0 to inherit.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("overhang_straight_acceleration", coFloat);
+    def->label = L("Straight overhang acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration for straight overhanging walls. Set to 0 to inherit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 100000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("overhang_straight_fan_speed", coInt);
+    def->label = L("Straight overhang fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for straight overhanging walls. Set to -1 to inherit standard overhang/layer fan speed.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    // Convex overhang profile
+    def = this->add("overhang_convex_speed", coFloatOrPercent);
+    def->label = L("Convex overhang speed");
+    def->category = L("Quality");
+    def->tooltip = L("Printing speed for convex overhanging walls (e.g. external male threads and outer bosses, where filament tension pulls into the wall). Set to 0 to inherit.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(35., false));
+
+    def = this->add("overhang_convex_flow", coFloat);
+    def->label = L("Convex overhang flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Extrusion flow ratio for convex overhanging walls, decoupled from straight bridge flow on overhanging perimeters. Set to 0 to inherit.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("overhang_convex_acceleration", coFloat);
+    def->label = L("Convex overhang acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration for convex overhanging walls. Set to 0 to inherit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 100000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("overhang_convex_fan_speed", coInt);
+    def->label = L("Convex overhang fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for convex overhanging walls. Set to -1 to inherit standard overhang/layer fan speed.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    // Concave overhang profile
+    def = this->add("overhang_concave_speed", coFloatOrPercent);
+    def->label = L("Concave overhang speed");
+    def->category = L("Quality");
+    def->tooltip = L("Printing speed for concave overhanging walls (e.g. internal female threads, holes, and inside fillets, where filament tension pulls into open air). Slower speeds reduce bowstringing. Set to 0 to inherit.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(12., false));
+
+    def = this->add("overhang_concave_flow", coFloat);
+    def->label = L("Concave overhang flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Extrusion flow ratio for concave overhanging walls, decoupled from straight bridge flow on overhanging perimeters. Slightly higher flow (1.03-1.10) improves lateral and interlayer weld to resist bowstringing. Set to 0 to inherit.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.05));
+
+    def = this->add("overhang_concave_acceleration", coFloat);
+    def->label = L("Concave overhang acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration for concave overhanging walls. Lowering acceleration reduces dynamic drag on tight internal curves. Set to 0 to inherit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 100000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("overhang_concave_fan_speed", coInt);
+    def->label = L("Concave overhang fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for concave overhanging walls. Moderate fan (50-75%) can help beads weld to the previous layer before freezing instead of peeling across the bore. Set to -1 to inherit.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
     def = this->add("enable_overhang_speed", coBools);
     def->label = L("Slow down for overhangs");
     def->category = L("Speed");
@@ -14070,7 +14225,7 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
 #define PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION(r, data, CLASS_NAME) Slic3r::CLASS_NAME::initialize_cache();
 #define PRINT_CONFIG_CACHE_INITIALIZE(CLASSES_SEQ)     BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_DEFINITION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))     int print_config_static_initializer() {         /* For some reason it's important this function doesn't get optimized out, so this should work. */         static volatile int ret = 1;         BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))         return ret;     }
 PRINT_CONFIG_CACHE_INITIALIZE((
-    PrintObjectConfig, PrintRegionBridgeTierConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
+    PrintObjectConfig, PrintRegionBridgeTierConfig, PrintRegionGeometryOverhangConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
     SLAMaterialConfig, SLAPrintConfig, SLAPrintObjectConfig, SLAPrinterConfig, SLAFullPrintConfig))
 static int print_config_static_initialized = print_config_static_initializer();
 

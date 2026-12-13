@@ -3234,6 +3234,22 @@ void TabPrint::build()
         optgroup->append_single_option_line("wave_overhang_max_distance", "quality_settings_overhangs#wave-overhangs");
         optgroup->append_single_option_line("wave_overhang_flow_ratio", "quality_settings_overhangs#wave-overhangs");
         optgroup->append_single_option_line("wave_overhang_speed", "quality_settings_overhangs#wave-overhangs");
+        optgroup->append_single_option_line("enable_geometry_overhangs", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_geometry_min_overhang", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_geometry_max_radius", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_concave_inner_first", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_straight_speed", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_straight_flow", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_straight_acceleration", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_straight_fan_speed", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_convex_speed", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_convex_flow", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_convex_acceleration", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_convex_fan_speed", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_concave_speed", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_concave_flow", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_concave_acceleration", "quality_settings_overhangs");
+        optgroup->append_single_option_line("overhang_concave_fan_speed", "quality_settings_overhangs");
 
     page = add_options_page(L("Strength"), "custom-gcode_strength"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Walls"), L"param_wall");

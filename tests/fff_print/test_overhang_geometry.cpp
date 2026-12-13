@@ -1,0 +1,377 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "libslic3r/ExtrusionEntity.hpp"
+#include "libslic3r/ExtrusionEntityCollection.hpp"
+#include "libslic3r/GCodeReader.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+
+#include "test_helpers.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace Slic3r;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// Build a watertight revolved frustum/cylinder with optional inner bore that tapers linearly from z0 to z1.
+TriangleMesh make_tapered_tube(double cx, double cy, double z0, double z1,
+                               double r_out_bot, double r_out_top,
+                               double r_in_bot, double r_in_top, int segs = 48)
+{
+    indexed_triangle_set its;
+    const bool has_hole = (r_in_bot > 0.0 && r_in_top > 0.0);
+
+    if (!has_hole) {
+        // Solid frustum (male screw-like convex overhang when r_out_top > r_out_bot)
+        const int bot_center = 0;
+        const int top_center = 1;
+        its.vertices.emplace_back(float(cx), float(cy), float(z0));
+        its.vertices.emplace_back(float(cx), float(cy), float(z1));
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            its.vertices.emplace_back(float(cx + r_out_bot * std::cos(a)), float(cy + r_out_bot * std::sin(a)), float(z0));
+        }
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            its.vertices.emplace_back(float(cx + r_out_top * std::cos(a)), float(cy + r_out_top * std::sin(a)), float(z1));
+        }
+        const int b0 = 2;
+        const int t0 = 2 + segs;
+        for (int i = 0; i < segs; ++i) {
+            const int j = (i + 1) % segs;
+            // Bottom cap (normal -Z)
+            its.indices.emplace_back(bot_center, b0 + j, b0 + i);
+            // Top cap (normal +Z)
+            its.indices.emplace_back(top_center, t0 + i, t0 + j);
+            // Outer wall
+            its.indices.emplace_back(b0 + i, b0 + j, t0 + j);
+            its.indices.emplace_back(b0 + i, t0 + j, t0 + i);
+        }
+    } else {
+        // Hollow tube (female inner thread-like concave overhang when r_in_top < r_in_bot)
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            const double c = std::cos(a), s = std::sin(a);
+            its.vertices.emplace_back(float(cx + r_out_bot * c), float(cy + r_out_bot * s), float(z0)); // 0..segs-1
+        }
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            const double c = std::cos(a), s = std::sin(a);
+            its.vertices.emplace_back(float(cx + r_out_top * c), float(cy + r_out_top * s), float(z1)); // segs..2*segs-1
+        }
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            const double c = std::cos(a), s = std::sin(a);
+            its.vertices.emplace_back(float(cx + r_in_bot * c), float(cy + r_in_bot * s), float(z0)); // 2*segs..3*segs-1
+        }
+        for (int i = 0; i < segs; ++i) {
+            const double a = 2.0 * kPi * double(i) / double(segs);
+            const double c = std::cos(a), s = std::sin(a);
+            its.vertices.emplace_back(float(cx + r_in_top * c), float(cy + r_in_top * s), float(z1)); // 3*segs..4*segs-1
+        }
+        const int ob = 0, ot = segs, ib = 2 * segs, it = 3 * segs;
+        for (int i = 0; i < segs; ++i) {
+            const int j = (i + 1) % segs;
+            // Outer wall
+            its.indices.emplace_back(ob + i, ob + j, ot + j);
+            its.indices.emplace_back(ob + i, ot + j, ot + i);
+            // Inner wall (reversed winding so normals point inward into hole)
+            its.indices.emplace_back(ib + j, ib + i, it + i);
+            its.indices.emplace_back(ib + j, it + i, it + j);
+            // Bottom annulus (normal -Z)
+            its.indices.emplace_back(ob + j, ob + i, ib + i);
+            its.indices.emplace_back(ob + j, ib + i, ib + j);
+            // Top annulus (normal +Z)
+            its.indices.emplace_back(ot + i, ot + j, it + j);
+            its.indices.emplace_back(ot + i, it + j, it + i);
+        }
+    }
+    return TriangleMesh(std::move(its));
+}
+
+// Straight 60-degree overhanging prism along +Y: bottom y in [0, 8], top y in [0, 12] over height 3 mm.
+TriangleMesh make_straight_overhang_prism(double x0, double y0, double width_x, double base_y, double top_y, double height_z)
+{
+    indexed_triangle_set its;
+    its.vertices = {
+        {float(x0),           float(y0),          0.f},           // 0
+        {float(x0 + width_x), float(y0),          0.f},           // 1
+        {float(x0 + width_x), float(y0 + base_y), 0.f},           // 2
+        {float(x0),           float(y0 + base_y), 0.f},           // 3
+        {float(x0),           float(y0),          float(height_z)}, // 4
+        {float(x0 + width_x), float(y0),          float(height_z)}, // 5
+        {float(x0 + width_x), float(y0 + top_y),  float(height_z)}, // 6
+        {float(x0),           float(y0 + top_y),  float(height_z)}, // 7
+    };
+    its.indices = {
+        {0, 2, 1}, {0, 3, 2}, // bottom
+        {4, 5, 6}, {4, 6, 7}, // top
+        {0, 1, 5}, {0, 5, 4}, // front (vertical)
+        {2, 3, 7}, {2, 7, 6}, // back (overhanging)
+        {0, 4, 7}, {0, 7, 3}, // left
+        {1, 2, 6}, {1, 6, 5}, // right
+    };
+    return TriangleMesh(std::move(its));
+}
+
+std::string extract_executable_gcode(const std::string &gcode)
+{
+    const size_t start = gcode.find("; EXECUTABLE_BLOCK_START");
+    const size_t end   = gcode.find("; EXECUTABLE_BLOCK_END");
+    if (start != std::string::npos && end != std::string::npos && end > start)
+        return gcode.substr(start, end - start);
+    const size_t cfg_pos = gcode.find("; CONFIG_BLOCK_START");
+    return cfg_pos == std::string::npos ? gcode : gcode.substr(0, cfg_pos);
+}
+
+struct GCodeFeatureStats {
+    bool   saw_speed_concave  = false;
+    bool   saw_speed_convex   = false;
+    bool   saw_speed_straight = false;
+    bool   saw_accel_concave  = false;
+    bool   saw_fan_concave    = false;
+    bool   saw_fan_convex     = false;
+    bool   saw_leaked_marker  = false;
+    double max_e_per_mm_at_concave_speed = 0.0;
+};
+
+GCodeFeatureStats inspect_gcode(const std::string &gcode,
+                                double target_concave_f,
+                                double target_convex_f,
+                                double target_straight_f,
+                                int target_concave_accel,
+                                int target_concave_fan_s,
+                                int target_convex_fan_s)
+{
+    GCodeFeatureStats stats;
+    std::istringstream iss(gcode);
+    std::string line;
+    double cur_x = 0.0, cur_y = 0.0, cur_e = 0.0, cur_f = 0.0;
+    bool relative_e = false;
+    bool in_z_band  = false;
+
+    while (std::getline(iss, line)) {
+        if (line.find("_OVERHANG_GEOM_FAN_") != std::string::npos)
+            stats.saw_leaked_marker = true;
+        if (line.rfind("M83", 0) == 0)
+            relative_e = true;
+        else if (line.rfind("M82", 0) == 0)
+            relative_e = false;
+        else if (line.rfind("M204", 0) == 0) {
+            const size_t ppos = line.find('P');
+            const size_t spos = line.find('S');
+            const size_t pos  = (ppos != std::string::npos) ? ppos : spos;
+            if (pos != std::string::npos && in_z_band) {
+                const int val = std::atoi(line.c_str() + pos + 1);
+                if (std::abs(val - target_concave_accel) <= 10)
+                    stats.saw_accel_concave = true;
+            }
+        } else if (line.rfind("M106", 0) == 0 && in_z_band) {
+            const size_t spos = line.find('S');
+            if (spos != std::string::npos) {
+                const int s_val = std::atoi(line.c_str() + spos + 1);
+                if (std::abs(s_val - target_concave_fan_s) <= 2)
+                    stats.saw_fan_concave = true;
+                if (std::abs(s_val - target_convex_fan_s) <= 2)
+                    stats.saw_fan_convex = true;
+            }
+        } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+            double nx = cur_x, ny = cur_y, de = 0.0;
+            bool has_xy = false, has_e = false;
+            std::istringstream tok(line);
+            std::string w;
+            tok >> w;
+            while (tok >> w) {
+                if (w.empty() || w[0] == ';')
+                    break;
+                if (w[0] == 'X') { nx = std::atof(w.c_str() + 1); has_xy = true; }
+                else if (w[0] == 'Y') { ny = std::atof(w.c_str() + 1); has_xy = true; }
+                else if (w[0] == 'Z') {
+                    const double nz = std::atof(w.c_str() + 1);
+                    in_z_band = (nz >= 0.7 && nz <= 2.9);
+                } else if (w[0] == 'F') {
+                    cur_f = std::atof(w.c_str() + 1);
+                } else if (w[0] == 'E') {
+                    const double ev = std::atof(w.c_str() + 1);
+                    de = relative_e ? ev : (ev - cur_e);
+                    cur_e = relative_e ? (cur_e + ev) : ev;
+                    has_e = true;
+                }
+            }
+            if (in_z_band && has_xy && has_e && de > 0.0) {
+                const double dist = std::hypot(nx - cur_x, ny - cur_y);
+                if (dist > 0.05) {
+                    if (std::abs(cur_f - target_concave_f) <= 90.0) {
+                        stats.saw_speed_concave = true;
+                        stats.max_e_per_mm_at_concave_speed = std::max(stats.max_e_per_mm_at_concave_speed, de / dist);
+                    }
+                    if (std::abs(cur_f - target_convex_f) <= 90.0)
+                        stats.saw_speed_convex = true;
+                    if (std::abs(cur_f - target_straight_f) <= 90.0)
+                        stats.saw_speed_straight = true;
+                }
+            }
+            if (has_xy) { cur_x = nx; cur_y = ny; }
+        }
+    }
+    return stats;
+}
+
+DynamicPrintConfig make_base_config()
+{
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    cfg.set_deserialize_strict("layer_height", "0.2");
+    cfg.set_deserialize_strict("initial_layer_print_height", "0.2");
+    cfg.set_deserialize_strict("wall_loops", "3");
+    cfg.set_deserialize_strict("outer_wall_speed", "120");
+    cfg.set_deserialize_strict("inner_wall_speed", "150");
+    cfg.set_deserialize_strict("filament_max_volumetric_speed", "20");
+    cfg.set_deserialize_strict("bridge_speed", "20");
+    cfg.set_deserialize_strict("bridge_flow", "0.70");
+    cfg.set_deserialize_strict("enable_overhang_speed", "1");
+    cfg.set_deserialize_strict("overhang_1_4_speed", "80");
+    cfg.set_deserialize_strict("overhang_2_4_speed", "60");
+    cfg.set_deserialize_strict("overhang_3_4_speed", "40");
+    cfg.set_deserialize_strict("overhang_4_4_speed", "20");
+    cfg.set_deserialize_strict("default_acceleration", "5000");
+    cfg.set_deserialize_strict("outer_wall_acceleration", "4000");
+    cfg.set_deserialize_strict("enable_support", "0");
+    cfg.set_deserialize_strict("skirt_loops", "0");
+    cfg.set_deserialize_strict("brim_width", "0");
+    cfg.set_deserialize_strict("close_fan_the_first_x_layers", "1");
+    cfg.set_deserialize_strict("fan_min_speed", "80");
+    cfg.set_deserialize_strict("fan_max_speed", "80");
+    cfg.set_deserialize_strict("enable_overhang_bridge_fan", "1");
+    cfg.set_deserialize_strict("overhang_fan_speed", "100");
+    cfg.set_deserialize_strict("slow_down_for_layer_cooling", "0");
+    cfg.set_deserialize_strict("enable_arc_fitting", "0");
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("Disabling geometry-aware overhangs preserves stock G-code byte-for-byte", "[OverhangGeometry]")
+{
+    // Female concave-overhang bore (hole shrinks from R=8.0 to R=4.5 over 3 mm => ~50 deg overhang)
+    TriangleMesh mesh = make_tapered_tube(50.0, 50.0, 0.0, 3.0, 14.0, 14.0, 8.0, 4.5, 48);
+
+    DynamicPrintConfig cfg_stock = make_base_config();
+    cfg_stock.set_deserialize_strict("enable_geometry_overhangs", "0");
+
+    DynamicPrintConfig cfg_modified_disabled = make_base_config();
+    cfg_modified_disabled.set_deserialize_strict("enable_geometry_overhangs", "0");
+    cfg_modified_disabled.set_deserialize_strict("overhang_concave_speed", "9");
+    cfg_modified_disabled.set_deserialize_strict("overhang_concave_flow", "1.25");
+    cfg_modified_disabled.set_deserialize_strict("overhang_concave_fan_speed", "50");
+
+    const std::string gcode_a = Test::slice({mesh}, cfg_stock);
+    const std::string gcode_b = Test::slice({mesh}, cfg_modified_disabled);
+
+    REQUIRE(extract_executable_gcode(gcode_a) == extract_executable_gcode(gcode_b));
+}
+
+TEST_CASE("Applies independent Straight, Convex, and Concave overhang profiles", "[OverhangGeometry]")
+{
+    // Three distinct overhanging features on one plate:
+    // 1. Female concave bore: inner radius shrinks 8.0 -> 3.5 over 3 mm (steep concave overhang)
+    // 2. Male convex frustum: outer radius expands 5.0 -> 9.5 over 3 mm (steep convex overhang)
+    // 3. Straight overhang ramp: back face expands 8.0 -> 12.5 over 3 mm (steep straight overhang)
+    TriangleMesh concave_bore = make_tapered_tube(30.0, 30.0, 0.0, 3.0, 14.0, 14.0, 8.0, 3.5, 48);
+    TriangleMesh convex_screw = make_tapered_tube(80.0, 30.0, 0.0, 3.0, 5.0,  9.5,  0.0, 0.0, 48);
+    TriangleMesh straight_ramp = make_straight_overhang_prism(120.0, 20.0, 20.0, 8.0, 12.5, 3.0);
+
+    DynamicPrintConfig cfg = make_base_config();
+    cfg.set_deserialize_strict("enable_geometry_overhangs", "1");
+    cfg.set_deserialize_strict("overhang_geometry_min_overhang", "25");
+    cfg.set_deserialize_strict("overhang_geometry_max_radius", "25");
+    cfg.set_deserialize_strict("overhang_concave_speed", "11");
+    cfg.set_deserialize_strict("overhang_concave_flow", "1.15");
+    cfg.set_deserialize_strict("overhang_concave_acceleration", "1200");
+    cfg.set_deserialize_strict("overhang_concave_fan_speed", "55");
+    cfg.set_deserialize_strict("overhang_convex_speed", "37");
+    cfg.set_deserialize_strict("overhang_convex_flow", "1.0");
+    cfg.set_deserialize_strict("overhang_convex_fan_speed", "95");
+    cfg.set_deserialize_strict("overhang_straight_speed", "23");
+    cfg.set_deserialize_strict("overhang_straight_flow", "0.95");
+
+    const std::string gcode = Test::slice({concave_bore, convex_screw, straight_ramp}, cfg);
+
+    // 55% fan => S140; 95% fan => S242
+    const GCodeFeatureStats stats = inspect_gcode(
+        gcode,
+        11.0 * 60.0,  // F660 concave
+        37.0 * 60.0,  // F2220 convex
+        23.0 * 60.0,  // F1380 straight
+        1200,         // concave accel
+        140,          // 55% fan
+        242           // 95% fan
+    );
+
+    REQUIRE_FALSE(stats.saw_leaked_marker);
+    REQUIRE(stats.saw_speed_concave);
+    REQUIRE(stats.saw_speed_convex);
+    REQUIRE(stats.saw_speed_straight);
+    REQUIRE(stats.saw_accel_concave);
+    REQUIRE(stats.saw_fan_concave);
+    REQUIRE(stats.saw_fan_convex);
+
+    // Verify flow boost decoupling: concave_flow = 1.15 produces more E/mm than concave_flow = 0.85
+    DynamicPrintConfig cfg_low_flow = cfg;
+    cfg_low_flow.set_deserialize_strict("overhang_concave_flow", "0.85");
+    const std::string gcode_low = Test::slice({concave_bore}, cfg_low_flow);
+    const std::string gcode_high = Test::slice({concave_bore}, cfg);
+
+    const auto stats_low  = inspect_gcode(gcode_low,  11.0 * 60.0, 37.0 * 60.0, 23.0 * 60.0, 1200, 140, 242);
+    const auto stats_high = inspect_gcode(gcode_high, 11.0 * 60.0, 37.0 * 60.0, 23.0 * 60.0, 1200, 140, 242);
+    REQUIRE(stats_high.max_e_per_mm_at_concave_speed > stats_low.max_e_per_mm_at_concave_speed * 1.25);
+}
+
+TEST_CASE("Forces Inner/Outer wall order selectively on concave overhang islands", "[OverhangGeometry]")
+{
+    TriangleMesh concave_bore = make_tapered_tube(30.0, 30.0, 0.0, 3.0, 14.0, 14.0, 8.0, 3.5, 48);
+    TriangleMesh convex_screw = make_tapered_tube(80.0, 30.0, 0.0, 3.0, 5.0,  9.5,  0.0, 0.0, 48);
+
+    DynamicPrintConfig cfg = make_base_config();
+    cfg.set_deserialize_strict("wall_sequence", "outer wall/inner wall");
+    cfg.set_deserialize_strict("enable_geometry_overhangs", "1");
+    cfg.set_deserialize_strict("overhang_concave_inner_first", "1");
+
+    Model model;
+    Print print;
+    Test::init_print({concave_bore, convex_screw}, print, model, cfg);
+    print.process();
+
+    // Object 0 = concave bore (should switch to Inner/Outer: first perimeter entity is inner erPerimeter)
+    // Object 1 = convex screw (should stay Outer/Inner: first perimeter entity is outer erExternalPerimeter / erOverhangPerimeter)
+    REQUIRE(print.objects().size() == 2);
+    auto first_role_on_layer = [](const PrintObject *obj, size_t layer_idx) -> ExtrusionRole {
+        const Layer *layer = obj->get_layer(layer_idx);
+        const ExtrusionEntityCollection &perims = layer->regions().front()->perimeters;
+        for (const ExtrusionEntity *e : perims.entities) {
+            if (const auto *coll = dynamic_cast<const ExtrusionEntityCollection *>(e)) {
+                for (const ExtrusionEntity *child : coll->entities)
+                    if (child)
+                        return child->role();
+            } else if (e) {
+                return e->role();
+            }
+        }
+        return erNone;
+    };
+
+    const ExtrusionRole concave_first_role = first_role_on_layer(print.objects()[0], 5);
+    const ExtrusionRole convex_first_role  = first_role_on_layer(print.objects()[1], 5);
+
+    REQUIRE(concave_first_role == erPerimeter);
+    REQUIRE((convex_first_role == erExternalPerimeter || convex_first_role == erOverhangPerimeter));
+}

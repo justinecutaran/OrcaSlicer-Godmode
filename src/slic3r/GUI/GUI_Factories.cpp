@@ -153,6 +153,7 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"make_overhang_printable", "", 11},
        {"bridge_density", "", 1},
        {"bridge_print_together", "", 1},
+       {"enable_geometry_overhangs", "", 1},
        {"ironing_expansion", "", 14},
        {"zaa_enabled", "", 1},
        {"zaa_minimize_perimeter_height", "", 2},

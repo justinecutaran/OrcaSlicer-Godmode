@@ -1440,6 +1440,16 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("wave_overhang_flow_ratio", has_wave_overhangs, -1, wave_reason);
     toggle_line("wave_overhang_speed", has_wave_overhangs, -1, wave_reason);
 
+    const bool has_geometry_overhangs = config->opt_bool("enable_geometry_overhangs");
+    const wxString geom_overhang_reason = _L("Enable geometry-aware overhangs to edit this setting.");
+    for (const char *el : {
+        "overhang_geometry_min_overhang", "overhang_geometry_max_radius", "overhang_concave_inner_first",
+        "overhang_straight_speed", "overhang_straight_flow", "overhang_straight_acceleration", "overhang_straight_fan_speed",
+        "overhang_convex_speed", "overhang_convex_flow", "overhang_convex_acceleration", "overhang_convex_fan_speed",
+        "overhang_concave_speed", "overhang_concave_flow", "overhang_concave_acceleration", "overhang_concave_fan_speed"
+    })
+        toggle_line(el, has_geometry_overhangs, -1, geom_overhang_reason);
+
     const bool has_tiered_bridges = config->opt_bool("enable_length_tiered_bridges");
     const wxString tiered_bridge_reason = _L("Enable length-tiered bridges to edit this setting.");
     for (const char *el : {

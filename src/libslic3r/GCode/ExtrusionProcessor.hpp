@@ -18,6 +18,7 @@
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/Line.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "OverhangGeometry.hpp"
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -482,9 +483,13 @@ inline PrecomputedOverhangLayer precompute_overhang_layer(const PrintObject *obj
 
 struct ProcessedPoint
 {
-    Point3 p;
-    float speed = 1.0f;
-    float overlap = 1.0f;
+    Point3               p;
+    float                speed           = 1.0f;
+    float                overlap         = 1.0f;
+    OverhangGeometryType geom_type       = OverhangGeometryType::None;
+    float                flow_multiplier = 1.0f;
+    unsigned int         acceleration    = 0;
+    int                  fan_speed       = -2;
 };
 
 class ExtrusionQualityEstimator
@@ -546,7 +551,8 @@ public:
                                                            bool								   slowdown_for_curled_edges,
                                                            // Overlap at or below which the overhang fan switches on; negative when the fan
                                                            // does not depend on overlap.
-                                                           float                               fan_overlap_threshold = -1.0f)
+                                                           float                               fan_overlap_threshold = -1.0f,
+                                                           const OverhangGeometryConfig       *geom_cfg              = nullptr)
     {
         size_t                               speed_sections_count = std::min(overlaps.values.size(), speeds.values.size());
         std::vector<std::pair<float, float>> speed_sections;
@@ -708,6 +714,22 @@ public:
             float overlap = std::min(1 - (curr.distance+artificial_distance_to_curled_lines) * width_inv, 1 - (next.distance+artificial_distance_to_curled_lines) * width_inv);
 
             processed_points.push_back({Point3(scaled(curr.position)), extrusion_speed, overlap});
+        }
+        if (geom_cfg != nullptr && geom_cfg->enabled && processed_points.size() >= 2) {
+            std::vector<Vec2d> pts_mm;
+            pts_mm.reserve(extended_points.size());
+            for (const ExtendedPoint<3> &ep : extended_points)
+                pts_mm.emplace_back(ep.position.x(), ep.position.y());
+            std::vector<float> seg_overlaps;
+            seg_overlaps.reserve(processed_points.size() - 1);
+            for (size_t i = 0; i + 1 < processed_points.size(); ++i)
+                seg_overlaps.push_back(processed_points[i].overlap);
+
+            const std::vector<OverhangGeometryType> geom_types = classify_polyline_overhang_geometry(
+                pts_mm, seg_overlaps, path.role() == erOverhangPerimeter,
+                prev_boundaries, geom_cfg->min_overhang_pct, geom_cfg->max_radius_mm);
+            for (size_t i = 0; i < processed_points.size() && i < geom_types.size(); ++i)
+                processed_points[i].geom_type = geom_types[i];
         }
         return processed_points;
     }

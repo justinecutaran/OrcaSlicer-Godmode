@@ -5290,7 +5290,10 @@ static bool prepares_overhang_estimator(const Layer &layer, bool overhang_fan, O
 std::vector<PrecomputedOverhangLayer> precompute_overhang_layers(const std::vector<GCode::LayerToPrint> &layers, bool overhang_fan)
 {
     // Any filament may print the layer, so a region's overhang speed counts if it is enabled for any.
-    auto overhang_speed = [](const LayerRegion &region) { return any_enabled(region.region().config().enable_overhang_speed); };
+    auto overhang_speed = [](const LayerRegion &region) {
+        return any_enabled(region.region().config().enable_overhang_speed) ||
+               region.region().config().enable_geometry_overhangs.value;
+    };
     std::vector<PrecomputedOverhangLayer> out;
     for (const GCode::LayerToPrint &layer : layers)
         if (layer.object_layer != nullptr && layer.object_layer->lower_layer != nullptr &&
@@ -7430,7 +7433,8 @@ LayerResult GCode::process_layer(
     
     const bool overhang_fan   = overhang_fan_enabled(m_config, m_enable_cooling_markers);
     auto       overhang_speed = [this](const LayerRegion &region) {
-        return bool(region.region().config().enable_overhang_speed.get_at(get_nozzle_config_index(m_writer.filament()->id())));
+        return bool(region.region().config().enable_overhang_speed.get_at(get_nozzle_config_index(m_writer.filament()->id()))) ||
+               region.region().config().enable_geometry_overhangs.value;
     };
     for (const auto &layer_to_print : layers)
         if (layer_to_print.object_layer && prepares_overhang_estimator(*layer_to_print.object_layer, overhang_fan, overhang_speed))
@@ -10555,8 +10559,10 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     bool path_overhang_fan_active = false;
     std::vector<ProcessedPoint> new_points {};
 
+    const bool use_geometry_overhangs = m_config.enable_geometry_overhangs.value && is_perimeter(path.role());
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
-        (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers);
+        (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers) ||
+        use_geometry_overhangs;
 
     if (need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() && !is_tiered_bridge &&
         (is_bridge(path.role()) || is_perimeter(path.role()))) {
@@ -10580,6 +10586,38 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             if (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers && path.role() != erBridgeInfill &&
                 path.role() != erOverhangPerimeter)
                 fan_overlap_threshold = overhang_fan_overlap_threshold(FILAMENT_CONFIG(overhang_fan_threshold));
+
+            OverhangGeometryConfig geom_cfg;
+            float split_overlap_threshold = fan_overlap_threshold;
+            if (use_geometry_overhangs) {
+                geom_cfg.enabled          = true;
+                geom_cfg.min_overhang_pct = m_config.overhang_geometry_min_overhang.value;
+                geom_cfg.max_radius_mm    = m_config.overhang_geometry_max_radius.value;
+                geom_cfg.straight = {
+                    m_config.overhang_straight_speed.value,
+                    m_config.overhang_straight_speed.percent,
+                    m_config.overhang_straight_flow.value,
+                    m_config.overhang_straight_acceleration.value,
+                    m_config.overhang_straight_fan_speed.value
+                };
+                geom_cfg.convex = {
+                    m_config.overhang_convex_speed.value,
+                    m_config.overhang_convex_speed.percent,
+                    m_config.overhang_convex_flow.value,
+                    m_config.overhang_convex_acceleration.value,
+                    m_config.overhang_convex_fan_speed.value
+                };
+                geom_cfg.concave = {
+                    m_config.overhang_concave_speed.value,
+                    m_config.overhang_concave_speed.percent,
+                    m_config.overhang_concave_flow.value,
+                    m_config.overhang_concave_acceleration.value,
+                    m_config.overhang_concave_fan_speed.value
+                };
+                const float geom_overlap_threshold = std::clamp(1.0f - float(geom_cfg.min_overhang_pct / 100.0), 0.0f, 1.0f);
+                split_overlap_threshold = std::max(split_overlap_threshold, geom_overlap_threshold);
+            }
+            const OverhangGeometryConfig *geom_cfg_ptr = use_geometry_overhangs ? &geom_cfg : nullptr;
 
             if (NOZZLE_CONFIG(slowdown_for_curled_perimeters)){
                 const FloatOrPercent fully_unsupported_speed = path.role() == erBridgeInfill ?
@@ -10605,7 +10643,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
 
                 new_points = m_extrusion_quality_estimator.estimate_extrusion_quality(path, overhang_overlap_levels, dynamic_overhang_speeds,
                                                                               ref_speed, speed, NOZZLE_CONFIG(slowdown_for_curled_perimeters),
-                                                                              fan_overlap_threshold);
+                                                                              split_overlap_threshold, geom_cfg_ptr);
         	}else{
                 ConfigOptionFloatsOrPercents dynamic_overhang_speeds(
                                                                      {FloatOrPercent{100, true},
@@ -10625,13 +10663,54 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
 
                 new_points = m_extrusion_quality_estimator.estimate_extrusion_quality(path, overhang_overlap_levels, dynamic_overhang_speeds,
                                                                               ref_speed, speed, NOZZLE_CONFIG(slowdown_for_curled_perimeters),
-                                                                              fan_overlap_threshold);
+                                                                              split_overlap_threshold, geom_cfg_ptr);
             }
             if (!NOZZLE_CONFIG(enable_overhang_speed))
                 for (ProcessedPoint &point : new_points)
                     point.speed = speed;
+
+            if (use_geometry_overhangs && !new_points.empty()) {
+                // On erOverhangPerimeter, allow geometry speed overrides up to wall speed (decoupled from bridge_speed),
+                // and undo bridge_flow before applying geometry flow so straight-bridge calibration never starves curved overhangs.
+                const double max_geom_speed = (path.role() == erOverhangPerimeter) ? std::max(ref_speed, speed) : speed;
+                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && m_config.bridge_flow.value > EPSILON)
+                    ? m_config.bridge_flow.value
+                    : 1.0;
+                const bool has_default_accel = m_config.default_acceleration.get_at(nozzle) > 0;
+
+                for (ProcessedPoint &point : new_points) {
+                    if (point.geom_type == OverhangGeometryType::None)
+                        continue;
+                    const OverhangGeometryProfile &prof = geom_cfg.profile_for(point.geom_type);
+                    double flow_mult = 1.0;
+                    if (prof.flow_ratio > EPSILON) {
+                        flow_mult = prof.flow_ratio / bridge_flow_undiv;
+                        point.flow_multiplier = float(flow_mult);
+                    }
+                    if (prof.speed_value > EPSILON) {
+                        double geom_speed = prof.speed_is_percent
+                            ? (double(point.speed) * (prof.speed_value / 100.0))
+                            : std::min(prof.speed_value, max_geom_speed);
+                        if (effective_cap_mvs > 0.0 && _mm3_per_mm * flow_mult > EPSILON)
+                            geom_speed = std::min(geom_speed, effective_cap_mvs / (_mm3_per_mm * flow_mult));
+                        point.speed = float(std::max(1.0, geom_speed));
+                    } else if (effective_cap_mvs > 0.0 && flow_mult > 1.0 && _mm3_per_mm * flow_mult > EPSILON) {
+                        point.speed = float(std::max(1.0, std::min<double>(point.speed, effective_cap_mvs / (_mm3_per_mm * flow_mult))));
+                    }
+                    if (has_default_accel && prof.acceleration > EPSILON)
+                        point.acceleration = (unsigned int)floor(prof.acceleration + 0.5);
+                    if (prof.fan_speed >= 0)
+                        point.fan_speed = std::clamp(prof.fan_speed, 0, 100);
+                }
+            }
+
             requires_segmented_extrusion = std::any_of(new_points.begin(), new_points.end(),
-                [speed](const ProcessedPoint &point) { return fabs(double(point.speed) - speed) > 1; }); // Ignore small speed variations (under 1mm/sec)
+                [speed, acceleration_i](const ProcessedPoint &point) {
+                    return fabs(double(point.speed) - speed) > 1.0 ||
+                           fabs(double(point.flow_multiplier) - 1.0) > 1e-4 ||
+                           (point.acceleration > 0 && point.acceleration != acceleration_i) ||
+                           point.fan_speed >= 0;
+                }); // Ignore small speed variations (under 1mm/sec)
             if (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers && fan_overlap_threshold >= 0.f &&
                 !new_points.empty()) {
                 path_overhang_fan_active = new_points.front().overlap <= fan_overlap_threshold;
@@ -10829,7 +10908,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         tier_fan_speed           = bridge_tier_fan_override(),
         supp_interface_fan_speed = FILAMENT_CONFIG(support_material_interface_fan_speed),
         ironing_fan_speed        = FILAMENT_CONFIG(ironing_fan_speed)
-    ] {
+    ](int geom_fan_speed = -2) {
         append_role_based_fan_marker(erSupportMaterialInterface, "_SUPP_INTERFACE"sv,
                                      supp_interface_fan_speed >= 0 && path.role() == erSupportMaterialInterface);
         append_role_based_fan_marker(erIroning, "_IRONING"sv,
@@ -10849,6 +10928,22 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 gcode += ";_BRIDGE_TIER_FAN_END\n";
             m_bridge_tier_fan_active_speed = -2;
             m_bridge_tier_fan_marker_layer = -1;
+        }
+        if (geom_fan_speed >= 0) {
+            if (m_overhang_geom_fan_active_speed != geom_fan_speed || m_overhang_geom_fan_marker_layer != m_layer_index) {
+                if (m_overhang_geom_fan_active_speed != -2 && m_overhang_geom_fan_marker_layer == m_layer_index)
+                    gcode += ";_OVERHANG_GEOM_FAN_END\n";
+                gcode += ";_OVERHANG_GEOM_FAN_START ";
+                gcode += std::to_string(geom_fan_speed);
+                gcode += "\n";
+                m_overhang_geom_fan_active_speed = geom_fan_speed;
+                m_overhang_geom_fan_marker_layer = m_layer_index;
+            }
+        } else if (m_overhang_geom_fan_active_speed != -2) {
+            if (m_overhang_geom_fan_marker_layer == m_layer_index)
+                gcode += ";_OVERHANG_GEOM_FAN_END\n";
+            m_overhang_geom_fan_active_speed = -2;
+            m_overhang_geom_fan_marker_layer = -1;
         }
     };
 
@@ -11090,6 +11185,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             pre_fan_enabled = true;
 
         double path_length = 0.;
+        unsigned int current_accel_i = acceleration_i;
         for (size_t i = 1; i < new_points.size(); i++) {
             std::string flow_description;
             const ProcessedPoint &processed_point = new_points[i];
@@ -11106,20 +11202,30 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                     append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_tiered_bridge && path.role() == erInternalBridgeInfill);
                 }
 
-                apply_role_based_fan_speed();
+                apply_role_based_fan_speed(pre_processed_point.fan_speed);
             }
 
             const double line_length = (p - prev).norm();
             if(line_length < EPSILON)
                 continue;
             path_length += line_length;
+            const unsigned int target_accel_i = (pre_processed_point.acceleration > 0) ? pre_processed_point.acceleration : acceleration_i;
+            if (target_accel_i != current_accel_i && target_accel_i > 0) {
+                if (m_writer.get_gcode_flavor() == gcfKlipper) {
+                    gcode += m_writer.set_accel_and_jerk(target_accel_i, jerk);
+                } else {
+                    gcode += m_writer.set_print_acceleration(target_accel_i);
+                }
+                current_accel_i = target_accel_i;
+            }
             double new_speed = pre_processed_point.speed * 60.0;
+            const double seg_mm3_per_mm = _mm3_per_mm * double(pre_processed_point.flow_multiplier);
             
-            if ((std::abs(last_set_speed - new_speed) > EPSILON) || (std::abs(_mm3_per_mm - m_last_mm3_mm) > EPSILON)) {
+            if ((std::abs(last_set_speed - new_speed) > EPSILON) || (std::abs(seg_mm3_per_mm - m_last_mm3_mm) > EPSILON)) {
                 // ORCA: Adaptive PA code segment when adjusting PA within the same feature
                 // There is a speed change or flow change so emit the flag to evaluate PA for the upcomming extrusion
                 // Emit tag before new speed is set so the post processor reads the next speed immediately and uses it.
-                if(_mm3_per_mm >0 && adaptive_pa_overhangs){
+                if(seg_mm3_per_mm > 0 && adaptive_pa_overhangs){
                     if(last_set_speed > new_speed){ // Ramping down speed - use overhang logic where the minimum speed is used between current and upcoming extrusion
                         if(m_config.gcode_comments) {
                             sprintf(buf, "; Ramp up-variable\n");
@@ -11128,8 +11234,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         sprintf(buf, ";%sT%u MM3MM:%g ACCEL:%u BR:%d RC:%d OV:%d\n",
                                 GCodeProcessor::reserved_tag(GCodeProcessor::ETags::PA_Change).c_str(),
                                 pa_config_index,
-                                _mm3_per_mm,
-                                acceleration_i,
+                                seg_mm3_per_mm,
+                                current_accel_i,
                                 ((path.role() == erBridgeInfill) ||(path.role() == erOverhangPerimeter)),
                                 1, // Force a dummy "role change" & "overhang perimeter" for the post processor, as, while technically it is not a role change,
                                 // the properties of the extrusion in the overhang are different so it is technically similar to a role
@@ -11143,8 +11249,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         sprintf(buf, ";%sT%u MM3MM:%g ACCEL:%u BR:%d RC:%d OV:%d\n",
                                 GCodeProcessor::reserved_tag(GCodeProcessor::ETags::PA_Change).c_str(),
                                 pa_config_index,
-                                _mm3_per_mm,
-                                acceleration_i,
+                                seg_mm3_per_mm,
+                                current_accel_i,
                                 ((path.role() == erBridgeInfill) ||(path.role() == erOverhangPerimeter)),
                                 1, // Force a dummy "role change" & "overhang perimeter" for the post processor, as, while technically it is not a role change,
                                 // the properties of the extrusion in the overhang are different so it is technically similar to a role
@@ -11152,7 +11258,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                                 0);
                     }
                     gcode += buf;
-                    m_last_mm3_mm = _mm3_per_mm;
+                    m_last_mm3_mm = seg_mm3_per_mm;
                 }
             }// ORCA: End of adaptive PA code segment
             
@@ -11165,7 +11271,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 m_writer.set_speed(gcode, F, "", comment);
                 last_set_speed = F;
             }
-            auto dE = e_per_mm * line_length;
+            auto dE = e_per_mm * double(pre_processed_point.flow_multiplier) * line_length;
             if (_needSAFC(path)) {
                 auto oldE = dE;
                 dE = m_small_area_infill_flow_compensator->modify_flow(line_length, dE, path.role());

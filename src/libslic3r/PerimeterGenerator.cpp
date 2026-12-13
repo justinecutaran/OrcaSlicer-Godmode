@@ -19,6 +19,7 @@
 #include "Arachne/WallToolPaths.hpp"
 #include "Geometry/ConvexHull.hpp"
 #include "ExPolygonCollection.hpp"
+#include "GCode/OverhangGeometry.hpp"
 #include "Geometry.hpp"
 #include "Line.hpp"
 #include <algorithm>
@@ -1952,7 +1953,15 @@ void PerimeterGenerator::process_classic()
                     surface.expolygon,
                     this->lower_slices,
                     overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
-            const WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+            WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+            if (this->config->enable_geometry_overhangs.value &&
+                this->config->overhang_concave_inner_first.value &&
+                this->config->overhang_wall_order.value == owoDefault &&
+                island_wall_seq != WallSequence::InnerOuter) {
+                const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
+                if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
+                    island_wall_seq = WallSequence::InnerOuter;
+            }
 
             // if brim will be printed, reverse the order of perimeters so that
             // we continue inwards after having finished the brim
@@ -3031,7 +3040,15 @@ void PerimeterGenerator::process_arachne()
                     surface.expolygon,
                     this->lower_slices,
                     overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
-            const WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+            WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
+            if (this->config->enable_geometry_overhangs.value &&
+                this->config->overhang_concave_inner_first.value &&
+                this->config->overhang_wall_order.value == owoDefault &&
+                island_wall_seq != WallSequence::InnerOuter) {
+                const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
+                if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
+                    island_wall_seq = WallSequence::InnerOuter;
+            }
 
             int start_perimeter = int(perimeters.size()) - 1;
             int end_perimeter = -1;
