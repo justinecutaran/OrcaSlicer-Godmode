@@ -10,16 +10,16 @@ Objects with no placed vertical buttress lines emit zero buttress geometry—eve
 
 `src/libslic3r/VerticalButtressLine.hpp` defines `VerticalButtressLine` (modeled directly on `BrimEarsPoint.hpp`):
 
-- `Vec3f anchor_pos`: object-local wall contact anchor in mm.
-- `Vec2f outward_normal`: unit XY outward direction of the buttress fin.
-- `float z_bottom`, `float z_top`: object-local Z span in mm.
+- `Vec3f anchor_pos`: object-local 3D wall contact anchor in mm.
+- `Vec2f outward_normal` + `float outward_normal_z`: unit 3D object-local outward wall normal (`outward_normal_3d()`); when projected into world space by an arbitrary instance rotation/scale/mirror matrix, its horizontal projection gives the exact world-XY buttress direction.
+- `float z_bottom`, `float z_top`: world-Z-up span in mm above the instance's build-plate minimum Z (`[0, instance_height]`).
 - `float base_width_override`: optional per-line base width override (`<= 0` inherits `support_stability_buttress_width`).
 
 `ModelObject::buttress_lines` stores `std::vector<VerticalButtressLine>` alongside `brim_points`:
 
-- **Transforms & object operations**: `translate`, `scale`, `rotate`, `mirror`, `bake_xy_rotation_into_meshes`, clone/copy, clipboard paste (`Selection.cpp`), and assemble/merge (`GUI_ObjectList.cpp`) all preserve and transform `buttress_lines` (including proper normal transformation under rotation/mirror/anisotropic scale).
+- **Transforms & object operations**: `translate`, `scale`, `rotate` (including X/Y flips and 90° invalidation when a vertical wall rotates horizontal), `mirror` (including Z-mirror span inversion), `bake_xy_rotation_into_meshes`, clone/copy, clipboard paste (`Selection.cpp`), and assemble/merge (`GUI_ObjectList.cpp`) all preserve and transform `buttress_lines` in unified world-Z-up space.
 - **Undo/Redo**: Appended at the end of `ModelObject::save`/`load` cereal archives.
-- **3MF format**: Serialized in `Metadata/vertical_buttress_lines.txt` with `buttress_lines_format_version = 1` (appended in `bbs_3mf.cpp`), maintaining full backward compatibility with older `.3mf` files that omit this entry.
+- **3MF format**: Serialized in `Metadata/vertical_buttress_lines.txt` (`buttress_lines_format_version = 1` for lines with `outward_normal_z == 0`, automatically upgraded to `version = 2` with the 9th `outward_normal_z` column when any line has a non-zero Z normal component), maintaining full backward compatibility with older `.3mf` files.
 - **Incremental invalidation**: `PrintApply.cpp` compares `model_buttress_lines_data_changed()` and invalidates only `posSupportMaterial` and `posSimplifySupportPath` (never `posSlice`). `PrintObject::has_support()` returns `true` whenever `model_object->has_buttress_lines()` is true so buttress-only prints still run support generation without needing `enable_support = true`.
 
 ## Interactive Placement Gizmo (`GLGizmoVerticalSupport`)
@@ -27,11 +27,11 @@ Objects with no placed vertical buttress lines emit zero buttress geometry—eve
 Registered as `GLGizmosManager::EType::VerticalSupport` immediately after `EType::FdmSupports` (shortcut `J`, icons `toolbar_vertical_support.svg` / `toolbar_vertical_support_dark.svg`):
 
 - **Strictly a vertical line/column tool**: no circular/spherical brush, no triangle subdivision, no bucket fill. Operates only on printable `MODEL_PART` volumes (ignoring modifiers and non-printing volumes).
-- **Wall raycast & live ghost**: Hovering over a wall raycasts via `unproject_on_mesh`, rejects near-horizontal faces (`|normal.z| > 0.92`), projects the hit normal onto XY, and renders a crisp vertical guide line plus a semi-transparent tapered buttress column ghost reflecting live width, taper, and Z span.
+- **World-Z-up raycast & live ghost**: Hovering over a wall raycasts in world space (handling arbitrary instance X/Y/Z rotation, negative-determinant mirror, and non-uniform scale), rejects near-horizontal faces (`|normal_world.z| > 0.92`), projects the world normal onto XY, and renders a crisp vertical guide line plus a multi-slice tapered buttress column ghost (in unscaled world mm) whose outer envelope follows stepped/overhanging walls monotonically from top to bottom.
 - **Placement**:
   - Single left-click places a line from `z_bottom = 0` (build plate, or lowest model surface directly below when `!support_on_build_plate_only`) up to the clicked Z (or `model_height * support_stability_height_ratio` when **Auto height ratio** is enabled).
-  - Left-click and vertical drag places a line with the exact dragged `[z_bottom, z_top]` span.
-- **Editing**: Clicking a line selects it; dragging top/bottom endpoint handles adjusts `z_top`/`z_bottom`; dragging the vertical stem slides the column along the wall perimeter; right-click or `Delete`/`Backspace` removes the line.
+  - Left-click and vertical drag places a line with the exact dragged `[z_bottom, z_top]` span, always grounded to the build plate or lower surface and safely clamped for ultra-thin parts (`height < 0.5 mm`).
+- **Editing**: Clicking a line selects it; dragging top/bottom endpoint handles adjusts `z_top`/`z_bottom` (with bottom-handle grounding); dragging the vertical stem slides the column along the wall perimeter (re-grounding `z_bottom` when the surface below changes); right-click or `Delete`/`Backspace` removes the line.
 - **Panel controls**: **Mirror opposing side** (raycasts `-outward_normal` onto the opposite wall to place a balanced opposing pair), **Auto height ratio**, **Clear all**, and Undo/Redo snapshots on every edit.
 - **Camera compatibility**: `GLCanvas3D` does not force scene-center orbit (`use_scene_target`) while `VerticalSupport` is active, preserving cursor-pivot camera navigation.
 
@@ -62,12 +62,12 @@ Legacy keys `support_vertical_stability` and `support_stability_min_aspect_ratio
 
 ## Slicing & Zero-Gap Connector Pipeline
 
-1. **Spec construction (`build_buttress_specs_from_lines`)**: Resolves `SupportParameters::ButtressParams` and transforms each `VerticalButtressLine` from object-local space into scaled print-slice coordinates (`anchor`, `outward_dir`, `[z_bottom_mm, z_top_mm + extend_mm]`, `base_width_mm`).
+1. **Spec construction (`build_buttress_specs_from_lines`)**: Resolves `SupportParameters::ButtressParams`, transforms each `VerticalButtressLine`'s 3D `anchor_pos` and `outward_normal_3d()` into world-XY slice coordinates (skipping walls rotated nearly horizontal), maps world-Z `[z_bottom, z_top + extend]` directly onto the object's Z range, and precomputes a top-down monotonic `wall_envelope` across `object.layers()` so stepped or overhanging walls (such as a narrow bolt shaft beneath a wider head) always carry a vertically continuous outer column envelope with no horizontal air gap.
 2. **Per-layer wall contact & tapered fin (`generate_buttress_layer_geometry`)**:
-   - Intersects the inward ray `(anchor + outward * standoff, -outward)` against `object_layer_polys` (with fallback to `anchor`), so tapered, sloped, or curved walls stay accurately tracked across Z.
+   - Intersects the inward ray `(anchor + outward * standoff, -outward)` against `object_layer_polys`, using the precomputed monotonic `wall_envelope` to anchor the outer column face continuously from top to bottom while extending the fin inward to reach narrower walls below.
    - Evaluates the `Linear` or `EaseOut` reach profile between `base_width_mm` and `top_width_mm` (floored by `min_reach_mm`), applies the bottom `base_boost` flare, and trims the main column against `expand(object_layer_polys, standoff)`.
 3. **Zero-gap connectors**:
-   - When `connector_lines > 0` and `(layer_idx % connector_interval) == 0`, emits `N` parallel connector strips centered laterally on the fin (spaced by `connector_spacing`), trimmed **only** against `expand(object_layer_polys, connector_gap)`—so `connector_gap == 0.0` preserves literal zero-gap contact with the model perimeter.
+   - When `connector_lines > 0` and `(layer_idx % connector_interval) == 0` and a real model wall is contacted on that layer, emits `N` parallel connector strips centered laterally on the fin (spaced by `connector_spacing`), trimmed **only** against `expand(object_layer_polys, connector_gap)`—so `connector_gap == 0.0` preserves literal zero-gap contact with the model perimeter and avoids floating connectors on empty layers.
    - In `SupportMaterial.cpp`, main column polygons are unioned after `generate_base_layers()`, while zero-gap connector polygons (`support_islands`) and direct single-line `ExtrusionPath`s (`support_fills`) are appended **after** `generate_support_toolpaths()` so standard support XY-gap trimming never erases the zero-gap bridge to the wall.
 
 ## Cross-Subsystem Constraints

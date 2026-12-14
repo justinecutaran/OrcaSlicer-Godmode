@@ -178,6 +178,7 @@ bool is_published_3mf_flag(const std::string &value);
 enum {
     brim_points_format_version = 0,
     buttress_lines_format_version = 1,
+    buttress_lines_format_version_v2 = 2,
     support_island_overrides_format_version = 1
 };
 

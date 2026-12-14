@@ -3535,8 +3535,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 objects.erase(objects.begin());
             }
 
-            if (version != buttress_lines_format_version)
+            if (version != buttress_lines_format_version && version != buttress_lines_format_version_v2)
                 return;
+
+            const size_t stride = (version >= buttress_lines_format_version_v2) ? 9 : 8;
 
             for (const std::string &object : objects) {
                 if (object.empty())
@@ -3569,7 +3571,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 std::vector<std::string> tokens;
                 boost::split(tokens, object_data[1], boost::is_any_of(" \t\r"), boost::token_compress_on);
                 VerticalButtressLines lines;
-                for (size_t i = 0; i + 7 < tokens.size(); i += 8) {
+                for (size_t i = 0; i + (stride - 1) < tokens.size(); i += stride) {
+                    const float nz = (stride >= 9) ? std::strtof(tokens[i + 8].c_str(), nullptr) : 0.f;
                     VerticalButtressLine line(
                         Vec3f(std::strtof(tokens[i + 0].c_str(), nullptr),
                               std::strtof(tokens[i + 1].c_str(), nullptr),
@@ -3578,7 +3581,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                               std::strtof(tokens[i + 4].c_str(), nullptr)),
                         std::strtof(tokens[i + 5].c_str(), nullptr),
                         std::strtof(tokens[i + 6].c_str(), nullptr),
-                        std::strtof(tokens[i + 7].c_str(), nullptr));
+                        std::strtof(tokens[i + 7].c_str(), nullptr),
+                        nz);
                     lines.emplace_back(std::move(line));
                 }
 
@@ -8632,6 +8636,18 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         std::string out;
         char buffer[1024];
 
+        bool needs_v2 = false;
+        for (const ModelObject *object : model.objects) {
+            for (const VerticalButtressLine &l : object->buttress_lines) {
+                if (std::abs(l.outward_normal_z) > float(EPSILON)) {
+                    needs_v2 = true;
+                    break;
+                }
+            }
+            if (needs_v2)
+                break;
+        }
+
         unsigned int count = 0;
         for (const ModelObject *object : model.objects) {
             ++count;
@@ -8642,11 +8658,20 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
 
                 for (size_t i = 0; i < lines.size(); ++i) {
                     const VerticalButtressLine &l = lines[i];
-                    std::snprintf(buffer, sizeof(buffer),
-                        (i == 0 ? "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g" : " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g"),
-                        double(l.anchor_pos.x()), double(l.anchor_pos.y()), double(l.anchor_pos.z()),
-                        double(l.outward_normal.x()), double(l.outward_normal.y()),
-                        double(l.z_bottom), double(l.z_top), double(l.base_width_override));
+                    if (needs_v2) {
+                        std::snprintf(buffer, sizeof(buffer),
+                            (i == 0 ? "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g" : " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g"),
+                            double(l.anchor_pos.x()), double(l.anchor_pos.y()), double(l.anchor_pos.z()),
+                            double(l.outward_normal.x()), double(l.outward_normal.y()),
+                            double(l.z_bottom), double(l.z_top), double(l.base_width_override),
+                            double(l.outward_normal_z));
+                    } else {
+                        std::snprintf(buffer, sizeof(buffer),
+                            (i == 0 ? "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g" : " %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g"),
+                            double(l.anchor_pos.x()), double(l.anchor_pos.y()), double(l.anchor_pos.z()),
+                            double(l.outward_normal.x()), double(l.outward_normal.y()),
+                            double(l.z_bottom), double(l.z_top), double(l.base_width_override));
+                    }
                     out += buffer;
                 }
                 out += "\n";
@@ -8654,7 +8679,8 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         }
 
         if (!out.empty()) {
-            out = std::string("buttress_lines_format_version=") + std::to_string(buttress_lines_format_version) + "\n" + out;
+            const int fmt_ver = needs_v2 ? int(buttress_lines_format_version_v2) : int(buttress_lines_format_version);
+            out = std::string("buttress_lines_format_version=") + std::to_string(fmt_ver) + "\n" + out;
             if (!mz_zip_writer_add_mem(&archive, BUTTRESS_LINES_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
                 add_error("Unable to add vertical buttress lines file to archive");
                 return false;

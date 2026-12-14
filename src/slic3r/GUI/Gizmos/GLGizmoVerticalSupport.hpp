@@ -106,15 +106,16 @@ private:
     void notify_buttress_ui_changed();
 
     ResolvedButtressPreviewParams read_preview_params(const ModelObject *mo) const;
-    bool get_object_z_bounds(const ModelObject *mo, float &z_min_local, float &height_local) const;
-    bool unproject_on_mesh(const Vec2d &mouse_pos, Vec3f &out_obj_pos, Vec3f &out_obj_normal) const;
-    std::optional<VerticalButtressLine> find_opposing_line(const VerticalButtressLine &src, float z_min_local) const;
-    float find_lower_surface_z(const Vec3f &anchor_obj, float z_min_local) const;
+    bool get_instance_z_bounds(const ModelObject *mo, size_t instance_idx, float &z_min_world, float &height_world) const;
+    bool unproject_on_mesh_world(const Vec2d &mouse_pos, Vec3f &out_world_pos, Vec3f &out_world_normal) const;
+    std::optional<VerticalButtressLine> find_opposing_line(const VerticalButtressLine &src, const Transform3d &instance_mat, float z_min_world) const;
+    float find_lower_surface_z_world(const Vec2d &anchor_world_xy, double start_z_world, float z_min_world) const;
+    bool raycast_wall_offset_world(const Vec2d &anchor_world_xy, const Vec2d &out_xy_world, double z_world, double ray_standoff_mm, float &out_w_mm) const;
 
-    bool project_mouse_to_vertical_z(const Vec2d &mouse_pos, const Vec3f &anchor_obj, const Transform3d &instance_mat, float z_min_local, float height_local, float &out_z_above_base) const;
-    HitTarget hit_test_lines(const Vec2d &mouse_pos, const Transform3d &instance_mat, float z_min_local) const;
+    bool project_mouse_to_vertical_z(const Vec2d &mouse_pos, const Vec2d &anchor_world_xy, float z_min_world, float height_world, float &out_z_above_base) const;
+    HitTarget hit_test_lines(const Vec2d &mouse_pos, const Transform3d &instance_mat, float z_min_world) const;
 
-    void render_buttress_fin(const VerticalButtressLine &line, const ResolvedButtressPreviewParams &params, const Transform3d &instance_mat, float z_min_local, const ColorRGBA &fin_color, const ColorRGBA &stem_color, const ColorRGBA &handle_color, bool draw_handles, bool highlight_top, bool highlight_bottom, bool is_left_handed);
+    void render_buttress_fin(const VerticalButtressLine &line, const ResolvedButtressPreviewParams &params, const Transform3d &instance_mat, float z_min_world, float height_world, const ColorRGBA &fin_color, const ColorRGBA &stem_color, const ColorRGBA &handle_color, bool draw_handles, bool highlight_top, bool highlight_bottom);
 
     VerticalButtressLines m_lines;
     VerticalButtressLines m_lines_before_drag;

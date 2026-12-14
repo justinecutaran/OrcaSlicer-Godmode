@@ -83,6 +83,67 @@ void append_quad(GLModel::Geometry &geom, const Vec3f &p0, const Vec3f &p1, cons
     geom.add_triangle(base, base + 2, base + 3);
 }
 
+Eigen::Matrix3d normal_matrix_for(const Transform3d &trsf)
+{
+    const Eigen::Matrix3d lin = trsf.linear();
+    return (std::abs(lin.determinant()) > 1e-12) ? lin.inverse().transpose() : lin;
+}
+
+VerticalButtressLine make_line_from_world(
+    const Vec3d       &anchor_world,
+    const Vec2d       &out_xy_world,
+    float              z_bot,
+    float              z_top,
+    const Transform3d &instance_mat,
+    float              base_width_override = 0.f)
+{
+    const Transform3d inv_inst = instance_mat.inverse();
+    const Vec3f anchor_local   = (inv_inst * anchor_world).cast<float>();
+    // Inverse of normal transform (M^-1)^T is M^T so norm_mat * n_local recovers out_xy_world cleanly
+    // under arbitrary 3D rotations, mirrors, and anisotropic scaling.
+    const Vec3f n_local = (instance_mat.linear().transpose() * Vec3d(out_xy_world.x(), out_xy_world.y(), 0.0)).cast<float>();
+    return VerticalButtressLine(anchor_local, n_local, z_bot, z_top, base_width_override);
+}
+
+bool line_to_world(
+    const VerticalButtressLine &line,
+    const Transform3d          &instance_mat,
+    Vec3d                      &out_anchor_world,
+    Vec2d                      &out_xy_world)
+{
+    out_anchor_world = instance_mat * line.anchor_pos.cast<double>();
+    const Vec3d n3   = normal_matrix_for(instance_mat) * line.outward_normal_3d().cast<double>();
+    const double n3_len = n3.norm();
+    out_xy_world     = Vec2d(n3.x(), n3.y());
+    const double n2_len = out_xy_world.norm();
+    if (n3_len > EPSILON && n2_len / n3_len < 0.1)
+        return false;
+    if (n2_len <= EPSILON)
+        return false;
+    out_xy_world /= n2_len;
+    return true;
+}
+
+bool compute_safe_z_span(
+    float  z_click,
+    float  z_bot_raw,
+    float  height_world,
+    bool   auto_height_ratio,
+    float  height_ratio_pct,
+    float &out_z_bot,
+    float &out_z_top)
+{
+    if (height_world < MIN_LINE_SPAN_MM)
+        return false;
+    const float max_bot = std::max(0.f, height_world - MIN_LINE_SPAN_MM);
+    out_z_bot = std::clamp(z_bot_raw, 0.f, max_bot);
+    const float lo = out_z_bot + MIN_LINE_SPAN_MM;
+    const float hi = std::max(lo, height_world);
+    const float target_top = auto_height_ratio ? (height_world * (height_ratio_pct * 0.01f)) : z_click;
+    out_z_top = std::clamp(target_top, lo, hi);
+    return true;
+}
+
 } // namespace
 
 GLGizmoVerticalSupport::GLGizmoVerticalSupport(GLCanvas3D &parent, const std::string &icon_filename, unsigned int sprite_id)
@@ -314,19 +375,19 @@ GLGizmoVerticalSupport::ResolvedButtressPreviewParams GLGizmoVerticalSupport::re
     return p;
 }
 
-bool GLGizmoVerticalSupport::get_object_z_bounds(const ModelObject *mo, float &z_min_local, float &height_local) const
+bool GLGizmoVerticalSupport::get_instance_z_bounds(const ModelObject *mo, size_t instance_idx, float &z_min_world, float &height_world) const
 {
-    if (!mo)
+    if (!mo || instance_idx >= mo->instances.size())
         return false;
-    const BoundingBoxf3 bb = mo->raw_mesh_bounding_box();
+    const BoundingBoxf3 bb = mo->instance_bounding_box(instance_idx);
     if (!bb.defined)
         return false;
-    z_min_local  = float(bb.min.z());
-    height_local = std::max(1.f, float(bb.size().z()));
-    return true;
+    z_min_world  = float(bb.min.z());
+    height_world = float(bb.size().z());
+    return height_world > float(EPSILON);
 }
 
-bool GLGizmoVerticalSupport::unproject_on_mesh(const Vec2d &mouse_pos, Vec3f &out_obj_pos, Vec3f &out_obj_normal) const
+bool GLGizmoVerticalSupport::unproject_on_mesh_world(const Vec2d &mouse_pos, Vec3f &out_world_pos, Vec3f &out_world_normal) const
 {
     const Plater *plater = wxGetApp().plater();
     if (!plater)
@@ -346,61 +407,67 @@ bool GLGizmoVerticalSupport::unproject_on_mesh(const Vec2d &mouse_pos, Vec3f &ou
         Vec3f hit_mesh = Vec3f::Zero();
         Vec3f norm_mesh = Vec3f::Zero();
         if (pick_rc->get_raycaster()->unproject_on_mesh(mouse_pos, world_tran, camera, hit_mesh, norm_mesh, clp)) {
-            const double dist = (camera.get_position() - world_tran * hit_mesh.cast<double>()).norm();
+            const Vec3d hit_world = world_tran * hit_mesh.cast<double>();
+            const double dist = (camera.get_position() - hit_world).norm();
             if (dist < best_dist) {
                 best_dist = dist;
                 found = true;
-                const Transform3d vol_mat = vol->get_volume_transformation().get_matrix();
-                out_obj_pos = (vol_mat * hit_mesh.cast<double>()).cast<float>();
-                const Eigen::Matrix3d lin = vol_mat.linear();
-                const Vec3d n3 = (std::abs(lin.determinant()) > 1e-12 ? lin.inverse().transpose() : lin) * norm_mesh.cast<double>();
-                out_obj_normal = n3.normalized().cast<float>();
+                out_world_pos = hit_world.cast<float>();
+                const Vec3d n3 = normal_matrix_for(world_tran) * norm_mesh.cast<double>();
+                out_world_normal = n3.normalized().cast<float>();
             }
         }
     }
     return found;
 }
 
-std::optional<VerticalButtressLine> GLGizmoVerticalSupport::find_opposing_line(const VerticalButtressLine &src, float z_min_local) const
+std::optional<VerticalButtressLine> GLGizmoVerticalSupport::find_opposing_line(
+    const VerticalButtressLine &src,
+    const Transform3d          &instance_mat,
+    float                       z_min_world) const
 {
-    const float z_mid_local = z_min_local + 0.5f * (src.z_bottom + src.z_top);
-    const Vec3d ray_dir_obj(double(src.outward_normal.x()), double(src.outward_normal.y()), 0.0);
-    // Start far outside on the opposite side and shoot back along +outward_normal to find the opposing exterior wall.
-    const Vec3d ray_origin_obj(
-        double(src.anchor_pos.x()) - ray_dir_obj.x() * 1000.0,
-        double(src.anchor_pos.y()) - ray_dir_obj.y() * 1000.0,
-        double(z_mid_local));
+    Vec3d anchor_world;
+    Vec2d out_xy_world;
+    if (!line_to_world(src, instance_mat, anchor_world, out_xy_world))
+        return std::nullopt;
+
+    const double z_mid_world = double(z_min_world) + 0.5 * double(src.z_bottom + src.z_top);
+    const Vec3d  ray_dir_world(out_xy_world.x(), out_xy_world.y(), 0.0);
+    // Start far outside on the opposite side and shoot back along +out_xy_world to find the opposing exterior wall.
+    const Vec3d  ray_origin_world(
+        anchor_world.x() - ray_dir_world.x() * 1000.0,
+        anchor_world.y() - ray_dir_world.y() * 1000.0,
+        z_mid_world);
 
     bool   found = false;
     double best_dist = std::numeric_limits<double>::max();
-    Vec3f  best_hit_obj = Vec3f::Zero();
-    Vec2f  best_norm_xy = -src.outward_normal;
+    Vec3d  best_hit_world = Vec3d::Zero();
+    Vec2d  best_norm_xy = -out_xy_world;
 
     for (const auto &[vol, pick_rc] : m_mesh_raycaster_map) {
         if (!vol || !pick_rc || !pick_rc->get_raycaster())
             continue;
-        const Transform3d vol_mat = vol->get_volume_transformation().get_matrix();
-        const Transform3d inv_vol = vol_mat.inverse();
-        const Vec3d origin_mesh = inv_vol * ray_origin_obj;
-        const Vec3d dir_mesh    = (inv_vol.linear() * ray_dir_obj).normalized();
+        const Transform3d &world_tran = pick_rc->get_transform();
+        const Transform3d  inv_world  = world_tran.inverse();
+        const Vec3d origin_mesh = inv_world * ray_origin_world;
+        const Vec3d dir_mesh    = (inv_world.linear() * ray_dir_world).normalized();
 
         const auto hits = pick_rc->get_raycaster()->get_aabb_mesh().query_ray_hits(origin_mesh, dir_mesh);
         for (const auto &h : hits) {
             if (!h.is_hit())
                 continue;
-            const Vec3d hit_obj = vol_mat * h.position();
+            const Vec3d hit_world = world_tran * h.position();
             // Reject hits that are essentially the original anchor wall itself.
-            if ((Vec2d(hit_obj.x(), hit_obj.y()) - Vec2d(src.anchor_pos.x(), src.anchor_pos.y())).norm() < 0.5)
+            if ((Vec2d(hit_world.x(), hit_world.y()) - Vec2d(anchor_world.x(), anchor_world.y())).norm() < 0.5)
                 continue;
-            const double d = (hit_obj - ray_origin_obj).dot(ray_dir_obj);
+            const double d = (hit_world - ray_origin_world).dot(ray_dir_world);
             if (d >= 0.0 && d < best_dist) {
                 best_dist = d;
                 found = true;
-                best_hit_obj = hit_obj.cast<float>();
-                const Eigen::Matrix3d lin = vol_mat.linear();
-                const Vec3d n3 = ((std::abs(lin.determinant()) > 1e-12 ? lin.inverse().transpose() : lin) * h.normal()).normalized();
-                const Vec2f n2(float(n3.x()), float(n3.y()));
-                best_norm_xy = (n2.norm() > 0.1f) ? n2.normalized() : (-src.outward_normal);
+                best_hit_world = hit_world;
+                const Vec3d n3 = (normal_matrix_for(world_tran) * h.normal()).normalized();
+                const Vec2d n2(n3.x(), n3.y());
+                best_norm_xy = (n2.norm() > 0.1) ? n2.normalized() : (-out_xy_world);
             }
         }
     }
@@ -408,51 +475,93 @@ std::optional<VerticalButtressLine> GLGizmoVerticalSupport::find_opposing_line(c
     if (!found)
         return std::nullopt;
 
-    return VerticalButtressLine(best_hit_obj, best_norm_xy, src.z_bottom, src.z_top, src.base_width_override);
+    return make_line_from_world(best_hit_world, best_norm_xy, src.z_bottom, src.z_top, instance_mat, src.base_width_override);
 }
 
-float GLGizmoVerticalSupport::find_lower_surface_z(const Vec3f &anchor_obj, float z_min_local) const
+float GLGizmoVerticalSupport::find_lower_surface_z_world(const Vec2d &anchor_world_xy, double start_z_world, float z_min_world) const
 {
-    const Vec3d ray_origin_obj(double(anchor_obj.x()), double(anchor_obj.y()), double(anchor_obj.z()) - 0.1);
-    const Vec3d ray_dir_obj(0.0, 0.0, -1.0);
+    const Vec3d ray_origin_world(anchor_world_xy.x(), anchor_world_xy.y(), start_z_world - 0.1);
+    const Vec3d ray_dir_world(0.0, 0.0, -1.0);
 
     bool   found = false;
-    double best_z_local = double(z_min_local);
+    double best_z_world = double(z_min_world);
 
     for (const auto &[vol, pick_rc] : m_mesh_raycaster_map) {
         if (!vol || !pick_rc || !pick_rc->get_raycaster())
             continue;
-        const Transform3d vol_mat = vol->get_volume_transformation().get_matrix();
-        const Transform3d inv_vol = vol_mat.inverse();
-        const Vec3d origin_mesh = inv_vol * ray_origin_obj;
-        const Vec3d dir_mesh    = (inv_vol.linear() * ray_dir_obj).normalized();
+        const Transform3d &world_tran = pick_rc->get_transform();
+        const Transform3d  inv_world  = world_tran.inverse();
+        const Vec3d origin_mesh = inv_world * ray_origin_world;
+        const Vec3d dir_mesh    = (inv_world.linear() * ray_dir_world).normalized();
 
         const auto hits = pick_rc->get_raycaster()->get_aabb_mesh().query_ray_hits(origin_mesh, dir_mesh);
         for (const auto &h : hits) {
             if (!h.is_hit())
                 continue;
-            const Vec3d hit_obj = vol_mat * h.position();
-            if (hit_obj.z() < double(anchor_obj.z()) - 0.25 && hit_obj.z() > double(z_min_local) + 0.1) {
-                // Only stop on upward-facing surfaces below the wall point.
-                const Eigen::Matrix3d lin = vol_mat.linear();
-                const Vec3d n3 = ((std::abs(lin.determinant()) > 1e-12 ? lin.inverse().transpose() : lin) * h.normal()).normalized();
-                if (n3.z() > 0.3 && (!found || hit_obj.z() > best_z_local)) {
+            const Vec3d hit_world = world_tran * h.position();
+            if (hit_world.z() < start_z_world - 0.25 && hit_world.z() > double(z_min_world) + 0.1) {
+                // Only stop on upward-facing surfaces below the wall point in world space.
+                const Vec3d n3 = (normal_matrix_for(world_tran) * h.normal()).normalized();
+                if (n3.z() > 0.3 && (!found || hit_world.z() > best_z_world)) {
                     found = true;
-                    best_z_local = hit_obj.z();
+                    best_z_world = hit_world.z();
                 }
             }
         }
     }
 
-    return found ? std::max(0.f, float(best_z_local - double(z_min_local))) : 0.f;
+    return found ? std::max(0.f, float(best_z_world - double(z_min_world))) : 0.f;
+}
+
+bool GLGizmoVerticalSupport::raycast_wall_offset_world(
+    const Vec2d &anchor_world_xy,
+    const Vec2d &out_xy_world,
+    double       z_world,
+    double       ray_standoff_mm,
+    float       &out_w_mm) const
+{
+    const Vec3d ray_origin_world(
+        anchor_world_xy.x() + out_xy_world.x() * ray_standoff_mm,
+        anchor_world_xy.y() + out_xy_world.y() * ray_standoff_mm,
+        z_world);
+    const Vec3d ray_dir_world(-out_xy_world.x(), -out_xy_world.y(), 0.0);
+
+    bool   found = false;
+    double best_t = std::numeric_limits<double>::max();
+    double best_w = 0.0;
+
+    for (const auto &[vol, pick_rc] : m_mesh_raycaster_map) {
+        if (!vol || !pick_rc || !pick_rc->get_raycaster())
+            continue;
+        const Transform3d &world_tran = pick_rc->get_transform();
+        const Transform3d  inv_world  = world_tran.inverse();
+        const Vec3d origin_mesh = inv_world * ray_origin_world;
+        const Vec3d dir_mesh    = (inv_world.linear() * ray_dir_world).normalized();
+
+        const auto hits = pick_rc->get_raycaster()->get_aabb_mesh().query_ray_hits(origin_mesh, dir_mesh);
+        for (const auto &h : hits) {
+            if (!h.is_hit())
+                continue;
+            const Vec3d hit_world = world_tran * h.position();
+            const double t = (hit_world - ray_origin_world).dot(ray_dir_world);
+            if (t >= -1e-4 && t < best_t) {
+                best_t = t;
+                best_w = (Vec2d(hit_world.x(), hit_world.y()) - anchor_world_xy).dot(out_xy_world);
+                found = true;
+            }
+        }
+    }
+
+    if (found)
+        out_w_mm = float(best_w);
+    return found;
 }
 
 bool GLGizmoVerticalSupport::project_mouse_to_vertical_z(
     const Vec2d &mouse_pos,
-    const Vec3f &anchor_obj,
-    const Transform3d &instance_mat,
-    float z_min_local,
-    float height_local,
+    const Vec2d &anchor_world_xy,
+    float z_min_world,
+    float height_world,
     float &out_z_above_base) const
 {
     const Plater *plater = wxGetApp().plater();
@@ -464,15 +573,15 @@ bool GLGizmoVerticalSupport::project_mouse_to_vertical_z(
     CameraUtils::ray_from_screen_pos(camera, mouse_pos, ray_origin, ray_dir);
     ray_dir.normalize();
 
-    const Vec3d p_bot_world = instance_mat * Vec3d(anchor_obj.x(), anchor_obj.y(), z_min_local);
-    const Vec3d p_top_world = instance_mat * Vec3d(anchor_obj.x(), anchor_obj.y(), z_min_local + height_local);
+    const Vec3d p_bot_world(anchor_world_xy.x(), anchor_world_xy.y(), double(z_min_world));
+    const Vec3d p_top_world(anchor_world_xy.x(), anchor_world_xy.y(), double(z_min_world + height_world));
     const Vec3d line_vec    = p_top_world - p_bot_world;
     const double line_len   = line_vec.norm();
     if (line_len < 1e-6)
         return false;
     const Vec3d line_dir = line_vec / line_len;
 
-    // Closest point on vertical line (p_bot_world + s * line_dir) to camera ray (ray_origin + t * ray_dir).
+    // Closest point on vertical world-Z line (p_bot_world + s * line_dir) to camera ray (ray_origin + t * ray_dir).
     const Vec3d w0 = p_bot_world - ray_origin;
     const double b = line_dir.dot(ray_dir);
     const double d = line_dir.dot(w0);
@@ -483,14 +592,14 @@ bool GLGizmoVerticalSupport::project_mouse_to_vertical_z(
 
     const double s = (b * e - d) / denom;
     const double frac = std::clamp(s / line_len, 0.0, 1.0);
-    out_z_above_base = float(frac * double(height_local));
+    out_z_above_base = float(frac * double(height_world));
     return true;
 }
 
 GLGizmoVerticalSupport::HitTarget GLGizmoVerticalSupport::hit_test_lines(
     const Vec2d &mouse_pos,
     const Transform3d &instance_mat,
-    float z_min_local) const
+    float z_min_world) const
 {
     HitTarget best;
     const Plater *plater = wxGetApp().plater();
@@ -505,8 +614,9 @@ GLGizmoVerticalSupport::HitTarget GLGizmoVerticalSupport::hit_test_lines(
 
     for (int i = 0; i < int(m_lines.size()); ++i) {
         const VerticalButtressLine &l = m_lines[i];
-        const Vec3d p_bot_w = instance_mat * Vec3d(l.anchor_pos.x(), l.anchor_pos.y(), z_min_local + l.z_bottom);
-        const Vec3d p_top_w = instance_mat * Vec3d(l.anchor_pos.x(), l.anchor_pos.y(), z_min_local + l.z_top);
+        const Vec3d anchor_w = instance_mat * l.anchor_pos.cast<double>();
+        const Vec3d p_bot_w(anchor_w.x(), anchor_w.y(), double(z_min_world + l.z_bottom));
+        const Vec3d p_top_w(anchor_w.x(), anchor_w.y(), double(z_min_world + l.z_top));
 
         bool bot_ok = false, top_ok = false;
         const Vec2d s_bot = project_world_to_screen(p_bot_w, camera, bot_ok);
@@ -605,8 +715,11 @@ bool GLGizmoVerticalSupport::gizmo_event(
 
     const GLVolume    *vol = selection.get_volume(*selection.get_volume_idxs().begin());
     const Transform3d  instance_mat = vol->get_instance_transformation().get_matrix();
-    float z_min_local = 0.f, height_local = 1.f;
-    if (!get_object_z_bounds(mo, z_min_local, height_local))
+    const int          inst_idx = selection.get_instance_idx();
+    if (inst_idx < 0 || size_t(inst_idx) >= mo->instances.size())
+        return false;
+    float z_min_world = 0.f, height_world = 1.f;
+    if (!get_instance_z_bounds(mo, size_t(inst_idx), z_min_world, height_world))
         return false;
 
     const ResolvedButtressPreviewParams params = read_preview_params(mo);
@@ -620,21 +733,24 @@ bool GLGizmoVerticalSupport::gizmo_event(
     }
 
     if (action == SLAGizmoEventType::Moving) {
-        m_hover_target = hit_test_lines(mouse_position, instance_mat, z_min_local);
+        m_hover_target = hit_test_lines(mouse_position, instance_mat, z_min_world);
         if (m_hover_target.valid()) {
             m_hover_preview.reset();
         } else {
-            Vec3f hit_pos, hit_norm;
-            if (unproject_on_mesh(mouse_position, hit_pos, hit_norm) && std::abs(hit_norm.z()) <= WALL_NORMAL_Z_MAX) {
-                Vec2f out_xy(hit_norm.x(), hit_norm.y());
-                if (out_xy.norm() > float(EPSILON)) {
-                    out_xy.normalize();
-                    const float z_click = std::clamp(hit_pos.z() - z_min_local, MIN_LINE_SPAN_MM, height_local);
-                    const float z_bot   = params.build_plate_only ? 0.f : find_lower_surface_z(hit_pos, z_min_local);
-                    const float z_top   = m_auto_height_ratio
-                        ? std::clamp(height_local * (params.height_ratio_pct * 0.01f), z_bot + MIN_LINE_SPAN_MM, height_local)
-                        : std::max(z_click, z_bot + MIN_LINE_SPAN_MM);
-                    m_hover_preview = VerticalButtressLine(hit_pos, out_xy, z_bot, z_top);
+            Vec3f hit_world, hit_norm_world;
+            if (unproject_on_mesh_world(mouse_position, hit_world, hit_norm_world) && std::abs(hit_norm_world.z()) <= WALL_NORMAL_Z_MAX) {
+                Vec2d out_xy_world(hit_norm_world.x(), hit_norm_world.y());
+                if (out_xy_world.norm() > EPSILON) {
+                    out_xy_world.normalize();
+                    const float z_click   = std::clamp(hit_world.z() - z_min_world, 0.f, height_world);
+                    const float z_bot_raw = params.build_plate_only
+                        ? 0.f
+                        : find_lower_surface_z_world(Vec2d(hit_world.x(), hit_world.y()), double(hit_world.z()), z_min_world);
+                    float z_bot = 0.f, z_top = 0.f;
+                    if (compute_safe_z_span(z_click, z_bot_raw, height_world, m_auto_height_ratio, params.height_ratio_pct, z_bot, z_top))
+                        m_hover_preview = make_line_from_world(hit_world.cast<double>(), out_xy_world, z_bot, z_top, instance_mat);
+                    else
+                        m_hover_preview.reset();
                 } else {
                     m_hover_preview.reset();
                 }
@@ -647,7 +763,7 @@ bool GLGizmoVerticalSupport::gizmo_event(
     }
 
     if (action == SLAGizmoEventType::RightDown) {
-        const HitTarget ht = hit_test_lines(mouse_position, instance_mat, z_min_local);
+        const HitTarget ht = hit_test_lines(mouse_position, instance_mat, z_min_world);
         if (ht.valid()) {
             m_lines.erase(m_lines.begin() + ht.line_idx);
             if (m_selected_idx == ht.line_idx)
@@ -662,7 +778,7 @@ bool GLGizmoVerticalSupport::gizmo_event(
     }
 
     if (action == SLAGizmoEventType::LeftDown) {
-        const HitTarget ht = hit_test_lines(mouse_position, instance_mat, z_min_local);
+        const HitTarget ht = hit_test_lines(mouse_position, instance_mat, z_min_world);
         if (ht.valid()) {
             m_selected_idx      = ht.line_idx;
             m_drag_line_idx     = ht.line_idx;
@@ -679,23 +795,25 @@ bool GLGizmoVerticalSupport::gizmo_event(
         }
 
         // Start placing a new vertical buttress line if clicking on a model wall.
-        Vec3f hit_pos, hit_norm;
-        if (unproject_on_mesh(mouse_position, hit_pos, hit_norm) && std::abs(hit_norm.z()) <= WALL_NORMAL_Z_MAX) {
-            Vec2f out_xy(hit_norm.x(), hit_norm.y());
-            if (out_xy.norm() > float(EPSILON)) {
-                out_xy.normalize();
-                const float z_click = std::clamp(hit_pos.z() - z_min_local, 0.f, height_local);
-                const float z_bot   = params.build_plate_only ? 0.f : find_lower_surface_z(hit_pos, z_min_local);
-                const float z_top   = m_auto_height_ratio
-                    ? std::clamp(height_local * (params.height_ratio_pct * 0.01f), z_bot + MIN_LINE_SPAN_MM, height_local)
-                    : std::max(z_click, z_bot + MIN_LINE_SPAN_MM);
-                m_drag_mode             = DragMode::NewLine;
-                m_drag_start_z          = z_click;
-                m_drag_moved_vertically = false;
-                m_drag_preview_line     = VerticalButtressLine(hit_pos, out_xy, z_bot, z_top);
-                m_hover_preview.reset();
-                m_parent.set_as_dirty();
-                return true;
+        Vec3f hit_world, hit_norm_world;
+        if (unproject_on_mesh_world(mouse_position, hit_world, hit_norm_world) && std::abs(hit_norm_world.z()) <= WALL_NORMAL_Z_MAX) {
+            Vec2d out_xy_world(hit_norm_world.x(), hit_norm_world.y());
+            if (out_xy_world.norm() > EPSILON) {
+                out_xy_world.normalize();
+                const float z_click   = std::clamp(hit_world.z() - z_min_world, 0.f, height_world);
+                const float z_bot_raw = params.build_plate_only
+                    ? 0.f
+                    : find_lower_surface_z_world(Vec2d(hit_world.x(), hit_world.y()), double(hit_world.z()), z_min_world);
+                float z_bot = 0.f, z_top = 0.f;
+                if (compute_safe_z_span(z_click, z_bot_raw, height_world, m_auto_height_ratio, params.height_ratio_pct, z_bot, z_top)) {
+                    m_drag_mode             = DragMode::NewLine;
+                    m_drag_start_z          = z_click;
+                    m_drag_moved_vertically = false;
+                    m_drag_preview_line     = make_line_from_world(hit_world.cast<double>(), out_xy_world, z_bot, z_top, instance_mat);
+                    m_hover_preview.reset();
+                    m_parent.set_as_dirty();
+                    return true;
+                }
             }
         }
         return false;
@@ -703,38 +821,66 @@ bool GLGizmoVerticalSupport::gizmo_event(
 
     if (action == SLAGizmoEventType::Dragging) {
         if (m_drag_mode == DragMode::NewLine) {
+            const Vec3d anchor_w = instance_mat * m_drag_preview_line.anchor_pos.cast<double>();
             float z_cur = m_drag_start_z;
-            if (project_mouse_to_vertical_z(mouse_position, m_drag_preview_line.anchor_pos, instance_mat, z_min_local, height_local, z_cur)) {
+            if (project_mouse_to_vertical_z(mouse_position, Vec2d(anchor_w.x(), anchor_w.y()), z_min_world, height_world, z_cur)) {
                 if (std::abs(z_cur - m_drag_start_z) >= MIN_DRAG_VERTICAL_MM) {
                     m_drag_moved_vertically = true;
-                    m_drag_preview_line.z_bottom = std::min(m_drag_start_z, z_cur);
-                    m_drag_preview_line.z_top    = std::max(m_drag_start_z, z_cur);
+                    const float z_lo = std::min(m_drag_start_z, z_cur);
+                    const float z_hi = std::max(m_drag_start_z, z_cur);
+                    // Ground z_bottom on build plate or a real supporting surface below (BUG-5).
+                    const float grounded_bot = params.build_plate_only
+                        ? 0.f
+                        : find_lower_surface_z_world(Vec2d(anchor_w.x(), anchor_w.y()), double(z_min_world + z_lo) + 0.35, z_min_world);
+                    const float max_bot = std::max(0.f, height_world - MIN_LINE_SPAN_MM);
+                    m_drag_preview_line.z_bottom = std::clamp(grounded_bot, 0.f, max_bot);
+                    m_drag_preview_line.z_top    = std::clamp(z_hi, m_drag_preview_line.z_bottom + MIN_LINE_SPAN_MM, height_world);
                 }
             }
             return true;
         }
         if (m_drag_mode == DragMode::TopHandle && m_drag_line_idx >= 0 && m_drag_line_idx < int(m_lines.size())) {
             VerticalButtressLine &l = m_lines[m_drag_line_idx];
+            const Vec3d anchor_w = instance_mat * l.anchor_pos.cast<double>();
             float z_cur = l.z_top;
-            if (project_mouse_to_vertical_z(mouse_position, l.anchor_pos, instance_mat, z_min_local, height_local, z_cur))
-                l.z_top = std::clamp(z_cur, l.z_bottom + MIN_LINE_SPAN_MM, height_local);
+            if (project_mouse_to_vertical_z(mouse_position, Vec2d(anchor_w.x(), anchor_w.y()), z_min_world, height_world, z_cur)) {
+                const float lo = std::min(height_world, l.z_bottom + MIN_LINE_SPAN_MM);
+                l.z_top = std::clamp(z_cur, lo, height_world);
+            }
             return true;
         }
         if (m_drag_mode == DragMode::BottomHandle && m_drag_line_idx >= 0 && m_drag_line_idx < int(m_lines.size())) {
             VerticalButtressLine &l = m_lines[m_drag_line_idx];
+            if (params.build_plate_only) {
+                l.z_bottom = 0.f;
+                return true;
+            }
+            const Vec3d anchor_w = instance_mat * l.anchor_pos.cast<double>();
             float z_cur = l.z_bottom;
-            if (project_mouse_to_vertical_z(mouse_position, l.anchor_pos, instance_mat, z_min_local, height_local, z_cur))
-                l.z_bottom = std::clamp(z_cur, 0.f, l.z_top - MIN_LINE_SPAN_MM);
+            if (project_mouse_to_vertical_z(mouse_position, Vec2d(anchor_w.x(), anchor_w.y()), z_min_world, height_world, z_cur)) {
+                const float max_bot = std::max(0.f, l.z_top - MIN_LINE_SPAN_MM);
+                const float target_z = std::clamp(z_cur, 0.f, max_bot);
+                // Snap bottom handle to build plate or highest real upward-facing surface at/below cursor (BUG-5).
+                const float grounded = find_lower_surface_z_world(
+                    Vec2d(anchor_w.x(), anchor_w.y()),
+                    double(z_min_world + target_z) + 0.35,
+                    z_min_world);
+                l.z_bottom = std::clamp(grounded, 0.f, max_bot);
+            }
             return true;
         }
         if (m_drag_mode == DragMode::StemSlide && m_drag_line_idx >= 0 && m_drag_line_idx < int(m_lines.size())) {
-            Vec3f hit_pos, hit_norm;
-            if (unproject_on_mesh(mouse_position, hit_pos, hit_norm) && std::abs(hit_norm.z()) <= WALL_NORMAL_Z_MAX) {
-                Vec2f out_xy(hit_norm.x(), hit_norm.y());
-                if (out_xy.norm() > float(EPSILON)) {
-                    out_xy.normalize();
-                    m_lines[m_drag_line_idx].anchor_pos     = hit_pos;
-                    m_lines[m_drag_line_idx].outward_normal = out_xy;
+            Vec3f hit_world, hit_norm_world;
+            if (unproject_on_mesh_world(mouse_position, hit_world, hit_norm_world) && std::abs(hit_norm_world.z()) <= WALL_NORMAL_Z_MAX) {
+                Vec2d out_xy_world(hit_norm_world.x(), hit_norm_world.y());
+                if (out_xy_world.norm() > EPSILON) {
+                    out_xy_world.normalize();
+                    VerticalButtressLine &l = m_lines[m_drag_line_idx];
+                    float new_bot = params.build_plate_only
+                        ? 0.f
+                        : find_lower_surface_z_world(Vec2d(hit_world.x(), hit_world.y()), double(z_min_world + l.z_bottom) + 0.35, z_min_world);
+                    new_bot = std::clamp(new_bot, 0.f, std::max(0.f, l.z_top - MIN_LINE_SPAN_MM));
+                    l = make_line_from_world(hit_world.cast<double>(), out_xy_world, new_bot, l.z_top, instance_mat, l.base_width_override);
                 }
             }
             return true;
@@ -749,7 +895,7 @@ bool GLGizmoVerticalSupport::gizmo_event(
                 m_lines.push_back(placed);
                 m_selected_idx = int(m_lines.size()) - 1;
                 if (m_mirror_opposing) {
-                    if (auto opp = find_opposing_line(placed, z_min_local))
+                    if (auto opp = find_opposing_line(placed, instance_mat, z_min_world))
                         m_lines.push_back(*opp);
                 }
                 commit_to_model_object(_u8L("Add vertical support"));
@@ -781,71 +927,103 @@ void GLGizmoVerticalSupport::render_buttress_fin(
     const VerticalButtressLine &line,
     const ResolvedButtressPreviewParams &params,
     const Transform3d &instance_mat,
-    float z_min_local,
+    float z_min_world,
+    float height_world,
     const ColorRGBA &fin_color,
     const ColorRGBA &stem_color,
     const ColorRGBA &handle_color,
     bool draw_handles,
     bool highlight_top,
-    bool highlight_bottom,
-    bool is_left_handed)
+    bool highlight_bottom)
 {
     auto *shader = wxGetApp().get_shader("gouraud_light");
     if (!shader)
         return;
 
+    Vec3d anchor_world;
+    Vec2d out_xy_world;
+    if (!line_to_world(line, instance_mat, anchor_world, out_xy_world))
+        return;
+
     const Camera &camera = wxGetApp().plater()->get_camera();
     const Transform3d &view_mat = camera.get_view_matrix();
 
-    const float z_bot = z_min_local + line.z_bottom;
-    const float z_top = z_min_local + line.z_top + params.extend;
+    const float z_bot_rel = std::clamp(line.z_bottom, 0.f, std::max(0.f, height_world));
+    const float z_top_rel = std::max(z_bot_rel + 0.1f, line.z_top);
+    const float z_bot = z_min_world + z_bot_rel;
+    const float z_top = z_min_world + z_top_rel + params.extend;
     const float span  = std::max(0.1f, z_top - z_bot);
 
     const float base_w = (line.base_width_override > float(EPSILON)) ? line.base_width_override : params.base_width;
-    const Vec3f out_dir(line.outward_normal.x(), line.outward_normal.y(), 0.f);
-    const Vec3f perp_dir(-line.outward_normal.y(), line.outward_normal.x(), 0.f);
-    const Vec3f base_origin(line.anchor_pos.x(), line.anchor_pos.y(), z_bot);
+    const Vec3f out_dir(float(out_xy_world.x()), float(out_xy_world.y()), 0.f);
+    const Vec3f perp_dir(-out_dir.y(), out_dir.x(), 0.f);
+    const Vec2d anchor_xy_w(anchor_world.x(), anchor_world.y());
 
-    // Build tapered buttress fin prism in object-local coordinates.
-    constexpr int N_SLICES = 8;
-    GLModel::Geometry fin_geom;
-    fin_geom.format = { GLModel::Geometry::EPrimitiveType::Triangles, GLModel::Geometry::EVertexLayout::P3N3 };
+    // Build tapered buttress fin prism directly in unscaled world-Z-up mm, matching the sliced
+    // continuous stepped-overhang column envelope (BUG-1 & BUG-4).
+    constexpr int N_SLICES = 16;
+    struct SliceSample {
+        float z         = 0.f;
+        float reach     = 0.f;
+        float half_t    = 0.f;
+        float w_wall    = 0.f;
+        float w_env     = 0.f;
+        bool  wall_hit  = false;
+    };
+    SliceSample samples[N_SLICES + 1];
+    const double ray_standoff_mm = std::max(double(base_w), 5.0) + 10.0;
 
-    auto eval_slice = [&](int idx, float &z_out, float &reach_out, float &half_t_out) {
+    for (int idx = 0; idx <= N_SLICES; ++idx) {
         const float u = float(idx) / float(N_SLICES);
-        z_out = z_bot + u * span;
+        SliceSample &s = samples[idx];
+        s.z = z_bot + u * span;
         const float frac = (params.taper == sstEaseOut) ? ((1.f - u) * (1.f - u)) : (1.f - u);
         const float raw_r = (params.top_width > float(EPSILON))
             ? (params.top_width + (base_w - params.top_width) * frac)
             : (base_w * frac);
-        reach_out = std::max(params.min_reach, raw_r);
+        s.reach = std::max(params.min_reach, raw_r);
         const float boost = (params.base_boost_height > float(EPSILON) && params.base_boost_ratio > float(EPSILON) && u < params.base_boost_height)
             ? (1.f + params.base_boost_ratio * ((params.base_boost_height - u) / params.base_boost_height))
             : 1.f;
-        half_t_out = 0.5f * params.thickness * boost;
-    };
+        s.half_t = 0.5f * params.thickness * boost;
+
+        float w_hit = 0.f;
+        // Inset slightly from exact endpoints so horizontal rays hit wall faces cleanly.
+        const double z_probe = std::clamp(double(s.z), double(z_bot) + 0.05, double(z_top) - 0.05);
+        s.wall_hit = raycast_wall_offset_world(anchor_xy_w, out_xy_world, z_probe, ray_standoff_mm, w_hit);
+        s.w_wall   = s.wall_hit ? w_hit : 0.f;
+        s.w_env    = s.w_wall;
+    }
+
+    // Top-down monotonic outer envelope across stepped/overhanging walls.
+    for (int idx = N_SLICES - 1; idx >= 0; --idx)
+        samples[idx].w_env = std::max(samples[idx].w_env, samples[idx + 1].w_env);
+
+    GLModel::Geometry fin_geom;
+    fin_geom.format = { GLModel::Geometry::EPrimitiveType::Triangles, GLModel::Geometry::EVertexLayout::P3N3 };
 
     const float inner_off = params.standoff;
     for (int s = 0; s < N_SLICES; ++s) {
-        float z0, r0, ht0, z1, r1, ht1;
-        eval_slice(s,     z0, r0, ht0);
-        eval_slice(s + 1, z1, r1, ht1);
+        const SliceSample &s0 = samples[s];
+        const SliceSample &s1 = samples[s + 1];
 
-        const float outer0 = std::max(inner_off + 0.2f, r0);
-        const float outer1 = std::max(inner_off + 0.2f, r1);
+        const float in0    = (s0.wall_hit ? s0.w_wall : s0.w_env) + inner_off;
+        const float in1    = (s1.wall_hit ? s1.w_wall : s1.w_env) + inner_off;
+        const float outer0 = std::max(in0 + 0.2f, s0.w_env + s0.reach);
+        const float outer1 = std::max(in1 + 0.2f, s1.w_env + s1.reach);
 
-        const Vec3f o0(base_origin.x(), base_origin.y(), z0);
-        const Vec3f o1(base_origin.x(), base_origin.y(), z1);
+        const Vec3f o0(float(anchor_xy_w.x()), float(anchor_xy_w.y()), s0.z);
+        const Vec3f o1(float(anchor_xy_w.x()), float(anchor_xy_w.y()), s1.z);
 
-        const Vec3f a0 = o0 + out_dir * inner_off - perp_dir * ht0;
-        const Vec3f b0 = o0 + out_dir * outer0    - perp_dir * ht0;
-        const Vec3f c0 = o0 + out_dir * outer0    + perp_dir * ht0;
-        const Vec3f d0 = o0 + out_dir * inner_off + perp_dir * ht0;
+        const Vec3f a0 = o0 + out_dir * in0    - perp_dir * s0.half_t;
+        const Vec3f b0 = o0 + out_dir * outer0 - perp_dir * s0.half_t;
+        const Vec3f c0 = o0 + out_dir * outer0 + perp_dir * s0.half_t;
+        const Vec3f d0 = o0 + out_dir * in0    + perp_dir * s0.half_t;
 
-        const Vec3f a1 = o1 + out_dir * inner_off - perp_dir * ht1;
-        const Vec3f b1 = o1 + out_dir * outer1    - perp_dir * ht1;
-        const Vec3f c1 = o1 + out_dir * outer1    + perp_dir * ht1;
-        const Vec3f d1 = o1 + out_dir * inner_off + perp_dir * ht1;
+        const Vec3f a1 = o1 + out_dir * in1    - perp_dir * s1.half_t;
+        const Vec3f b1 = o1 + out_dir * outer1 - perp_dir * s1.half_t;
+        const Vec3f c1 = o1 + out_dir * outer1 + perp_dir * s1.half_t;
+        const Vec3f d1 = o1 + out_dir * in1    + perp_dir * s1.half_t;
 
         append_quad(fin_geom, a0, b0, b1, a1); // -perp side
         append_quad(fin_geom, b0, c0, c1, b1); // outer sloping face
@@ -863,9 +1041,12 @@ void GLGizmoVerticalSupport::render_buttress_fin(
         const float cw_half = std::max(0.15f, 0.5f * params.connector_width);
         const float step_z  = std::max(4.f, span / 6.f);
         for (float zc = z_bot + 0.5f * step_z; zc < z_top - 0.5f; zc += step_z) {
+            float w_hit = 0.f;
+            if (!raycast_wall_offset_world(anchor_xy_w, out_xy_world, double(zc), ray_standoff_mm, w_hit))
+                continue;
             for (int k = 0; k < params.connector_lines; ++k) {
                 const float lat = (float(k) - 0.5f * float(params.connector_lines - 1)) * params.connector_spacing;
-                const Vec3f oc(base_origin.x(), base_origin.y(), zc);
+                const Vec3f oc = Vec3f(float(anchor_xy_w.x()), float(anchor_xy_w.y()), zc) + out_dir * w_hit;
                 const float z_half = 0.25f;
                 const Vec3f p00 = oc + perp_dir * (lat - cw_half) + Vec3f(0.f, 0.f, -z_half);
                 const Vec3f p10 = oc + out_dir * (inner_off + 0.3f) + perp_dir * (lat - cw_half) + Vec3f(0.f, 0.f, -z_half);
@@ -891,45 +1072,39 @@ void GLGizmoVerticalSupport::render_buttress_fin(
     shader->set_uniform("projection_matrix", camera.get_projection_matrix());
     shader->set_uniform("emission_factor", 0.35f);
 
-    if (is_left_handed)
-        glsafe(::glFrontFace(GL_CW));
-
-    // Render tapered fin prism.
-    shader->set_uniform("view_model_matrix", view_mat * instance_mat);
+    // Fin, stem, and handles are constructed directly in right-handed unscaled world mm.
+    shader->set_uniform("view_model_matrix", view_mat);
     m_fin_model.render();
 
-    // Render crisp vertical stem line right along the wall.
+    // Render crisp vertical stem line right along the wall in unscaled world mm.
     const double stem_r = 0.32;
-    const double stem_h = std::max(0.2, double(line.z_top - line.z_bottom));
-    const Transform3d stem_mat = instance_mat
-        * Geometry::translation_transform(Vec3d(line.anchor_pos.x(), line.anchor_pos.y(), double(z_min_local + line.z_bottom)))
+    const double stem_h = std::max(0.2, double(z_top_rel - z_bot_rel));
+    const Transform3d stem_mat =
+        Geometry::translation_transform(Vec3d(anchor_xy_w.x(), anchor_xy_w.y(), double(z_bot)))
         * Geometry::scale_transform(Vec3d(stem_r, stem_r, stem_h));
     m_stem_cylinder.set_color(stem_color);
     shader->set_uniform("emission_factor", 0.65f);
     shader->set_uniform("view_model_matrix", view_mat * stem_mat);
     m_stem_cylinder.render();
 
-    // Render top & bottom draggable endpoint handle spheres.
+    // Render top & bottom draggable endpoint handle spheres in unscaled world mm.
     if (draw_handles) {
         const double r_top = highlight_top ? 1.15 : 0.85;
         const double r_bot = highlight_bottom ? 1.15 : 0.85;
-        const Transform3d top_mat = instance_mat
-            * Geometry::translation_transform(Vec3d(line.anchor_pos.x(), line.anchor_pos.y(), double(z_min_local + line.z_top)))
+        const Transform3d top_mat =
+            Geometry::translation_transform(Vec3d(anchor_xy_w.x(), anchor_xy_w.y(), double(z_min_world + z_top_rel)))
             * Geometry::scale_transform(Vec3d(r_top, r_top, r_top));
         m_handle_sphere.set_color(highlight_top ? COLOR_HANDLE_HIGHLIGHT : handle_color);
         shader->set_uniform("view_model_matrix", view_mat * top_mat);
         m_handle_sphere.render();
 
-        const Transform3d bot_mat = instance_mat
-            * Geometry::translation_transform(Vec3d(line.anchor_pos.x(), line.anchor_pos.y(), double(z_min_local + line.z_bottom)))
+        const Transform3d bot_mat =
+            Geometry::translation_transform(Vec3d(anchor_xy_w.x(), anchor_xy_w.y(), double(z_bot)))
             * Geometry::scale_transform(Vec3d(r_bot, r_bot, r_bot));
         m_handle_sphere.set_color(highlight_bottom ? COLOR_HANDLE_HIGHLIGHT : handle_color);
         shader->set_uniform("view_model_matrix", view_mat * bot_mat);
         m_handle_sphere.render();
     }
-
-    if (is_left_handed)
-        glsafe(::glFrontFace(GL_CCW));
 }
 
 void GLGizmoVerticalSupport::on_render()
@@ -947,10 +1122,12 @@ void GLGizmoVerticalSupport::on_render()
 
     const GLVolume    *vol          = selection.get_volume(*selection.get_volume_idxs().begin());
     const Transform3d  instance_mat = vol->get_instance_transformation().get_matrix();
-    const bool         left_handed  = vol->is_left_handed();
+    const int          inst_idx     = selection.get_instance_idx();
+    if (inst_idx < 0 || size_t(inst_idx) >= mo->instances.size())
+        return;
 
-    float z_min_local = 0.f, height_local = 1.f;
-    if (!get_object_z_bounds(mo, z_min_local, height_local))
+    float z_min_world = 0.f, height_world = 1.f;
+    if (!get_instance_z_bounds(mo, size_t(inst_idx), z_min_world, height_world))
         return;
 
     const ResolvedButtressPreviewParams params = read_preview_params(mo);
@@ -969,20 +1146,20 @@ void GLGizmoVerticalSupport::on_render()
 
         const ColorRGBA &fin_col  = is_sel ? COLOR_FIN_SELECTED : (is_hov ? COLOR_FIN_HOVER : COLOR_FIN_DEFAULT);
         const ColorRGBA &stem_col = is_sel ? COLOR_STEM_SELECTED : COLOR_STEM_DEFAULT;
-        render_buttress_fin(m_lines[i], params, instance_mat, z_min_local, fin_col, stem_col, COLOR_HANDLE_DEFAULT, true, hi_top, hi_bot, left_handed);
+        render_buttress_fin(m_lines[i], params, instance_mat, z_min_world, height_world, fin_col, stem_col, COLOR_HANDLE_DEFAULT, true, hi_top, hi_bot);
     }
 
     if (m_drag_mode == DragMode::NewLine) {
-        render_buttress_fin(m_drag_preview_line, params, instance_mat, z_min_local, COLOR_FIN_HOVER, COLOR_STEM_SELECTED, COLOR_HANDLE_HIGHLIGHT, true, true, true, left_handed);
+        render_buttress_fin(m_drag_preview_line, params, instance_mat, z_min_world, height_world, COLOR_FIN_HOVER, COLOR_STEM_SELECTED, COLOR_HANDLE_HIGHLIGHT, true, true, true);
         if (m_mirror_opposing) {
-            if (auto opp = find_opposing_line(m_drag_preview_line, z_min_local))
-                render_buttress_fin(*opp, params, instance_mat, z_min_local, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false, left_handed);
+            if (auto opp = find_opposing_line(m_drag_preview_line, instance_mat, z_min_world))
+                render_buttress_fin(*opp, params, instance_mat, z_min_world, height_world, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false);
         }
     } else if (m_hover_preview.has_value()) {
-        render_buttress_fin(*m_hover_preview, params, instance_mat, z_min_local, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false, left_handed);
+        render_buttress_fin(*m_hover_preview, params, instance_mat, z_min_world, height_world, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false);
         if (m_mirror_opposing) {
-            if (auto opp = find_opposing_line(*m_hover_preview, z_min_local))
-                render_buttress_fin(*opp, params, instance_mat, z_min_local, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false, left_handed);
+            if (auto opp = find_opposing_line(*m_hover_preview, instance_mat, z_min_world))
+                render_buttress_fin(*opp, params, instance_mat, z_min_world, height_world, COLOR_FIN_GHOST, COLOR_STEM_GHOST, COLOR_HANDLE_DEFAULT, false, false, false);
         }
     }
 

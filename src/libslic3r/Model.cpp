@@ -1964,24 +1964,83 @@ void ModelObject::scale(const Vec3d &versor)
     this->invalidate_bounding_box();
 }
 
+static void transform_buttress_lines_after_mesh_rotation(
+    VerticalButtressLines &lines,
+    const Transform3d     &trsf,
+    const BoundingBoxf3   &old_bb,
+    const BoundingBoxf3   &new_bb)
+{
+    if (lines.empty())
+        return;
+
+    const double old_z_min = old_bb.defined ? old_bb.min.z() : 0.0;
+    const double new_z_min = new_bb.defined ? new_bb.min.z() : 0.0;
+    const double new_h     = new_bb.defined ? std::max(0.0, new_bb.size().z()) : 0.0;
+
+    VerticalButtressLines kept;
+    kept.reserve(lines.size());
+    for (VerticalButtressLine &line : lines) {
+        const Vec3d p_bot_old(double(line.anchor_pos.x()), double(line.anchor_pos.y()), old_z_min + double(line.z_bottom));
+        const Vec3d p_top_old(double(line.anchor_pos.x()), double(line.anchor_pos.y()), old_z_min + double(line.z_top));
+
+        line.transform_anchor_and_normal(trsf);
+
+        if (old_bb.defined && new_bb.defined && new_h > EPSILON) {
+            const Vec3d p_bot_new = trsf * p_bot_old;
+            const Vec3d p_top_new = trsf * p_top_old;
+            const float z0 = float(std::clamp(p_bot_new.z() - new_z_min, 0.0, new_h));
+            const float z1 = float(std::clamp(p_top_new.z() - new_z_min, 0.0, new_h));
+            line.z_bottom = std::min(z0, z1);
+            line.z_top    = std::max(z0, z1);
+            // Drop lines whose wall rotated horizontal or whose vertical span collapsed.
+            if (std::abs(line.outward_normal_z) > 0.92f || (line.z_top - line.z_bottom) < 0.5f)
+                continue;
+        }
+        kept.emplace_back(std::move(line));
+    }
+    lines = std::move(kept);
+}
+
 void ModelObject::rotate(double angle, Axis axis)
 {
+    const BoundingBoxf3 old_bb = this->buttress_lines.empty() ? BoundingBoxf3() : this->raw_mesh_bounding_box();
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
-    for (VerticalButtressLine &line : this->buttress_lines)
-        line.rotate(angle, axis);
+    this->invalidate_bounding_box();
+    if (!this->buttress_lines.empty()) {
+        const BoundingBoxf3 new_bb = this->raw_mesh_bounding_box();
+        const Vec3d pivot = old_bb.defined ? old_bb.center() : Vec3d::Zero();
+        const Vec3d rot_axis =
+            axis == X ? Vec3d::UnitX() :
+            axis == Y ? Vec3d::UnitY() :
+                        Vec3d::UnitZ();
+        Transform3d trsf = Transform3d::Identity();
+        trsf.translate(pivot);
+        trsf.rotate(Eigen::AngleAxisd(angle, rot_axis));
+        trsf.translate(-pivot);
+        transform_buttress_lines_after_mesh_rotation(this->buttress_lines, trsf, old_bb, new_bb);
+    }
     center_around_origin();
     this->invalidate_bounding_box();
 }
 
 void ModelObject::rotate(double angle, const Vec3d& axis)
 {
+    const BoundingBoxf3 old_bb = this->buttress_lines.empty() ? BoundingBoxf3() : this->raw_mesh_bounding_box();
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
-    for (VerticalButtressLine &line : this->buttress_lines)
-        line.rotate(angle, axis);
+    this->invalidate_bounding_box();
+    if (!this->buttress_lines.empty() && axis.norm() > EPSILON) {
+        const BoundingBoxf3 new_bb = this->raw_mesh_bounding_box();
+        const Vec3d pivot = old_bb.defined ? old_bb.center() : Vec3d::Zero();
+        Transform3d trsf = Transform3d::Identity();
+        trsf.translate(pivot);
+        trsf.rotate(Eigen::AngleAxisd(angle, axis.normalized()));
+        trsf.translate(-pivot);
+        transform_buttress_lines_after_mesh_rotation(this->buttress_lines, trsf, old_bb, new_bb);
+    }
 
     //BBS update assemble transformation when modify volume rotation
     for (int i = 0; i < instances.size(); i++) {
@@ -1994,11 +2053,14 @@ void ModelObject::rotate(double angle, const Vec3d& axis)
 
 void ModelObject::mirror(Axis axis)
 {
+    const float height_z = (!this->buttress_lines.empty() && axis == Z && this->raw_mesh_bounding_box().defined)
+        ? float(this->raw_mesh_bounding_box().size().z())
+        : 0.f;
     for (ModelVolume *v : this->volumes) {
         v->mirror(axis);
     }
     for (VerticalButtressLine &line : this->buttress_lines)
-        line.mirror(axis);
+        line.mirror(axis, height_z);
     this->invalidate_bounding_box();
 }
 
@@ -2508,7 +2570,7 @@ void ModelObject::bake_xy_rotation_into_meshes(size_t instance_idx)
     for (VerticalButtressLine &line : this->buttress_lines) {
         Transform3d line_trsf = Transform3d::Identity();
         line_trsf.linear() = mesh_trafo_3x3;
-        line.transform(line_trsf);
+        line.transform_anchor_and_normal(line_trsf);
     }
 
     this->invalidate_bounding_box();

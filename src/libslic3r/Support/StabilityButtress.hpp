@@ -41,6 +41,15 @@ struct StabilityButtressSpec
     double                connector_gap_mm      = 0.0;           // XY gap to model wall (0 = literal zero-gap)
     int                   connector_interval    = 1;             // emit connectors every N layers
 
+    struct WallEnvelopeSample
+    {
+        double z_mm    = 0.0;
+        double w_env_s = 0.0; // scaled signed offset along outward_dir from anchor_xy_s of outermost wall at/above z_mm
+    };
+    // Sorted ascending by z_mm; populated by build_buttress_specs_from_lines() so stepped overhangs
+    // maintain a vertically continuous outer column envelope all the way down to z_bottom_mm.
+    std::vector<WallEnvelopeSample> wall_envelope;
+
     double effective_top_z_mm() const { return z_top_mm + std::max(0.0, extend_mm); }
 };
 

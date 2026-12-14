@@ -3966,10 +3966,13 @@ void ObjectList::merge(bool to_multipart_object)
                 p.set_transform(transformation_matrix);
                 new_object->brim_points.push_back(p);
             }
-            // merge vertical buttress lines
+            // merge vertical buttress lines (transform anchor/normal to world space and store world Z temporarily)
+            const double src_min_z = object->get_instance_min_z(0);
             VerticalButtressLines temp_buttress_lines = object->buttress_lines;
             for (auto &line : temp_buttress_lines) {
-                line.transform(transformation_matrix);
+                line.transform_anchor_and_normal(transformation_matrix);
+                line.z_bottom += float(src_min_z);
+                line.z_top    += float(src_min_z);
                 new_object->buttress_lines.push_back(line);
             }
         }
@@ -4005,8 +4008,11 @@ void ObjectList::merge(bool to_multipart_object)
         for (auto& p : new_object->brim_points) {
             p.set_transform(new_object_inverse_matrix);
         }
+        const double new_min_z = new_object->get_instance_min_z(0);
         for (auto &line : new_object->buttress_lines) {
-            line.transform(new_object_inverse_matrix);
+            line.transform_anchor_and_normal(new_object_inverse_matrix);
+            line.z_bottom = std::max(0.f, line.z_bottom - float(new_min_z));
+            line.z_top    = std::max(line.z_bottom, line.z_top - float(new_min_z));
         }
         //BBS: notify it before remove
         notify_instance_updated(m_objects->size() - 1);

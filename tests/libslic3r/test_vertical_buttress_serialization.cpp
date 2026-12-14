@@ -217,4 +217,86 @@ TEST_CASE("ModelObject copy and transforms preserve and transform VerticalButtre
     mir_obj->mirror(X);
     CHECK_THAT(mir_obj->buttress_lines[0].anchor_pos.x(), Catch::Matchers::WithinAbs(-10.0, 1e-4));
     CHECK_THAT(mir_obj->buttress_lines[0].outward_normal.x(), Catch::Matchers::WithinAbs(-1.0, 1e-4));
+
+    // Mirror across Z flips anchor Z and flips [z_bottom, z_top] around the 50 mm object height.
+    ModelObject *mir_z_obj = model.add_object(*mo);
+    mir_z_obj->mirror(Z);
+    CHECK_THAT(mir_z_obj->buttress_lines[0].anchor_pos.z(), Catch::Matchers::WithinAbs(-20.0, 1e-4));
+    CHECK_THAT(mir_z_obj->buttress_lines[0].z_bottom, Catch::Matchers::WithinAbs(20.0, 1e-4));
+    CHECK_THAT(mir_z_obj->buttress_lines[0].z_top, Catch::Matchers::WithinAbs(48.0, 1e-4));
+
+    // Rotate 180 deg around X flips [z_bottom, z_top] around object height and preserves +X normal.
+    ModelObject *rot180_obj = model.add_object(*mo);
+    rot180_obj->rotate(M_PI, X);
+    REQUIRE(rot180_obj->buttress_lines.size() == 1);
+    CHECK_THAT(rot180_obj->buttress_lines[0].outward_normal.x(), Catch::Matchers::WithinAbs(1.0, 1e-4));
+    CHECK_THAT(rot180_obj->buttress_lines[0].z_bottom, Catch::Matchers::WithinAbs(20.0, 1e-4));
+    CHECK_THAT(rot180_obj->buttress_lines[0].z_top, Catch::Matchers::WithinAbs(48.0, 1e-4));
+
+    // Rotate 90 deg around X turns vertical Z-axis lines horizontal -> invalidated cleanly.
+    ModelObject *rot90_obj = model.add_object(*mo);
+    rot90_obj->rotate(M_PI * 0.5, X);
+    CHECK(rot90_obj->buttress_lines.empty());
+}
+
+TEST_CASE("VerticalButtressLine 3D normal (v2 3MF) round-trips and bakes XY instance rotation losslessly", "[buttress][3mf]")
+{
+    const boost::filesystem::path tmp_v2 =
+        boost::filesystem::temp_directory_path() / "orca_s5_buttress_lines_v2.3mf";
+    boost::system::error_code ec;
+    boost::filesystem::remove(tmp_v2, ec);
+
+    // Instance rotated 45 deg around X (non-90 deg so bake_xy_rotation_into_meshes actually bakes it):
+    // world +Y normal corresponds to object-local M^T * (0,1,0) = (0, cos45, -sin45).
+    Model model_out = make_single_box_model(10.0, 40.0, 20.0);
+    ModelObject *mo = model_out.objects.front();
+    mo->instances.front()->set_rotation(Vec3d(M_PI * 0.25, 0.0, 0.0));
+    const float s45 = float(std::sqrt(0.5));
+    mo->buttress_lines.emplace_back(Vec3f(5.f, 15.f, 0.f), Vec3f(0.f, s45, -s45), 0.f, 30.f, 0.f);
+
+    DynamicPrintConfig cfg_in = DynamicPrintConfig::full_print_config();
+    PlateDataPtrs out_plates;
+    auto *pd = new PlateData();
+    pd->plate_index = 0;
+    pd->plate_name  = "Plate 1";
+    pd->objects_and_instances.emplace_back(0, 0);
+    out_plates.push_back(pd);
+
+    const std::string path_str = tmp_v2.string();
+    StoreParams sp;
+    sp.path            = path_str.c_str();
+    sp.model           = &model_out;
+    sp.plate_data_list = out_plates;
+    sp.config          = &cfg_in;
+    sp.strategy        = SaveStrategy::Zip64 | SaveStrategy::Silence;
+    REQUIRE(store_bbs_3mf(sp));
+    release_PlateData_list(out_plates);
+
+    Model model_in;
+    DynamicPrintConfig cfg_out = DynamicPrintConfig::full_print_config();
+    ConfigSubstitutionContext subs{ ForwardCompatibilitySubstitutionRule::Enable };
+    PlateDataPtrs in_plates;
+    std::vector<Preset *> presets;
+    bool bbs = false, orca = false;
+    Semver version;
+    REQUIRE(load_bbs_3mf(path_str.c_str(), &cfg_out, &subs, &model_in, &in_plates,
+                         &presets, &bbs, &orca, &version, nullptr,
+                         LoadStrategy::LoadModel | LoadStrategy::LoadConfig));
+    release_PlateData_list(in_plates);
+    boost::filesystem::remove(tmp_v2, ec);
+
+    REQUIRE(model_in.objects.size() == 1);
+    REQUIRE(model_in.objects[0]->buttress_lines.size() == 1);
+    CHECK(model_in.objects[0]->buttress_lines[0] == mo->buttress_lines[0]);
+    CHECK_THAT(model_in.objects[0]->buttress_lines[0].outward_normal_z, Catch::Matchers::WithinAbs(-s45, 1e-4));
+
+    // Baking 45 deg XY rotation into meshes rotates local normal (0, cos45, -sin45) -> (0, +1, 0) and preserves z_bottom/z_top.
+    model_in.objects[0]->bake_xy_rotation_into_meshes(0);
+    REQUIRE(model_in.objects[0]->buttress_lines.size() == 1);
+    const VerticalButtressLine &baked = model_in.objects[0]->buttress_lines[0];
+    CHECK_THAT(baked.outward_normal.x(), Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(baked.outward_normal.y(), Catch::Matchers::WithinAbs(1.0, 1e-4));
+    CHECK_THAT(baked.outward_normal_z, Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(baked.z_bottom, Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(baked.z_top, Catch::Matchers::WithinAbs(30.0, 1e-4));
 }

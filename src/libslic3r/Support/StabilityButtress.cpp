@@ -42,8 +42,11 @@ Vec2d raycast_wall_contact(
     const Vec2d    &anchor_xy_s,
     const Vec2d    &outward_dir,
     double          ray_standoff_s,
-    const Polygons &object_layer_polys)
+    const Polygons &object_layer_polys,
+    bool           *out_found = nullptr)
 {
+    if (out_found)
+        *out_found = false;
     if (object_layer_polys.empty())
         return anchor_xy_s;
 
@@ -78,6 +81,8 @@ Vec2d raycast_wall_contact(
         }
     }
 
+    if (out_found)
+        *out_found = found;
     return found ? (ray_origin + ray_dir * best_t) : anchor_xy_s;
 }
 
@@ -93,12 +98,11 @@ std::vector<StabilityButtressSpec> build_buttress_specs_from_lines(
     if (mo == nullptr || !mo->has_buttress_lines() || object.layers().empty())
         return specs;
 
-    const Transform3d     trafo = object.trafo_centered();
-    const Eigen::Matrix3d lin   = trafo.linear();
-    const bool            inv_ok = std::abs(lin.determinant()) > 1e-12;
+    const Transform3d     trafo    = object.trafo_centered();
+    const Eigen::Matrix3d lin      = trafo.linear();
+    const bool            inv_ok   = std::abs(lin.determinant()) > 1e-12;
     const Eigen::Matrix3d norm_mat = inv_ok ? lin.inverse().transpose() : lin;
-    const double          z_scale = std::max(EPSILON, lin.col(2).norm());
-    const double          z_base  = object.slicing_parameters().object_print_z_min;
+    const double          z_base   = object.slicing_parameters().object_print_z_min;
 
     const double cfg_base_width        = support_params ? support_params->buttress.base_width
                                                         : std::clamp(double(config.support_stability_buttress_width.value), 0.4, 200.0);
@@ -134,21 +138,35 @@ std::vector<StabilityButtressSpec> build_buttress_specs_from_lines(
     const int    cfg_conn_interval     = support_params ? support_params->buttress.connector_interval
                                                         : std::clamp(config.support_stability_connector_interval.value, 1, 50);
 
+    // Pre-extract layer polygons once if any buttress lines exist so we can compute continuous
+    // stepped-overhang wall envelopes across all specs in O(layers * specs).
+    std::vector<std::pair<double, Polygons>> layer_polys_by_z;
+    layer_polys_by_z.reserve(object.layers().size());
+    for (const Layer *layer : object.layers()) {
+        if (layer && !layer->lslices.empty())
+            layer_polys_by_z.emplace_back(layer->print_z, to_polygons(layer->lslices));
+    }
+
     specs.reserve(mo->buttress_lines.size());
     for (const VerticalButtressLine &line : mo->buttress_lines) {
-        const double z_bot_mm = z_base + std::max(0.0, double(line.z_bottom)) * z_scale;
-        const double z_top_mm = z_base + std::max(0.0, double(line.z_top)) * z_scale;
+        // z_bottom / z_top are stored in world-Z-up mm above the instance bed min Z.
+        const double z_bot_mm = z_base + std::max(0.0, double(line.z_bottom));
+        const double z_top_mm = z_base + std::max(0.0, double(line.z_top));
         if (z_top_mm <= z_bot_mm + EPSILON)
             continue;
 
         const Vec3d anchor_slice = trafo * line.anchor_pos.cast<double>();
-        const Vec3d n3 = norm_mat * Vec3d(double(line.outward_normal.x()), double(line.outward_normal.y()), 0.0);
+        const Vec3d n3 = norm_mat * line.outward_normal_3d().cast<double>();
+        const double n3_len = n3.norm();
         Vec2d out_dir(n3.x(), n3.y());
-        const double n_len = out_dir.norm();
-        if (n_len <= EPSILON)
+        const double n2_len = out_dir.norm();
+        // Skip walls that rotated horizontal (nearly parallel to world +/-Z) instead of emitting a bogus (+1,0) fin.
+        if (n3_len > EPSILON && n2_len / n3_len < 0.1)
+            continue;
+        if (n2_len <= EPSILON)
             out_dir = Vec2d(1.0, 0.0);
         else
-            out_dir /= n_len;
+            out_dir /= n2_len;
 
         StabilityButtressSpec spec;
         spec.anchor_xy_s           = Vec2d(scale_(anchor_slice.x()), scale_(anchor_slice.y()));
@@ -173,6 +191,24 @@ std::vector<StabilityButtressSpec> build_buttress_specs_from_lines(
         spec.connector_width_mm    = cfg_conn_width;
         spec.connector_gap_mm      = cfg_conn_gap;
         spec.connector_interval    = cfg_conn_interval;
+
+        // Build monotonic top-down outer wall envelope so stepped/overhanging walls (e.g., wide bolt head
+        // above narrow shaft) remain vertically continuous from z_bottom_mm to effective_top_z_mm().
+        const double eff_top_z      = spec.effective_top_z_mm();
+        const double ray_standoff_s = scale_(std::max(spec.base_width_mm, 5.0) + 10.0);
+        for (const auto &[lz, lpolys] : layer_polys_by_z) {
+            if (lz < spec.z_bottom_mm - EPSILON || lz > eff_top_z + EPSILON)
+                continue;
+            bool hit = false;
+            const Vec2d wall_pt_s = raycast_wall_contact(spec.anchor_xy_s, spec.outward_dir, ray_standoff_s, lpolys, &hit);
+            if (hit) {
+                const double w_s = (wall_pt_s - spec.anchor_xy_s).dot(spec.outward_dir);
+                spec.wall_envelope.push_back({ lz, w_s });
+            }
+        }
+        for (int i = int(spec.wall_envelope.size()) - 2; i >= 0; --i)
+            spec.wall_envelope[i].w_env_s = std::max(spec.wall_envelope[i].w_env_s, spec.wall_envelope[i + 1].w_env_s);
+
         specs.emplace_back(std::move(spec));
     }
 
@@ -250,10 +286,27 @@ ButtressLayerGeometry generate_buttress_layer_geometry(
 
         // Intersect ray from outside the wall toward the model to track sloped/tapered/curved walls.
         const double ray_standoff_s = scale_(std::max(spec.base_width_mm, 5.0) + 10.0);
-        const Vec2d  wall_pt_s      = raycast_wall_contact(spec.anchor_xy_s, spec.outward_dir, ray_standoff_s, object_layer_polys);
+        bool         wall_hit       = false;
+        const Vec2d  wall_pt_s      = raycast_wall_contact(spec.anchor_xy_s, spec.outward_dir, ray_standoff_s, object_layer_polys, &wall_hit);
+        const double w_wall_s       = wall_hit ? (wall_pt_s - spec.anchor_xy_s).dot(spec.outward_dir) : 0.0;
+
+        // Resolve the outer column envelope at this Z so stepped/overhanging walls above
+        // stay continuously supported from below without horizontal air gaps.
+        double w_env_s = wall_hit ? std::max(w_wall_s, 0.0) : 0.0;
+        if (!spec.wall_envelope.empty()) {
+            auto it = std::lower_bound(
+                spec.wall_envelope.begin(),
+                spec.wall_envelope.end(),
+                layer_z_mm - EPSILON,
+                [](const StabilityButtressSpec::WallEnvelopeSample &s, double z) { return s.z_mm < z; });
+            const double sample_w_s = (it != spec.wall_envelope.end()) ? it->w_env_s : spec.wall_envelope.back().w_env_s;
+            w_env_s = wall_hit ? std::max(w_wall_s, sample_w_s) : sample_w_s;
+        }
 
         // Main column fin polygon (trimmed below by standoff).
-        Polygons spec_col { make_fin_rect(wall_pt_s, spec.outward_dir, spec.perp_dir, -inset_s, reach_s, half_thick_s) };
+        const double col_start_s = wall_hit ? (w_wall_s - inset_s) : (w_env_s + scale_(eff_standoff));
+        const double col_end_s   = std::max(col_start_s + scale_(0.2), w_env_s + reach_s);
+        Polygons spec_col { make_fin_rect(spec.anchor_xy_s, spec.outward_dir, spec.perp_dir, col_start_s, col_end_s, half_thick_s) };
         if (!object_layer_polys.empty() && eff_standoff > EPSILON) {
             const float standoff_s = scaled<float>(eff_standoff);
             spec_col = diff(spec_col, expand(object_layer_polys, standoff_s, jtMiter, 1.5f));
@@ -265,7 +318,7 @@ ButtressLayerGeometry generate_buttress_layer_geometry(
         // Zero-gap connector lines (1..3 parallel bands emitted every connector_interval layers).
         const int n_conn   = std::clamp(spec.connector_lines, 0, 3);
         const int interval = std::max(1, spec.connector_interval);
-        if (n_conn > 0 && (layer_idx % size_t(interval)) == 0) {
+        if (n_conn > 0 && (layer_idx % size_t(interval)) == 0 && (wall_hit || object_layer_polys.empty())) {
             const double conn_w_mm      = std::max(0.05, spec.connector_width_mm);
             const double conn_half_w_s  = scale_(0.5 * conn_w_mm);
             const double conn_gap_mm    = std::max(0.0, spec.connector_gap_mm);
@@ -282,7 +335,10 @@ ButtressLayerGeometry generate_buttress_layer_geometry(
                 const Vec2d conn_origin = wall_pt_s + spec.perp_dir * offset_perp_s;
 
                 // Track the exact wall surface along each connector's lateral line too.
-                const Vec2d conn_wall_s = raycast_wall_contact(conn_origin, spec.outward_dir, ray_standoff_s, object_layer_polys);
+                bool conn_hit = false;
+                const Vec2d conn_wall_s = raycast_wall_contact(conn_origin, spec.outward_dir, ray_standoff_s, object_layer_polys, &conn_hit);
+                if (!conn_hit && !object_layer_polys.empty())
+                    continue;
                 const double wall_shift_s = (conn_wall_s - conn_origin).dot(spec.outward_dir);
                 const double start_d = wall_shift_s - conn_inner_s;
                 const double end_d   = std::max(conn_outer_s, wall_shift_s + scale_(conn_gap_mm + conn_w_mm));
@@ -301,7 +357,7 @@ ButtressLayerGeometry generate_buttress_layer_geometry(
                 }
             }
 
-            if (!object_layer_polys.empty()) {
+            if (!object_layer_polys.empty() && !spec_conns.empty()) {
                 if (conn_gap_mm > EPSILON)
                     spec_conns = diff(spec_conns, expand(object_layer_polys, scaled<float>(conn_gap_mm), jtMiter, 1.5f));
                 else
@@ -313,10 +369,10 @@ ButtressLayerGeometry generate_buttress_layer_geometry(
             // If multiple connectors span wider than the main column fin, tie them together
             // inside the column zone (strictly outside the standoff zone) so outer connectors stay anchored.
             if (n_conn > 1 && max_lat_extent_s > half_thick_s + scale_(0.05) && reach_mm > eff_standoff + 0.1) {
-                const double tie_start_s = scale_(eff_standoff + 0.05);
-                const double tie_end_s   = std::min(reach_s, std::max(tie_start_s + scale_(conn_w_mm), conn_outer_s));
+                const double tie_start_s = w_wall_s + scale_(eff_standoff + 0.05);
+                const double tie_end_s   = std::min(col_end_s, std::max(tie_start_s + scale_(conn_w_mm), w_wall_s + conn_outer_s));
                 if (tie_end_s > tie_start_s + scale_(0.05)) {
-                    Polygons tie { make_fin_rect(wall_pt_s, spec.outward_dir, spec.perp_dir, tie_start_s, tie_end_s, max_lat_extent_s) };
+                    Polygons tie { make_fin_rect(spec.anchor_xy_s, spec.outward_dir, spec.perp_dir, tie_start_s, tie_end_s, max_lat_extent_s) };
                     if (!object_layer_polys.empty() && eff_standoff > EPSILON)
                         tie = diff(tie, expand(object_layer_polys, scaled<float>(eff_standoff), jtMiter, 1.5f));
                     polygons_append(raw_tiebars, std::move(tie));

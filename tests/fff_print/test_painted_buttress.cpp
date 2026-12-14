@@ -397,3 +397,101 @@ TEST_CASE("S5: support_stability_* keys are in support_affecting_keys and exclud
         CHECK(std::find(affecting.begin(), affecting.end(), k) != affecting.end());
     }
 }
+
+TEST_CASE("Placed buttress on 180-deg flipped stepped bolt maintains continuous column envelope without mid-air gap", "[support][buttress][Regression]")
+{
+    // Build a bolt head-down in raw mesh: wide head (20x20x10) at raw z=[0,10], narrow shaft (8x8x30) at raw z=[10,40].
+    // Then rotate the instance 180 deg around X so the narrow shaft sits on the bed (world z=[0,30])
+    // and the wider head is on top (world z=[30,40]).
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->name = "flipped_bolt";
+    TriangleMesh head = make_cube(20.0, 20.0, 10.0);
+    head.translate(Vec3f(-10.f, -10.f, 0.f));
+    TriangleMesh shaft = make_cube(8.0, 8.0, 30.0);
+    shaft.translate(Vec3f(-4.f, -4.f, 10.f));
+
+    ModelVolume *v_head = mo->add_volume(head);
+    v_head->set_type(ModelVolumeType::MODEL_PART);
+    ModelVolume *v_shaft = mo->add_volume(shaft);
+    v_shaft->set_type(ModelVolumeType::MODEL_PART);
+
+    ModelInstance *inst = mo->add_instance();
+    inst->set_rotation(Vec3d(M_PI, 0.0, 0.0));
+    inst->set_offset(Vec3d(100.0, 100.0, 0.0));
+    mo->ensure_on_bed();
+    mo->invalidate_bounding_box();
+
+    // Place a buttress on the +X face of the bolt head (raw x=+10, y=0, z=5 -> world x=+10, y=0, z=35)
+    // spanning world z=[0, 38] mm (build plate up to the bolt head).
+    mo->buttress_lines.emplace_back(Vec3f(10.f, 0.f, 5.f), Vec3f(1.f, 0.f, 0.f), 0.f, 38.f, 0.f);
+
+    DynamicPrintConfig cfg = make_base_config();
+    cfg.set_key_value("support_stability_buttress_width", new ConfigOptionFloat(8.0));
+    cfg.set_key_value("support_stability_top_width", new ConfigOptionFloat(2.0));
+    cfg.set_key_value("support_stability_thickness", new ConfigOptionFloat(2.4));
+    cfg.set_key_value("support_stability_standoff", new ConfigOptionFloat(0.6));
+    cfg.set_key_value("support_stability_connector_lines", new ConfigOptionInt(0));
+
+    Print print;
+    slice_print(print, model, cfg);
+
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject *po = print.objects().front();
+    const auto specs = FFFSupport::build_buttress_specs_from_lines(*po, po->config());
+    REQUIRE(specs.size() == 1);
+    CHECK_THAT(specs[0].outward_dir.x(), Catch::Matchers::WithinAbs(1.0, 1e-4));
+    CHECK_THAT(specs[0].z_bottom_mm, Catch::Matchers::WithinAbs(0.0, 0.25));
+    CHECK_THAT(specs[0].z_top_mm, Catch::Matchers::WithinAbs(38.0, 0.25));
+
+    // Check continuity across the shaft-to-head step at world z = 30 mm:
+    // Every upper support layer's X footprint must overlap the layer immediately below it (no horizontal air gap!).
+    const SupportLayer *below_step = nullptr;
+    const SupportLayer *above_step = nullptr;
+    for (const SupportLayer *sl : po->support_layers()) {
+        if (sl->print_z >= 28.5 && sl->print_z <= 29.8 && !sl->support_islands.empty())
+            below_step = sl;
+        if (sl->print_z >= 30.5 && sl->print_z <= 32.0 && !sl->support_islands.empty() && above_step == nullptr)
+            above_step = sl;
+    }
+    REQUIRE(below_step != nullptr);
+    REQUIRE(above_step != nullptr);
+
+    const Polygons below_polys = to_polygons(below_step->support_islands);
+    const Polygons above_polys = to_polygons(above_step->support_islands);
+    const Polygons overlap     = intersection(below_polys, above_polys);
+    CHECK(!overlap.empty());
+    // Above-step fin must be 100% supported horizontally by the below-step column (above_max_x <= below_max_x + 0.2mm).
+    const BoundingBox bb_below = get_extents(below_polys);
+    const BoundingBox bb_above = get_extents(above_polys);
+    CHECK(unscale<double>(bb_above.max.x()) <= unscale<double>(bb_below.max.x()) + 0.25);
+}
+
+TEST_CASE("Placed buttress on 90-deg X-rotated instance preserves world XY outward direction and unscaled Z span", "[support][buttress][Regression]")
+{
+    Model model = make_slender_tower_model(10.0, 40.0, 12.0);
+    ModelObject *mo = model.objects.front();
+    ModelInstance *inst = mo->instances.front();
+    inst->set_rotation(Vec3d(M_PI * 0.5, 0.0, 0.0));
+    inst->set_scaling_factor(Vec3d(1.0, 1.5, 1.0)); // 40mm along local Y becomes 60mm tall in world Z!
+    mo->ensure_on_bed();
+    mo->invalidate_bounding_box();
+
+    // World +Y wall on a 90-deg X-rotated instance corresponds to object-local normal (0, 0, -1).
+    mo->buttress_lines.emplace_back(Vec3f(5.f, 20.f, 0.f), Vec3f(0.f, 0.f, -1.f), 0.f, 45.f, 0.f);
+
+    DynamicPrintConfig cfg = make_base_config();
+    Print print;
+    slice_print(print, model, cfg);
+
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject *po = print.objects().front();
+    const auto specs = FFFSupport::build_buttress_specs_from_lines(*po, po->config());
+    REQUIRE(specs.size() == 1);
+    // Outward dir must be world (0, +1), NOT fallback (+1, 0)!
+    CHECK_THAT(specs[0].outward_dir.x(), Catch::Matchers::WithinAbs(0.0, 1e-4));
+    CHECK_THAT(specs[0].outward_dir.y(), Catch::Matchers::WithinAbs(1.0, 1e-4));
+    // World Z span must stay exact [0, 45] mm without distortion from lin.col(2).norm().
+    CHECK_THAT(specs[0].z_bottom_mm, Catch::Matchers::WithinAbs(0.0, 0.25));
+    CHECK_THAT(specs[0].z_top_mm, Catch::Matchers::WithinAbs(45.0, 0.25));
+}
