@@ -70,6 +70,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
   36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
   37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
+  38. [Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets](#38-per-plate-bed-temperature-schedule-z-compensation--physical-plate-presets)
 
 ---
 
@@ -704,6 +705,28 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 4. **Combined with Feature #36:** Overhanging concave arcs use the overhang profile (and the stricter speed/acceleration cap when both specify overrides), while the `0%`-overhang supported half of the same bore stays smoothly capped at your Concave outer-wall speed instead of jumping to full outer-wall speed.
 
 *(Full design doc: [`docs/HLSD/geometry-overhangs.md`](HLSD/geometry-overhangs.md))*
+
+---
+
+### 38. Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets
+
+**Problem solved:** Swapping aftermarket build plates (such as BIQU CryoGrip Pro Glacier / Frostbite, Textured PEI, or Smooth High-Temp sheets) normally forces you to clone every filament preset or hand-edit machine start G-code to lower bed temperatures, hold a warm initial bed temperature for the first 3–5 layers to prevent corner warping, or tweak `G29.1 Z` squish.
+
+#### How to use
+1. Select any build plate in the **Objects** tree (or click the plate header) to open **Plate Settings**.
+2. Use the **Physical Plate Preset** bar at the top of the plate settings tab to pick a built-in plate (**`Stock / Inherit Filament`**, **`Textured PEI`**, **`CryoGrip Pro Glacier`**, **`CryoGrip Frostbite`**, **`Smooth PEI / High Temp`**) or click **`Save...`** to store your own custom plate presets across sessions.
+3. Fine-tune any of the 4 controls under **`Plate Hardware & Thermal Overrides`**:
+
+| Setting | Config Key | Default | Description |
+|---|---|---|---|
+| **Initial layer bed temp override** | `plate_bed_temp_initial_layer` | `0 °C` (inherit) | Overrides the filament's first-layer bed temperature for this plate (and updates start G-code placeholders). |
+| **Hold initial bed temp for layers** | `plate_bed_temp_initial_layers` | `1` | Keeps the initial bed temperature active for the first `N` layers before emitting `M140 S<normal>` on layer `N + 1` (resets per object in `By object` prints). |
+| **Subsequent layers bed temp override** | `plate_bed_temp` | `0 °C` (inherit) | Overrides the filament's running bed temperature after the initial hold layers complete. |
+| **Plate Z-offset compensation** | `plate_z_offset` | `0.00 mm` | Fine first-layer squish offset (`-2.0` to `+2.0 mm`). On Bambu Lab printers, composes additively onto any `G29.1 Z` in `machine_start_gcode` (`G29.1 Z<total> ; plate Z compensation`); on non-BBL printers, offsets exported Z coordinates. |
+
+- All 4 settings save cleanly inside `.3mf` plate metadata (only when non-default) and invalidate only G-code export (`psGCodeExport`) for instant re-export.
+
+*(Full design doc: [`docs/HLSD/plate-hardware-profiles.md`](HLSD/plate-hardware-profiles.md))*
 
 ---
 

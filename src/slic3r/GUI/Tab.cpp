@@ -153,7 +153,13 @@ int mode_to_selection(ConfigOptionMode mode)
 // Forward declaration for early use; definitions live later in this translation unit.
 static void validate_custom_gcode_cb(Tab* tab, const wxString& title, const t_config_option_key& opt_key, const boost::any& value);
 
-static const std::vector<std::string> plate_keys = { "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence", "first_layer_sequence_choice", "other_layers_print_sequence", "other_layers_sequence_choice", "print_sequence", "spiral_mode"};
+static const std::vector<std::string> plate_keys = {
+    "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence",
+    "first_layer_sequence_choice", "other_layers_print_sequence", "other_layers_sequence_choice",
+    "print_sequence", "spiral_mode",
+    "plate_bed_temp_initial_layer", "plate_bed_temp_initial_layers",
+    "plate_bed_temp", "plate_z_offset"
+};
 
 static std::pair<std::string, std::string> extruder_variant_keys[]{
     {},                                                  // invalid
@@ -4671,6 +4677,10 @@ void TabPrintPlate::build()
     m_config->option("first_layer_print_sequence", true);
     m_config->option("other_layers_print_sequence", true);
     m_config->option("other_layers_sequence_choice", true);
+    m_config->option("plate_bed_temp_initial_layer", true);
+    m_config->option("plate_bed_temp_initial_layers", true);
+    m_config->option("plate_bed_temp", true);
+    m_config->option("plate_z_offset", true);
 
     auto page = add_options_page(L("Plate Settings"), "empty");
     auto optgroup = page->new_optgroup("");
@@ -4686,9 +4696,220 @@ void TabPrintPlate::build()
     }
     optgroup->have_sys_config = [this] { m_back_to_sys = true; return true; };
 
+    auto hw_optgroup = page->new_optgroup(L("Plate Hardware & Thermal Overrides"));
+    hw_optgroup->append_single_option_line("plate_bed_temp_initial_layer");
+    hw_optgroup->append_single_option_line("plate_bed_temp_initial_layers");
+    hw_optgroup->append_single_option_line("plate_bed_temp");
+    hw_optgroup->append_single_option_line("plate_z_offset");
+    for (auto& line : const_cast<std::vector<Line>&>(hw_optgroup->get_lines())) {
+        line.undo_to_sys = true;
+    }
+    hw_optgroup->have_sys_config = [this] { m_back_to_sys = true; return true; };
+
     // Keep "Plate Settings" as the first page ahead of Frequent / Quality / Strength / Speed / Support / Others.
     m_pages.pop_back();
     m_pages.insert(m_pages.begin(), page);
+
+    create_plate_hardware_preset_bar();
+}
+
+void TabPrintPlate::update_model_config()
+{
+    TabPrintModel::update_model_config();
+    refresh_plate_hardware_presets();
+}
+
+void TabPrintPlate::create_plate_hardware_preset_bar()
+{
+    m_plate_preset_panel = new wxPanel(this, wxID_ANY);
+    m_plate_preset_panel->SetBackgroundColour(GetBackgroundColour());
+
+    auto* sizer = new wxBoxSizer(wxHORIZONTAL);
+
+    m_plate_preset_label = new ::Label(m_plate_preset_panel, _L("Plate profile:"));
+    m_plate_preset_label->SetFont(Label::Body_13);
+
+    m_plate_preset_combo = new ::ComboBox(
+        m_plate_preset_panel, wxID_ANY, wxEmptyString, wxDefaultPosition,
+        wxSize(FromDIP(140), -1), 0, nullptr, wxCB_READONLY);
+    m_plate_preset_combo->SetToolTip(_L("Apply a named physical build-plate hardware & thermal profile to this plate."));
+
+    m_plate_preset_save_btn = new ScalableButton(m_plate_preset_panel, wxID_ANY, "save");
+    m_plate_preset_save_btn->SetToolTip(_L("Save current plate bed type, temperatures, and Z compensation as a reusable physical plate profile"));
+    m_scaled_buttons.push_back(m_plate_preset_save_btn);
+
+    m_plate_preset_delete_btn = new ScalableButton(m_plate_preset_panel, wxID_ANY, "delete");
+    m_plate_preset_delete_btn->SetToolTip(_L("Delete the selected custom physical plate profile"));
+    m_scaled_buttons.push_back(m_plate_preset_delete_btn);
+
+    sizer->Add(m_plate_preset_label, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(SidebarProps::ElementSpacing()));
+    sizer->Add(m_plate_preset_combo, 1, wxALIGN_CENTER_VERTICAL);
+    sizer->Add(m_plate_preset_save_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
+    sizer->Add(m_plate_preset_delete_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
+    m_plate_preset_panel->SetSizer(sizer);
+
+    m_plate_preset_combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) {
+        if (m_updating_plate_preset_ui)
+            return;
+        const int sel = m_plate_preset_combo->GetSelection();
+        if (sel >= 0 && static_cast<size_t>(sel) < m_plate_hardware_presets.size())
+            apply_plate_hardware_preset(m_plate_hardware_presets[sel]);
+    });
+    m_plate_preset_save_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { save_current_plate_hardware_preset(); });
+    m_plate_preset_delete_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { delete_selected_plate_hardware_preset(); });
+
+    if (m_main_sizer) {
+        m_main_sizer->Insert(0, m_plate_preset_panel, 0,
+            wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(SidebarProps::ContentMarginV()));
+    }
+
+    wxGetApp().UpdateDarkUI(m_plate_preset_panel);
+    wxGetApp().UpdateDarkUI(m_plate_preset_label);
+    wxGetApp().UpdateDarkUI(m_plate_preset_combo);
+
+    refresh_plate_hardware_presets();
+}
+
+void TabPrintPlate::refresh_plate_hardware_presets()
+{
+    if (!m_plate_preset_combo)
+        return;
+
+    m_updating_plate_preset_ui = true;
+    m_plate_hardware_presets = PlateHardwarePreset::builtin_presets();
+    if (AppConfig *app_cfg = wxGetApp().app_config; app_cfg && app_cfg->has_section("plate_hardware_presets")) {
+        for (const auto &[pname, raw] : app_cfg->get_section("plate_hardware_presets")) {
+            if (auto parsed = PlateHardwarePreset::deserialize_fields(pname, raw))
+                m_plate_hardware_presets.push_back(std::move(*parsed));
+        }
+    }
+
+    m_plate_preset_combo->Clear();
+    const int cur_t0 = m_config->has("plate_bed_temp_initial_layer") ? m_config->opt_int("plate_bed_temp_initial_layer") : 0;
+    const int cur_nl = m_config->has("plate_bed_temp_initial_layers") ? m_config->opt_int("plate_bed_temp_initial_layers") : 1;
+    const int cur_tn = m_config->has("plate_bed_temp") ? m_config->opt_int("plate_bed_temp") : 0;
+    const double cur_z = m_config->has("plate_z_offset") ? m_config->opt_float("plate_z_offset") : 0.0;
+    const BedType cur_bt = m_config->has("curr_bed_type") ? m_config->opt_enum<BedType>("curr_bed_type") : btDefault;
+
+    int match_idx = -1;
+    for (size_t i = 0; i < m_plate_hardware_presets.size(); ++i) {
+        const auto &p = m_plate_hardware_presets[i];
+        m_plate_preset_combo->Append(from_u8(p.name));
+        if (match_idx < 0 &&
+            p.bed_temp_initial_layer == cur_t0 &&
+            p.bed_temp_initial_layers == cur_nl &&
+            p.bed_temp == cur_tn &&
+            std::abs(p.z_offset - cur_z) <= 1e-4 &&
+            (p.bed_type == btDefault || p.bed_type == cur_bt)) {
+            match_idx = static_cast<int>(i);
+        }
+    }
+    if (match_idx >= 0) {
+        m_plate_preset_combo->SetSelection(match_idx);
+        if (m_plate_preset_delete_btn)
+            m_plate_preset_delete_btn->Enable(!m_plate_hardware_presets[match_idx].is_builtin);
+    } else {
+        m_plate_preset_combo->SetSelection(wxNOT_FOUND);
+        m_plate_preset_combo->SetValue(_L("(Custom)"));
+        if (m_plate_preset_delete_btn)
+            m_plate_preset_delete_btn->Enable(false);
+    }
+    m_updating_plate_preset_ui = false;
+}
+
+void TabPrintPlate::apply_plate_hardware_preset(const PlateHardwarePreset &preset)
+{
+    if (m_object_configs.empty())
+        return;
+
+    wxGetApp().plater()->take_snapshot((boost::format("Apply Plate Profile %s") % preset.name).str());
+
+    for (auto plate_item : m_object_configs) {
+        auto *plate = dynamic_cast<PartPlate *>(plate_item.first);
+        if (!plate)
+            continue;
+
+        if (preset.bed_type != btDefault) {
+            plate_item.second->set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(preset.bed_type));
+            plate->set_bed_type(preset.bed_type);
+        } else if (preset.bed_temp_initial_layer == 0 && preset.bed_temp_initial_layers == 1 &&
+                   preset.bed_temp == 0 && std::abs(preset.z_offset) <= EPSILON) {
+            plate_item.second->erase("curr_bed_type");
+            plate->reset_bed_type();
+        }
+
+        auto apply_int_or_erase = [&](const char *key, int val, int def_val) {
+            if (val != def_val) {
+                plate_item.second->set_key_value(key, new ConfigOptionInt(val));
+                plate->config()->set_key_value(key, new ConfigOptionInt(val));
+            } else {
+                plate_item.second->erase(key);
+                plate->config()->erase(key);
+            }
+        };
+        apply_int_or_erase("plate_bed_temp_initial_layer", preset.bed_temp_initial_layer, 0);
+        apply_int_or_erase("plate_bed_temp_initial_layers", preset.bed_temp_initial_layers, 1);
+        apply_int_or_erase("plate_bed_temp", preset.bed_temp, 0);
+
+        if (std::abs(preset.z_offset) > EPSILON) {
+            plate_item.second->set_key_value("plate_z_offset", new ConfigOptionFloat(preset.z_offset));
+            plate->config()->set_key_value("plate_z_offset", new ConfigOptionFloat(preset.z_offset));
+        } else {
+            plate_item.second->erase("plate_z_offset");
+            plate->config()->erase("plate_z_offset");
+        }
+
+        plate_item.second->touch();
+        plate->update_slice_result_valid_state(false);
+        notify_changed(plate_item.first);
+    }
+
+    update_model_config();
+    wxGetApp().params_panel()->notify_object_config_changed();
+    wxGetApp().mainframe->on_config_changed(m_config);
+}
+
+void TabPrintPlate::save_current_plate_hardware_preset()
+{
+    wxString entered = wxGetTextFromUser(
+        _L("Enter a name for this physical plate profile:"),
+        _L("Save Plate Profile"),
+        wxEmptyString,
+        this);
+    entered.Trim(true).Trim(false);
+    if (entered.IsEmpty())
+        return;
+
+    PlateHardwarePreset p;
+    p.name                    = into_u8(entered);
+    p.bed_type                = m_config->has("curr_bed_type") ? m_config->opt_enum<BedType>("curr_bed_type") : btDefault;
+    p.bed_temp_initial_layer  = m_config->has("plate_bed_temp_initial_layer") ? m_config->opt_int("plate_bed_temp_initial_layer") : 0;
+    p.bed_temp_initial_layers = m_config->has("plate_bed_temp_initial_layers") ? m_config->opt_int("plate_bed_temp_initial_layers") : 1;
+    p.bed_temp                = m_config->has("plate_bed_temp") ? m_config->opt_int("plate_bed_temp") : 0;
+    p.z_offset                = m_config->has("plate_z_offset") ? m_config->opt_float("plate_z_offset") : 0.0;
+
+    if (AppConfig *app_cfg = wxGetApp().app_config; app_cfg) {
+        app_cfg->set("plate_hardware_presets", p.name, p.serialize_fields());
+        app_cfg->save();
+    }
+    refresh_plate_hardware_presets();
+}
+
+void TabPrintPlate::delete_selected_plate_hardware_preset()
+{
+    if (!m_plate_preset_combo)
+        return;
+    const int sel = m_plate_preset_combo->GetSelection();
+    if (sel < 0 || static_cast<size_t>(sel) >= m_plate_hardware_presets.size())
+        return;
+    const auto &p = m_plate_hardware_presets[sel];
+    if (p.is_builtin)
+        return;
+    if (AppConfig *app_cfg = wxGetApp().app_config; app_cfg) {
+        app_cfg->erase("plate_hardware_presets", p.name);
+        app_cfg->save();
+    }
+    refresh_plate_hardware_presets();
 }
 
 void TabPrintPlate::reset_model_config()
@@ -4705,6 +4926,10 @@ void TabPrintPlate::reset_model_config()
             plate->plate_host().clear_config();
             plate->reset_bed_type();
             plate->reset_skirt_start_angle();
+            plate->config()->erase("plate_bed_temp_initial_layer");
+            plate->config()->erase("plate_bed_temp_initial_layers");
+            plate->config()->erase("plate_bed_temp");
+            plate->config()->erase("plate_z_offset");
             plate->set_print_seq(PrintSequence::ByDefault);
             plate->set_first_layer_print_sequence({});
             plate->set_other_layers_print_sequence({});
@@ -4736,6 +4961,9 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
                 plate->reset_bed_type();
             if (k == "skirt_start_angle")
                 plate->config()->erase("skirt_start_angle");
+            if (k == "plate_bed_temp_initial_layer" || k == "plate_bed_temp_initial_layers" ||
+                k == "plate_bed_temp" || k == "plate_z_offset")
+                plate->config()->erase(k);
             if (k == "print_sequence")
                 plate->set_print_seq(PrintSequence::ByDefault);
             if (k == "first_layer_sequence_choice")
@@ -4778,6 +5006,14 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
             if (k == "skirt_start_angle") {
                 float angle = m_config->opt_float("skirt_start_angle");
                 plate->config()->set_key_value("skirt_start_angle", new ConfigOptionFloat(angle));
+            }
+            if (k == "plate_bed_temp_initial_layer" || k == "plate_bed_temp_initial_layers" || k == "plate_bed_temp") {
+                int val = m_config->opt_int(k);
+                plate->config()->set_key_value(k, new ConfigOptionInt(val));
+            }
+            if (k == "plate_z_offset") {
+                float z_off = m_config->opt_float("plate_z_offset");
+                plate->config()->set_key_value("plate_z_offset", new ConfigOptionFloat(z_off));
             }
             if (k == "print_sequence") {
                 print_seq = m_config->opt_enum<PrintSequence>("print_sequence");
@@ -4839,6 +5075,7 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
     }
 
     wxGetApp().params_panel()->notify_object_config_changed();
+    refresh_plate_hardware_presets();
     update();
 }
 
@@ -4878,6 +5115,14 @@ void TabPrintPlate::update_custom_dirty(std::vector<std::string> &dirty_options,
                 }
             }
         }
+        if (k == "plate_bed_temp_initial_layer" && m_config->opt_int(k) != 0)
+            dirty_options.push_back(k);
+        if (k == "plate_bed_temp_initial_layers" && m_config->opt_int(k) != 1)
+            dirty_options.push_back(k);
+        if (k == "plate_bed_temp" && m_config->opt_int(k) != 0)
+            dirty_options.push_back(k);
+        if (k == "plate_z_offset" && std::abs(m_config->opt_float(k)) > EPSILON)
+            dirty_options.push_back(k);
     }
 }
 

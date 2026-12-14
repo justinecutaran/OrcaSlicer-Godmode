@@ -674,6 +674,10 @@ static constexpr const char* OTHER_LAYERS_PRINT_SEQUENCE_ATTR = "other_layers_pr
 static constexpr const char* OTHER_LAYERS_PRINT_SEQUENCE_NUMS_ATTR = "other_layers_print_sequence_nums";
 static constexpr const char* SPIRAL_VASE_MODE = "spiral_mode";
 static constexpr const char* SKIRT_START_ANGLE_ATTR = "skirt_start_angle";
+static constexpr const char* PLATE_BED_TEMP_INITIAL_LAYER_ATTR = "plate_bed_temp_initial_layer";
+static constexpr const char* PLATE_BED_TEMP_INITIAL_LAYERS_ATTR = "plate_bed_temp_initial_layers";
+static constexpr const char* PLATE_BED_TEMP_ATTR = "plate_bed_temp";
+static constexpr const char* PLATE_Z_OFFSET_ATTR = "plate_z_offset";
 static constexpr const char* IMEX_PARALLEL_MODE_ATTR = "imex_parallel_mode";
 // The same attribute before the feature was renamed IMEX. Plate metadata is matched by exact
 // string and written with set_key_value, so it never passes through handle_legacy: without this
@@ -5195,6 +5199,33 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 if (parsed > 0 && skirt_start_angle >= -180. && skirt_start_angle <= 180.)
                     m_curr_plater->config.set_key_value("skirt_start_angle", new ConfigOptionFloat(skirt_start_angle));
             }
+            else if (key == PLATE_BED_TEMP_INITIAL_LAYER_ATTR) {
+                try {
+                    const int v = std::stoi(value);
+                    if (v >= 0 && v <= 150)
+                        m_curr_plater->config.set_key_value("plate_bed_temp_initial_layer", new ConfigOptionInt(v));
+                } catch (...) {}
+            }
+            else if (key == PLATE_BED_TEMP_INITIAL_LAYERS_ATTR) {
+                try {
+                    const int v = std::stoi(value);
+                    if (v >= 1 && v <= 50)
+                        m_curr_plater->config.set_key_value("plate_bed_temp_initial_layers", new ConfigOptionInt(v));
+                } catch (...) {}
+            }
+            else if (key == PLATE_BED_TEMP_ATTR) {
+                try {
+                    const int v = std::stoi(value);
+                    if (v >= 0 && v <= 150)
+                        m_curr_plater->config.set_key_value("plate_bed_temp", new ConfigOptionInt(v));
+                } catch (...) {}
+            }
+            else if (key == PLATE_Z_OFFSET_ATTR) {
+                size_t parsed = 0;
+                const double z_off = string_to_double_decimal_point(value, &parsed);
+                if (parsed > 0 && z_off >= -2.0 && z_off <= 2.0)
+                    m_curr_plater->config.set_key_value("plate_z_offset", new ConfigOptionFloat(z_off));
+            }
             else if (key == IMEX_PARALLEL_MODE_ATTR || key == IXEX_PARALLEL_MODE_ATTR_LEGACY) {
                 m_curr_plater->config.set_key_value("imex_parallel_mode", new ConfigOptionString(value));
             }
@@ -9160,6 +9191,16 @@ bool _BBS_3MF_Exporter::_add_model_config_file_to_archive(mz_zip_archive& archiv
                 auto* skirt_start_angle_opt = plate_data->config.option<ConfigOptionFloat>("skirt_start_angle");
                 if (skirt_start_angle_opt)
                     stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << SKIRT_START_ANGLE_ATTR << "\" " << VALUE_ATTR << "=\"" << float_to_string_decimal_point(skirt_start_angle_opt->value) << "\"/>\n";
+
+                // Per-plate bed temperature schedule & Z-compensation hardware overrides (FEAT-2)
+                if (auto *opt = plate_data->config.option<ConfigOptionInt>("plate_bed_temp_initial_layer"); opt && opt->value > 0)
+                    stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PLATE_BED_TEMP_INITIAL_LAYER_ATTR << "\" " << VALUE_ATTR << "=\"" << opt->value << "\"/>\n";
+                if (auto *opt = plate_data->config.option<ConfigOptionInt>("plate_bed_temp_initial_layers"); opt && opt->value > 1)
+                    stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PLATE_BED_TEMP_INITIAL_LAYERS_ATTR << "\" " << VALUE_ATTR << "=\"" << opt->value << "\"/>\n";
+                if (auto *opt = plate_data->config.option<ConfigOptionInt>("plate_bed_temp"); opt && opt->value > 0)
+                    stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PLATE_BED_TEMP_ATTR << "\" " << VALUE_ATTR << "=\"" << opt->value << "\"/>\n";
+                if (auto *opt = plate_data->config.option<ConfigOptionFloat>("plate_z_offset"); opt && std::abs(opt->value) > EPSILON)
+                    stream << "    <" << METADATA_TAG << " " << KEY_ATTR << "=\"" << PLATE_Z_OFFSET_ATTR << "\" " << VALUE_ATTR << "=\"" << float_to_string_decimal_point(opt->value) << "\"/>\n";
 
                 {
                     // Mode names are user supplied free text, so the value has to be escaped for an

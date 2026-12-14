@@ -8567,6 +8567,46 @@ void PrintConfigDef::init_fff_params()
     def->sidetext = L("mm");	// millimeters, CIS languages need translation
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("plate_bed_temp_initial_layer", coInt);
+    def->label = L("Initial bed temperature");
+    def->category = L("Plate");
+    def->tooltip = L("Per-plate override for the initial bed temperature (0 = use filament preset). Useful for swapping physical build plates without editing filament profiles.");
+    def->sidetext = L("°C");
+    def->min = 0;
+    def->max = 150;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("plate_bed_temp_initial_layers", coInt);
+    def->label = L("Initial bed temp layers");
+    def->category = L("Plate");
+    def->tooltip = L("Number of layers to hold the initial bed temperature before stepping to the normal bed temperature (1 = standard first layer only).");
+    def->sidetext = L("layers");
+    def->min = 1;
+    def->max = 50;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("plate_bed_temp", coInt);
+    def->label = L("Normal bed temperature");
+    def->category = L("Plate");
+    def->tooltip = L("Per-plate override for the normal bed temperature emitted after the initial hold layers complete (0 = use filament preset).");
+    def->sidetext = L("°C");
+    def->min = 0;
+    def->max = 150;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("plate_z_offset", coFloat);
+    def->label = L("Plate Z compensation");
+    def->category = L("Plate");
+    def->tooltip = L("Per-plate Z-offset adjustment in mm (+ raises nozzle further from bed, - lowers closer to bed). Emits G29.1 Z on Bambu Lab printers (composed with start G-code G29.1) or shifts G-code Z coordinates on other printers without editing Machine Start G-code.");
+    def->sidetext = L("mm");
+    def->min = -2.0;
+    def->max = 2.0;
+    def->mode = comSimple;
+    def->set_default_value(new ConfigOptionFloat(0.));
     
     def = this->add("enable_support", coBool);
     //BBS: remove material behind support

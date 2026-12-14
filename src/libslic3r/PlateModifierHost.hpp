@@ -8,9 +8,14 @@
 #include "TriangleMesh.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <iomanip>
 #include <memory>
+#include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -167,7 +172,9 @@ public:
             static const char *kPlateSyncKeys[] = {
                 "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence",
                 "first_layer_sequence_choice", "other_layers_print_sequence",
-                "other_layers_sequence_choice", "print_sequence", "spiral_mode"
+                "other_layers_sequence_choice", "print_sequence", "spiral_mode",
+                "plate_bed_temp_initial_layer", "plate_bed_temp_initial_layers",
+                "plate_bed_temp", "plate_z_offset"
             };
             for (const char *pk : kPlateSyncKeys)
                 host_cfg.erase(pk);
@@ -552,6 +559,113 @@ inline std::unique_ptr<Model> build_plate_augmented_model(
         dst->delete_object(*it);
 
     return dst;
+}
+
+// Named physical build-plate hardware & thermal profile (FEAT-2).
+struct PlateHardwarePreset
+{
+    std::string name;
+    BedType     bed_type                = btDefault; // btDefault = do not change curr_bed_type
+    int         bed_temp_initial_layer  = 0;         // 0 = inherit filament
+    int         bed_temp_initial_layers = 1;         // 1 = standard first layer only
+    int         bed_temp                = 0;         // 0 = inherit filament
+    double      z_offset                = 0.0;       // mm (+ raises nozzle, - lowers)
+    bool        is_builtin              = false;
+
+    static std::vector<PlateHardwarePreset> builtin_presets()
+    {
+        return {
+            { "Default (Filament / Machine)", btDefault, 0,  1, 0,  0.0,   true },
+            { "Textured PEI",                 btPTE,     65, 2, 60, -0.02, true },
+            { "Smooth PEI / High Temp",       btPEI,     60, 2, 55,  0.00, true },
+            { "CryoGrip / Cool Plate",        btPC,      45, 2, 35,  0.00, true },
+            { "Smooth PEO / Carbon",          btPEI,     65, 3, 60, -0.01, true },
+        };
+    }
+
+    // Compact locale-independent serialization for AppConfig persistence:
+    // "<bed_type_int>|<initial_temp>|<initial_layers>|<normal_temp>|<z_offset>"
+    std::string serialize_fields() const
+    {
+        std::ostringstream oss;
+        oss.imbue(std::locale::classic());
+        oss << static_cast<int>(bed_type) << '|'
+            << bed_temp_initial_layer << '|'
+            << bed_temp_initial_layers << '|'
+            << bed_temp << '|'
+            << std::fixed << std::setprecision(4) << z_offset;
+        return oss.str();
+    }
+
+    static std::optional<PlateHardwarePreset> deserialize_fields(const std::string &preset_name, const std::string &raw)
+    {
+        std::vector<std::string> parts;
+        std::istringstream iss(raw);
+        std::string tok;
+        while (std::getline(iss, tok, '|'))
+            parts.push_back(tok);
+        if (parts.size() != 5)
+            return std::nullopt;
+        try {
+            PlateHardwarePreset p;
+            p.name                    = preset_name;
+            const int bt              = std::stoi(parts[0]);
+            p.bed_type                = (bt >= static_cast<int>(btDefault) && bt < static_cast<int>(btCount))
+                                            ? static_cast<BedType>(bt)
+                                            : btDefault;
+            p.bed_temp_initial_layer  = std::clamp(std::stoi(parts[1]), 0, 150);
+            p.bed_temp_initial_layers = std::clamp(std::stoi(parts[2]), 1, 50);
+            p.bed_temp                = std::clamp(std::stoi(parts[3]), 0, 150);
+            std::istringstream zss(parts[4]);
+            zss.imbue(std::locale::classic());
+            double z = 0.0;
+            if (!(zss >> z))
+                return std::nullopt;
+            p.z_offset   = std::clamp(z, -2.0, 2.0);
+            p.is_builtin = false;
+            return p;
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+};
+
+// Parse the last active `G29.1 Z<value>` command from processed start G-code
+// (ignoring comments after `;`). Returns 0.0 when no `G29.1 Z...` command is present.
+inline double parse_last_g29_1_z_offset(const std::string &gcode)
+{
+    double last_z = 0.0;
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        const size_t comment_pos = line.find(';');
+        if (comment_pos != std::string::npos)
+            line.resize(comment_pos);
+
+        size_t pos = 0;
+        while (pos < line.size() && std::isspace(static_cast<unsigned char>(line[pos])))
+            ++pos;
+        if (pos + 5 > line.size())
+            continue;
+        if ((line[pos] != 'G' && line[pos] != 'g') || line.compare(pos + 1, 4, "29.1") != 0)
+            continue;
+        const size_t after_cmd = pos + 5;
+        if (after_cmd < line.size() && !std::isspace(static_cast<unsigned char>(line[after_cmd])))
+            continue;
+
+        // Locate Z parameter on the G29.1 line.
+        for (size_t i = after_cmd; i < line.size(); ++i) {
+            if (line[i] == 'Z' || line[i] == 'z') {
+                const char *start = line.c_str() + i + 1;
+                char       *end   = nullptr;
+                const double val  = std::strtod(start, &end);
+                if (end != start && std::isfinite(val))
+                    last_z = val;
+                break;
+            }
+        }
+    }
+    return last_z;
 }
 
 } // namespace Slic3r

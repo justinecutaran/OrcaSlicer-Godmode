@@ -255,6 +255,8 @@ public:
 #endif // ENABLE_GCODE_VIEWER_DATA_CHECKING
         m_brim_done(false),
         m_second_layer_things_done(false),
+        m_bed_temp_stepped_down(false),
+        m_bed_temp_layer_counter(0),
         m_last_obj_copy(nullptr, Point(std::numeric_limits<coord_t>::max(), std::numeric_limits<coord_t>::max())),
         // BBS
         m_toolchange_count(0),
@@ -955,6 +957,12 @@ protected:
     bool                                m_brim_done;
     // Flag indicating whether the nozzle temperature changes from 1st to 2nd layer were performed.
     bool                                m_second_layer_things_done;
+    // Per-plate multi-layer initial bed temperature hold state (FEAT-2).
+    bool                                m_bed_temp_stepped_down;
+    int                                 m_bed_temp_layer_counter;
+    double                              effective_z_offset() const {
+        return m_config.z_offset.value + (const_cast<GCode*>(this)->is_BBL_Printer() ? 0.0 : m_config.plate_z_offset.value);
+    }
     // Index of a last object copy extruded.
     std::pair<const PrintObject*, Point> m_last_obj_copy;
 

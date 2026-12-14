@@ -261,3 +261,84 @@ TEST_CASE("PlateModifierHost round-trips through Cereal and BBS 3MF", "[PlateMod
         boost::filesystem::remove(tmp_path, ec);
     }
 }
+
+TEST_CASE("PlateHardwarePreset serialization, G29.1 parsing, and 3MF plate thermal/Z round-trip", "[PlateModifierHost][PlateHardware]")
+{
+    // 1. Built-in presets and serialize/deserialize round-trip
+    const auto builtins = PlateHardwarePreset::builtin_presets();
+    REQUIRE(builtins.size() >= 4);
+
+    PlateHardwarePreset custom;
+    custom.name                    = "My CryoGrip Pro";
+    custom.bed_type                = btPC;
+    custom.bed_temp_initial_layer  = 50;
+    custom.bed_temp_initial_layers = 3;
+    custom.bed_temp                = 40;
+    custom.z_offset                = -0.025;
+
+    const std::string encoded = custom.serialize_fields();
+    const auto decoded = PlateHardwarePreset::deserialize_fields(custom.name, encoded);
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->name == "My CryoGrip Pro");
+    CHECK(decoded->bed_type == btPC);
+    CHECK(decoded->bed_temp_initial_layer == 50);
+    CHECK(decoded->bed_temp_initial_layers == 3);
+    CHECK(decoded->bed_temp == 40);
+    CHECK(decoded->z_offset == Catch::Approx(-0.025).margin(1e-4));
+
+    // 2. G29.1 Z parser
+    CHECK(parse_last_g29_1_z_offset("G28\nM190 S60\n") == Catch::Approx(0.0));
+    CHECK(parse_last_g29_1_z_offset("; G29.1 Z0.50\nG29.1 Z-0.02 ; Textured PEI\n") == Catch::Approx(-0.02));
+    CHECK(parse_last_g29_1_z_offset("G29.1 Z-0.02\nG29.1 Z0.04 ; override\n") == Catch::Approx(0.04));
+
+    // 3. 3MF round-trip of plate thermal & Z-offset metadata
+    const boost::filesystem::path tmp_path =
+        boost::filesystem::temp_directory_path() / "orca_test_plate_hardware_overrides.3mf";
+    const std::string path_str = tmp_path.string();
+    boost::system::error_code ec;
+    boost::filesystem::remove(tmp_path, ec);
+
+    Model model;
+    add_cube_object(model, "Cube", 20.0, Vec3d(60.0, 60.0, 0.0));
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+
+    PlateDataPtrs out_plates;
+    auto *pd = new PlateData();
+    pd->plate_index = 0;
+    pd->plate_name  = "CryoGrip Plate";
+    pd->objects_and_instances.emplace_back(0, 0);
+    pd->config.set_key_value("plate_bed_temp_initial_layer", new ConfigOptionInt(72));
+    pd->config.set_key_value("plate_bed_temp_initial_layers", new ConfigOptionInt(4));
+    pd->config.set_key_value("plate_bed_temp", new ConfigOptionInt(58));
+    pd->config.set_key_value("plate_z_offset", new ConfigOptionFloat(-0.035));
+    out_plates.push_back(pd);
+
+    StoreParams params;
+    params.path            = path_str.c_str();
+    params.model           = &model;
+    params.plate_data_list = out_plates;
+    params.config          = &cfg;
+    params.strategy        = SaveStrategy::Zip64 | SaveStrategy::Silence;
+    REQUIRE(store_bbs_3mf(params));
+    release_PlateData_list(out_plates);
+
+    Model loaded_model;
+    DynamicPrintConfig loaded_cfg;
+    ConfigSubstitutionContext substitutions{ForwardCompatibilitySubstitutionRule::Enable};
+    PlateDataPtrs in_plates;
+    std::vector<Preset *> presets;
+    bool bbs = false, orca = false;
+    Semver version;
+    REQUIRE(load_bbs_3mf(path_str.c_str(), &loaded_cfg, &substitutions, &loaded_model, &in_plates,
+                         &presets, &bbs, &orca, &version, nullptr,
+                         LoadStrategy::LoadModel | LoadStrategy::LoadConfig));
+    REQUIRE(in_plates.size() == 1);
+    CHECK(in_plates[0]->config.opt_int("plate_bed_temp_initial_layer") == 72);
+    CHECK(in_plates[0]->config.opt_int("plate_bed_temp_initial_layers") == 4);
+    CHECK(in_plates[0]->config.opt_int("plate_bed_temp") == 58);
+    CHECK(in_plates[0]->config.opt_float("plate_z_offset") == Catch::Approx(-0.035).margin(1e-4));
+
+    release_PlateData_list(in_plates);
+    for (auto *p : presets) delete p;
+    boost::filesystem::remove(tmp_path, ec);
+}

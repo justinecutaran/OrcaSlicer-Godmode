@@ -27,6 +27,7 @@
 #include "PrintBase.hpp"
 #include "ConnectedBodies.hpp"
 #include "PrintConfig.hpp"
+#include "PlateModifierHost.hpp"
 #include "Support/SupportPreset.hpp"
 #include "enum_bitmask.hpp"
 #include "libslic3r.h"
@@ -3598,6 +3599,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     print.throw_if_canceled();
 
     m_enable_cooling_markers = true;
+    m_bed_temp_stepped_down  = false;
+    m_bed_temp_layer_counter = 0;
     this->apply_print_config(print.config());
     m_config.apply(print.default_object_config());
     m_config.apply(print.default_region_config());
@@ -4089,6 +4092,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         std::string first_layer_bed_temp_str;
         const ConfigOptionInts* first_bed_temp_opt = m_config.option<ConfigOptionInts>(get_bed_temp_1st_layer_key((BedType)curr_bed_type));
         const ConfigOptionInts* bed_temp_opt = m_config.option<ConfigOptionInts>(get_bed_temp_key((BedType)curr_bed_type));
+        ConfigOptionInts effective_first_bed_temp(*first_bed_temp_opt);
+        if (m_config.plate_bed_temp_initial_layer.value > 0)
+            std::fill(effective_first_bed_temp.values.begin(), effective_first_bed_temp.values.end(), m_config.plate_bed_temp_initial_layer.value);
+        ConfigOptionInts effective_bed_temp(*bed_temp_opt);
+        if (m_config.plate_bed_temp.value > 0)
+            std::fill(effective_bed_temp.values.begin(), effective_bed_temp.values.end(), m_config.plate_bed_temp.value);
         int target_bed_temp = 0;
         if (m_config.bed_temperature_formula == BedTempFormula::btfHighestTemp)
             target_bed_temp = get_highest_bed_temperature(true, print);
@@ -4096,8 +4105,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             target_bed_temp = get_bed_temperature(initial_extruder_id, true, curr_bed_type);
 
         this->placeholder_parser().set("bbl_bed_temperature_gcode", new ConfigOptionBool(false));
-        this->placeholder_parser().set("bed_temperature_initial_layer", new ConfigOptionInts(*first_bed_temp_opt));
-        this->placeholder_parser().set("bed_temperature", new ConfigOptionInts(*bed_temp_opt));
+        this->placeholder_parser().set("bed_temperature_initial_layer", new ConfigOptionInts(effective_first_bed_temp));
+        this->placeholder_parser().set("bed_temperature", new ConfigOptionInts(effective_bed_temp));
         this->placeholder_parser().set("bed_temperature_initial_layer_single", new ConfigOptionInt(target_bed_temp));
         this->placeholder_parser().set("bed_temperature_initial_layer_vector", new ConfigOptionString());
         this->placeholder_parser().set("chamber_temperature", new ConfigOptionInts(m_config.chamber_temperature));
@@ -4107,10 +4116,10 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         this->placeholder_parser().set("min_vitrification_temperature", new ConfigOptionInt(min_temperature_vitrification));
 
         // SoftFever: support variables `first_layer_temperature` and `first_layer_bed_temperature`
-        this->placeholder_parser().set("first_layer_bed_temperature", new ConfigOptionInts(*first_bed_temp_opt));
+        this->placeholder_parser().set("first_layer_bed_temperature", new ConfigOptionInts(effective_first_bed_temp));
         this->placeholder_parser().set("first_layer_temperature", new ConfigOptionInts(m_config.nozzle_temperature_initial_layer));
         this->placeholder_parser().set("max_print_height",new ConfigOptionInt(m_config.printable_height));
-        this->placeholder_parser().set("z_offset", new ConfigOptionFloat(m_config.z_offset));
+        this->placeholder_parser().set("z_offset", new ConfigOptionFloat(this->effective_z_offset()));
         this->placeholder_parser().set("model_name", new ConfigOptionString(print.get_model_name()));
         this->placeholder_parser().set("plate_number", new ConfigOptionString(print.get_plate_number_formatted()));
         this->placeholder_parser().set("plate_name", new ConfigOptionString(print.get_plate_name()));
@@ -4494,6 +4503,12 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 
     // Write the custom start G-code
     file.writeln(machine_start_gcode);
+    // Per-plate Z compensation for Bambu Lab printers: compose additively onto any G29.1 Z in machine_start_gcode.
+    if (print.is_BBL_printer() && std::abs(m_config.plate_z_offset.value) > EPSILON) {
+        const double base_g29_z = parse_last_g29_1_z_offset(machine_start_gcode);
+        const double total_z    = base_g29_z + m_config.plate_z_offset.value;
+        file.write_format("G29.1 Z%.3f ; plate Z compensation (%+.3f mm)\n", total_z, m_config.plate_z_offset.value);
+    }
     // Mark the end of the machine start g-code so the GCodeProcessor usage-block builder knows where user
     // g-code ends and can start attributing filament/extruder usage. Gated on enable_pre_heating: only the
     // injector fleet (H2D/X2D/H2D-Pro/H2C) emits it; the byte-frozen fleet (X1/P1/A1/H2S, flag false) never
@@ -4518,7 +4533,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
             config.set_key_value("nozzle_diameter_at_nozzle_id", new ConfigOptionFloats(get_nozzle_diameters_by_nozzle_id(group_result.get())));
             config.set_key_value("nozzle_volume_types", new ConfigOptionStrings(get_nozzle_volume_types_by_nozzle_id(group_result.get())));
             config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
-            config.set_key_value("layer_z", new ConfigOptionFloat(m_writer.get_position().z() - m_config.z_offset.value));
+            config.set_key_value("layer_z", new ConfigOptionFloat(m_writer.get_position().z() - this->effective_z_offset()));
             config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
             std::string filament_start_gcode = this->placeholder_parser_process("filament_start_gcode", print.config().filament_start_gcode.get_at(initial_non_support_extruder_id), initial_non_support_extruder_id,&config);
             file.writeln(filament_start_gcode);
@@ -4856,6 +4871,8 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 // Flag indicating whether the nozzle temperature changes from 1st to 2nd layer were performed.
                 // Reset it when starting another object/group from 1st layer.
                 m_second_layer_things_done = false;
+                m_bed_temp_stepped_down    = false;
+                m_bed_temp_layer_counter   = 0;
                 prev_object = group.is_by_layer ? nullptr : &first_obj;
             }
         } else {
@@ -4870,7 +4887,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 m_wipe_tower->set_wipe_tower_bbx(print.get_wipe_tower_bbx());
                 m_wipe_tower->set_rib_offset(print.get_rib_offset());
                 //BBS
-                file.write(m_writer.travel_to_z(initial_layer_print_height + m_config.z_offset.value, "Move to the first layer height"));
+                file.write(m_writer.travel_to_z(initial_layer_print_height + this->effective_z_offset(), "Move to the first layer height"));
 
                 if (wipe_tower_type == WipeTowerType::Type2 && print.config().single_extruder_multi_material_priming) {
                     file.write(m_wipe_tower->prime(*this));
@@ -5032,7 +5049,7 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         DynamicConfig config;
         config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
         //BBS
-        config.set_key_value("layer_z",   new ConfigOptionFloat(m_writer.get_position()(2) - m_config.z_offset.value));
+        config.set_key_value("layer_z",   new ConfigOptionFloat(m_writer.get_position()(2) - this->effective_z_offset()));
         config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
         config.set_key_value("nozzle_diameter_at_nozzle_id", new ConfigOptionFloats(get_nozzle_diameters_by_nozzle_id(group_result.get())));
         config.set_key_value("nozzle_volume_types", new ConfigOptionStrings(get_nozzle_volume_types_by_nozzle_id(group_result.get())));
@@ -5730,6 +5747,10 @@ void GCode::print_machine_envelope(GCodeOutputStream &file, Print &print)
 // BBS
 int GCode::get_bed_temperature(const int extruder_id, const bool is_first_layer, const BedType bed_type) const
 {
+    if (is_first_layer && m_config.plate_bed_temp_initial_layer.value > 0)
+        return m_config.plate_bed_temp_initial_layer.value;
+    if (!is_first_layer && m_config.plate_bed_temp.value > 0)
+        return m_config.plate_bed_temp.value;
     std::string bed_temp_key = is_first_layer ? get_bed_temp_1st_layer_key(bed_type) : get_bed_temp_key(bed_type);
     const ConfigOptionInts* bed_temp_opt = m_config.option<ConfigOptionInts>(bed_temp_key);
     return bed_temp_opt->get_at(extruder_id);
@@ -7395,14 +7416,31 @@ LayerResult GCode::process_layer(
         }
 
         // BBS
+        const int bed_hold_layers = std::max(1, m_config.plate_bed_temp_initial_layers.value);
+        if (bed_hold_layers <= 1) {
+            int bed_temp = 0;
+            if (m_config.bed_temperature_formula == BedTempFormula::btfHighestTemp)
+                bed_temp = get_highest_bed_temperature(false, print);
+            else
+                bed_temp = get_bed_temperature(first_extruder_id, false, m_config.curr_bed_type);
+            gcode += m_writer.set_bed_temperature(bed_temp);
+            m_bed_temp_stepped_down = true;
+        }
+        // Mark the temperature transition from 1st to 2nd layer to be finished.
+        m_second_layer_things_done = true;
+    }
+
+    // Per-plate multi-layer initial bed temperature hold: transition after `plate_bed_temp_initial_layers` layers complete.
+    ++m_bed_temp_layer_counter;
+    if (!m_bed_temp_stepped_down && m_config.plate_bed_temp_initial_layers.value > 1 &&
+        m_bed_temp_layer_counter > m_config.plate_bed_temp_initial_layers.value) {
         int bed_temp = 0;
         if (m_config.bed_temperature_formula == BedTempFormula::btfHighestTemp)
-            bed_temp = get_highest_bed_temperature(false,print);
+            bed_temp = get_highest_bed_temperature(false, print);
         else
             bed_temp = get_bed_temperature(first_extruder_id, false, m_config.curr_bed_type);
         gcode += m_writer.set_bed_temperature(bed_temp);
-        // Mark the temperature transition from 1st to 2nd layer to be finished.
-        m_second_layer_things_done = true;
+        m_bed_temp_stepped_down = true;
     }
 
     if (single_object_instance_idx == size_t(-1)) {
@@ -9049,7 +9087,7 @@ std::string GCode::preamble()
         position of our writer object so that any initial lift taking place
         before the first layer change will raise the extruder from the correct
         initial Z instead of 0.  */
-    m_writer.travel_to_z(m_config.z_offset.value);
+    m_writer.travel_to_z(this->effective_z_offset());
 
     return gcode;
 }
@@ -9062,7 +9100,7 @@ std::string GCode::change_layer(coordf_t print_z)
         // Increment a progress bar indicator.
         gcode += m_writer.update_progress(++ m_layer_index, m_layer_count);
     //BBS
-    coordf_t z = print_z + m_config.z_offset.value;  // in unscaled coordinates
+    coordf_t z = print_z + this->effective_z_offset();  // in unscaled coordinates
     if (FILAMENT_CONFIG(retract_when_changing_layer) && m_writer.will_move_z(z)) {
         LiftType lift_type = this->to_lift_type(ZHopType(FILAMENT_CONFIG(z_hop_types)));
         //BBS: force to use SpiralLift when change layer if lift type is auto
@@ -12113,7 +12151,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
             // Process the filament_start_gcode for the filament.
             DynamicConfig config;
             config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
-            config.set_key_value("layer_z", new ConfigOptionFloat(this->writer().get_position().z() - m_config.z_offset.value));
+            config.set_key_value("layer_z", new ConfigOptionFloat(this->writer().get_position().z() - this->effective_z_offset()));
             config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
             config.set_key_value("filament_extruder_id", new ConfigOptionInt(int(new_filament_id)));
             {
@@ -12170,7 +12208,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         if (! filament_end_gcode.empty()) {
             DynamicConfig config;
             config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
-            config.set_key_value("layer_z",   new ConfigOptionFloat(m_writer.get_position().z() - m_config.z_offset.value));
+            config.set_key_value("layer_z",   new ConfigOptionFloat(m_writer.get_position().z() - this->effective_z_offset()));
             config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
             config.set_key_value("filament_extruder_id", new ConfigOptionInt(int(get_extruder_id(old_filament_id))));
             if (!m_filament_instances_code.empty()) {
@@ -12520,7 +12558,7 @@ std::string GCode::set_extruder(unsigned int new_filament_id, double print_z, bo
         // Process the filament_start_gcode for the new filament.
         DynamicConfig config;
         config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
-        config.set_key_value("layer_z", new ConfigOptionFloat(this->writer().get_position().z() - m_config.z_offset.value));
+        config.set_key_value("layer_z", new ConfigOptionFloat(this->writer().get_position().z() - this->effective_z_offset()));
         config.set_key_value("max_layer_z", new ConfigOptionFloat(m_max_layer_z));
         config.set_key_value("filament_extruder_id", new ConfigOptionInt(int(new_filament_id)));
         if (toolchange_temp_override > 0) {

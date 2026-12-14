@@ -2413,6 +2413,11 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionEnum<PrimeVolumeMode>, prime_volume_mode))
     ((ConfigOptionFloats,             flush_multiplier_fast))
     ((ConfigOptionFloat,              z_offset))
+    // Per-plate bed temperature schedule & Z-compensation hardware overrides (FEAT-2)
+    ((ConfigOptionInt,                plate_bed_temp_initial_layer))
+    ((ConfigOptionInt,                plate_bed_temp_initial_layers))
+    ((ConfigOptionInt,                plate_bed_temp))
+    ((ConfigOptionFloat,              plate_z_offset))
     // BBS: project filaments
     ((ConfigOptionFloats,             filament_colour_new))
     // BBS: not in any preset, calculated before slicing

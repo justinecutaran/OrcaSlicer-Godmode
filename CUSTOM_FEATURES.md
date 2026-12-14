@@ -698,6 +698,24 @@ Generalizes Feature #36 to **all outer-wall perimeter segments (`erExternalPerim
 
 ---
 
+## 38. Per-Plate Bed Temperature Schedule, Z-Compensation Overrides & Physical Plate Presets
+
+Allows each build plate to override the active filament's initial-layer bed temperature, hold that initial temperature for `N` consecutive layers before stepping down (`M140 S<normal>`), override the subsequent bed temperature, and apply a per-plate Z-offset compensation (e.g. `-0.04 mm` for Textured PEI or `+0.03 mm` for CryoGrip / smooth plates) — with built-in and user-saved **Physical Plate Presets** right inside the Plate settings tab (100% inert and byte-identical when left at defaults):
+- **Settings (Plate settings tab → `Plate Hardware & Thermal Overrides`, synced via `kPlateSyncKeys` and persisted in `.3mf` plate metadata when non-default):**
+  - `Initial layer bed temp override` (`plate_bed_temp_initial_layer`, `°C`, `0–150`, default `0` = inherit filament)
+  - `Hold initial bed temp for layers` (`plate_bed_temp_initial_layers`, layers, `1–50`, default `1` = stock layer-2 transition; when `> 1`, emits `M140 S<normal>` on layer `N + 1`, resetting per object in `ByObject` sequential prints)
+  - `Subsequent layers bed temp override` (`plate_bed_temp`, `°C`, `0–150`, default `0` = inherit filament)
+  - `Plate Z-offset compensation` (`plate_z_offset`, `mm`, `-2.0..+2.0`, default `0.0` mm)
+- **Physical Plate Presets (`PlateHardwarePreset` in `PlateModifierHost.hpp`, UI bar in `TabPrintPlate`):**
+  - Built-in presets (`Stock / Inherit Filament`, `Textured PEI`, `CryoGrip Pro Glacier`, `CryoGrip Frostbite`, `Smooth PEI / High Temp`) plus user-saved custom presets persisted in `AppConfig` (`"plate_hardware_presets"`) with one-click Apply, Save, and Delete.
+- **G-code Emission & BBL Compatibility (`GCode.{hpp,cpp}`, `PlateModifierHost.hpp`, `Print.cpp`):**
+  - Overrides `get_bed_temperature()` and start G-code placeholders (`bed_temperature_initial_layer`, `first_layer_bed_temperature`, `bed_temperature`, `bed_temperature_initial_layer_single`) when non-zero; invalidates only `psGCodeExport`.
+  - On Bambu Lab printers (`is_BBL_printer()`), `parse_last_g29_1_z_offset()` composes `plate_z_offset` additively onto any `G29.1 Z<base>` emitted by `machine_start_gcode` and outputs `G29.1 Z<total> ; plate Z compensation (<+/-delta> mm)` right after `machine_start_gcode` so firmware does not overwrite the plate's offset. On non-BBL printers, applies `plate_z_offset` via `GCode::effective_z_offset()` on exported Z moves.
+- Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `docs/HLSD/plate-hardware-profiles.md`.
+- Tests: `tests/libslic3r/test_plate_modifier_host.cpp` (`[PlateModifierHost][PlateHardware]`), `tests/fff_print/test_gcode.cpp` (`[GCode][PlateHardware]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).

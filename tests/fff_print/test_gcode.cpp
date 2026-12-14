@@ -584,3 +584,87 @@ TEST_CASE("The temperature tower steps the temperature of the tool printing it",
         CHECK(tools == std::set<std::string>{multi_tool ? "1" : "none"});
     }
 }
+
+TEST_CASE("Per-plate bed temperature schedule and Z-compensation overrides (FEAT-2)", "[GCode][PlateHardware]")
+{
+    auto make_plate_cfg = []() {
+        DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+        cfg.set_deserialize_strict({
+            {"layer_height", "0.2"},
+            {"initial_layer_print_height", "0.2"},
+            {"skirt_loops", "0"},
+            {"brim_type", "no_brim"},
+            {"enable_support", "0"},
+            {"machine_start_gcode", "G28\n"},
+            {"machine_end_gcode", ""},
+            {"curr_bed_type", "Textured PEI Plate"},
+            {"textured_plate_temp_initial_layer", "60"},
+            {"textured_plate_temp", "55"},
+        });
+        return cfg;
+    };
+
+    SECTION("Multi-layer initial bed temperature hold transitions at layer N+1") {
+        DynamicPrintConfig cfg = make_plate_cfg();
+        cfg.set_deserialize_strict({
+            {"plate_bed_temp_initial_layer", "75"},
+            {"plate_bed_temp_initial_layers", "3"},
+            {"plate_bed_temp", "58"},
+        });
+
+        // 1.2 mm tall cube => 6 layers (0.2 mm each)
+        const std::string gcode = Test::slice({make_cube(15.0, 15.0, 1.2)}, cfg);
+
+        // Initial bed temp uses 75 C
+        CHECK(gcode.find("M190 S75") != std::string::npos);
+
+        // Find which layer index emits M140 S58 (1-based layer count via `;LAYER_CHANGE`)
+        std::istringstream iss(gcode);
+        std::string line;
+        int layer_num = 0;
+        int m140_58_layer = -1;
+        while (std::getline(iss, line)) {
+            if (line.rfind(";LAYER_CHANGE", 0) == 0)
+                ++layer_num;
+            if (line.rfind("M140 S58", 0) == 0 && m140_58_layer < 0)
+                m140_58_layer = layer_num;
+        }
+        // Held through layers 1, 2, 3 -> stepped down on layer 4!
+        REQUIRE(m140_58_layer == 4);
+    }
+
+    SECTION("Non-Bambu printer shifts G-code Z coordinates by plate_z_offset") {
+        DynamicPrintConfig cfg_base = make_plate_cfg();
+        DynamicPrintConfig cfg_off  = make_plate_cfg();
+        cfg_off.set_deserialize_strict("plate_z_offset", "0.15");
+
+        const std::string g_base = Test::slice({make_cube(15.0, 15.0, 0.8)}, cfg_base);
+        const std::string g_off  = Test::slice({make_cube(15.0, 15.0, 0.8)}, cfg_off);
+
+        // Layer 1 at 0.2 mm shifts to Z.35 / Z0.35; no G29.1 emitted on non-BBL printer.
+        CHECK(g_off.find("G29.1") == std::string::npos);
+        CHECK((g_off.find("Z.35") != std::string::npos || g_off.find("Z0.35") != std::string::npos));
+        CHECK(g_base != g_off);
+    }
+
+    SECTION("Bambu Lab printer emits additive G29.1 Z compensation without shifting G1 Z coordinates") {
+        DynamicPrintConfig cfg = make_plate_cfg();
+        cfg.set_deserialize_strict({
+            {"machine_start_gcode", "G28\nG29.1 Z-0.02 ; Textured PEI\nM190 S[bed_temperature_initial_layer_single]\n"},
+            {"plate_bed_temp_initial_layer", "70"},
+            {"plate_z_offset", "0.05"},
+        });
+
+        Print print;
+        Model model;
+        Test::init_print({make_cube(15.0, 15.0, 0.8)}, print, model, cfg);
+        print.is_BBL_printer() = true;
+        const std::string gcode = Test::gcode(print);
+        // Start G-code placeholder picked up plate_bed_temp_initial_layer = 70
+        CHECK(gcode.find("M190 S70") != std::string::npos);
+        // Additive G29.1 composition: -0.02 + 0.05 = +0.030
+        CHECK(gcode.find("G29.1 Z0.030 ; plate Z compensation (+0.050 mm)") != std::string::npos);
+        // Layer 1 Z stays at 0.2 (not shifted to 0.25)
+        CHECK((gcode.find("Z.2") != std::string::npos || gcode.find("Z0.2") != std::string::npos));
+    }
+}

@@ -16,6 +16,7 @@
 //	       - Single preset item: name, file is default or external.
 
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/PlateModifierHost.hpp"
 #include <cstddef>
 #include "libslic3r/Config.hpp"
 #include <functional>
@@ -672,6 +673,7 @@ public:
 	TabPrintPlate(ParamsPanel* parent);
 	~TabPrintPlate() {}
 	void build() override;
+	void update_model_config() override;
 	void reset_model_config() override;
 	int show_spiral_mode_settings_dialog(bool is_object_config) { return m_config_manipulation.show_spiral_mode_settings_dialog(is_object_config); }
 	// Disables the user-defined filament print order while a mixed-color filament exists.
@@ -681,6 +683,21 @@ protected:
 	virtual void    on_value_change(const std::string& opt_key, const boost::any& value) override;
 	virtual void    notify_changed(ObjectBase* object) override;
 	virtual void	update_custom_dirty(std::vector<std::string> &dirty_options, std::vector<std::string> &nonsys_options) override;
+
+private:
+	void create_plate_hardware_preset_bar();
+	void refresh_plate_hardware_presets();
+	void apply_plate_hardware_preset(const PlateHardwarePreset &preset);
+	void save_current_plate_hardware_preset();
+	void delete_selected_plate_hardware_preset();
+
+	wxPanel*                         m_plate_preset_panel      = nullptr;
+	::Label*                         m_plate_preset_label      = nullptr;
+	::ComboBox*                      m_plate_preset_combo      = nullptr;
+	ScalableButton*                  m_plate_preset_save_btn   = nullptr;
+	ScalableButton*                  m_plate_preset_delete_btn = nullptr;
+	std::vector<PlateHardwarePreset> m_plate_hardware_presets;
+	bool                             m_updating_plate_preset_ui = false;
 };
 
 class TabPrintObject : public TabPrintModel
