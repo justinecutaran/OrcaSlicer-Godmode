@@ -1,7 +1,12 @@
 #include "GUI_Utils.hpp"
 #include "GUI_App.hpp"
+#include "Plater.hpp"
 #include "libslic3r_version.h"
+#include "libslic3r/Utils/PartSkipArchive.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
+#include <curl/curl.h>
+#include <boost/nowide/cstdio.hpp>
+#include <thread>
 #include <vector>
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include <utility>
@@ -316,11 +321,16 @@ PartSkipDialog::PartSkipDialog(wxWindow *parent) : DPIDialog(parent, wxID_ANY, _
     CentreOnParent();
 }
 
-PartSkipDialog::~PartSkipDialog() {}
+PartSkipDialog::~PartSkipDialog()
+{
+    if (m_fetch_token)
+        m_fetch_token->store(0, std::memory_order_release);
+}
 
 void PartSkipDialog::on_dpi_changed(const wxRect &suggested_rect)
 {
-    m_canvas->LoadPickImage(m_local_paths[0]);
+    if (!m_local_paths.empty())
+        m_canvas->LoadPickImage(m_local_paths[0]);
 
     m_loading_icon->SetMinSize(wxSize(FromDIP(25), FromDIP(25)));
     m_retry_bitmap->SetBitmap(create_scaled_bitmap("partskip_retry", m_book_second_panel, 200));
@@ -389,12 +399,15 @@ std::string PartSkipDialog::create_tmp_path()
     buf << "/bamboo_task/";
     buf << m_timestamp;
     if (m_obj) {
-        const auto& dev_id = m_obj->get_dev_id();
-        buf << dev_id.substr(0, 3) << "_";
-        buf << dev_id.substr(dev_id.length() - 3, 3) << "_";
-        buf << m_obj->job_id_ << "/";
+        buf << Slic3r::PartSkipArchive::sanitize_cache_key(
+                   m_obj->get_dev_id(),
+                   m_obj->job_id_,
+                   m_obj->subtask_name,
+                   m_obj->m_gcode_file,
+                   m_plate_idx)
+            << "/";
     } else {
-        buf << 1 << "_" << 1 << "/";
+        buf << "1_1/";
     }
     std::string tmp_path = (parent_path / buf.str()).string();
 
@@ -410,20 +423,10 @@ bool PartSkipDialog::is_local_file_existed(const std::vector<std::string> &local
     return true;
 }
 
-void PartSkipDialog::DownloadPartsFile()
+void PartSkipDialog::rebuild_partskip_paths()
 {
-    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path begin.";
-    m_tmp_path = create_tmp_path(); // wxGetApp().app_config->get("download_path");
-    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path end.";
-
     m_local_paths.clear();
     m_target_paths.clear();
-
-    m_plate_idx = m_obj ? m_obj->m_plate_index : -1;
-    if (m_plate_idx < 0) {
-        m_plate_idx = 1;
-        BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << "part skip: printer plate index is invalid.";
-    }
 
     m_local_paths.push_back(m_tmp_path + "Metadata/pick_" + std::to_string(m_plate_idx) + ".png");
     m_local_paths.push_back(m_tmp_path + "Metadata/model_settings.config");
@@ -432,23 +435,254 @@ void PartSkipDialog::DownloadPartsFile()
     m_target_paths.push_back("Metadata/pick_" + std::to_string(m_plate_idx) + ".png");
     m_target_paths.push_back("Metadata/model_settings.config");
     m_target_paths.push_back("Metadata/slice_info.config");
+}
 
-    if (!is_local_file_existed(m_local_paths)) {
-        if (!m_file_sys) {
-            m_file_sys = boost::make_shared<PrinterFileSystem>();
-            m_file_sys->Attached();
-            m_file_sys->Bind(EVT_STATUS_CHANGED, &PartSkipDialog::OnFileSystemEvent, this);
-            m_file_sys->Bind(EVT_RAMDOWNLOAD, &PartSkipDialog::OnFileSystemResult, this);
-            m_file_sys->Start();
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: print file system start.";
-        } else {
-            m_file_sys->Retry();
-            BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: print file system retry.";
-        }
+void PartSkipDialog::finish_local_ready()
+{
+    const uint64_t gen = m_fetch_token ? m_fetch_token->load(std::memory_order_acquire) : 0;
+    auto token = m_fetch_token;
+    CallAfter([this, token, gen]() {
+        if (!token || token->load(std::memory_order_acquire) != gen)
+            return;
+        m_loading_icon->Stop();
+        InitDialogUI();
+        SetSimplebookPage(2);
+    });
+}
+
+void PartSkipDialog::start_printer_file_system()
+{
+    if (!m_file_sys) {
+        m_file_sys = boost::make_shared<PrinterFileSystem>();
+        m_file_sys->Attached();
+        m_file_sys->Bind(EVT_STATUS_CHANGED, &PartSkipDialog::OnFileSystemEvent, this);
+        m_file_sys->Bind(EVT_RAMDOWNLOAD, &PartSkipDialog::OnFileSystemResult, this);
+        m_file_sys->Start();
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: print file system start.";
     } else {
-        m_file_sys->SendExistedFile();
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: local parts info file is existed.";
+        m_file_sys->Retry();
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: print file system retry.";
     }
+}
+
+namespace {
+
+size_t ftps_write_file_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    FILE *fp = static_cast<FILE *>(userdata);
+    return fp ? std::fwrite(ptr, size, nmemb, fp) : 0;
+}
+
+struct FtpsProgressCtx {
+    std::shared_ptr<std::atomic<uint64_t>> token;
+    uint64_t                               expected_gen;
+};
+
+int ftps_xferinfo_cb(void *clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
+{
+    auto *ctx = static_cast<FtpsProgressCtx *>(clientp);
+    if (!ctx || !ctx->token || ctx->token->load(std::memory_order_acquire) != ctx->expected_gen)
+        return 1; // abort transfer cleanly
+    return 0;
+}
+
+bool download_file_over_ftps(const std::string &url,
+                             const std::string &username,
+                             const std::string &password,
+                             const std::string &dest_path_utf8,
+                             const std::shared_ptr<std::atomic<uint64_t>> &token,
+                             uint64_t expected_gen)
+{
+    if (!token || token->load(std::memory_order_acquire) != expected_gen)
+        return false;
+
+    CURL *curl = curl_easy_init();
+    if (!curl)
+        return false;
+
+    FILE *fp = boost::nowide::fopen(dest_path_utf8.c_str(), "wb");
+    if (!fp) {
+        curl_easy_cleanup(curl);
+        return false;
+    }
+
+    FtpsProgressCtx prog_ctx{token, expected_gen};
+
+    const std::string userpwd = username + ":" + password;
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_USERPWD, userpwd.c_str());
+    curl_easy_setopt(curl, CURLOPT_USE_SSL, static_cast<long>(CURLUSESSL_ALL));
+    curl_easy_setopt(curl, CURLOPT_FTPSSLAUTH, static_cast<long>(CURLFTPAUTH_TLS));
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ftps_write_file_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ftps_xferinfo_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &prog_ctx);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 45L);
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    const CURLcode res = curl_easy_perform(curl);
+    std::fclose(fp);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) {
+        boost::system::error_code ec;
+        fs::remove(fs::path(dest_path_utf8), ec);
+        return false;
+    }
+
+    boost::system::error_code ec;
+    const auto sz = fs::file_size(fs::path(dest_path_utf8), ec);
+    if (ec || sz == 0) {
+        fs::remove(fs::path(dest_path_utf8), ec);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void PartSkipDialog::start_ftps_download(uint64_t generation)
+{
+    if (!m_obj) {
+        start_printer_file_system();
+        return;
+    }
+
+    const std::string dev_ip       = m_obj->get_dev_ip();
+    const std::string access_code  = m_obj->get_access_code();
+    const std::string subtask_name = m_obj->subtask_name;
+    const std::string gcode_file   = m_obj->m_gcode_file;
+    const std::string tmp_path     = m_tmp_path;
+    const int         req_plate    = m_plate_idx;
+    const bool        is_lan_only  = m_obj->is_lan_mode_printer() && m_obj->is_series_n();
+    auto              candidates   = Slic3r::PartSkipArchive::build_ftps_3mf_candidate_paths(subtask_name, gcode_file);
+
+    if (dev_ip.empty() || access_code.empty() || candidates.empty()) {
+        start_printer_file_system();
+        return;
+    }
+
+    auto token = m_fetch_token;
+    std::thread([this, token, generation, dev_ip, access_code, tmp_path, req_plate, is_lan_only, candidates = std::move(candidates)]() {
+        bool extracted = false;
+        int  resolved_plate = req_plate;
+        const std::string archive_tmp = tmp_path + "remote_job.3mf";
+
+        for (const std::string &remote_path : candidates) {
+            if (!token || token->load(std::memory_order_acquire) != generation)
+                return;
+            const std::string url = Slic3r::PartSkipArchive::encode_ftps_url(dev_ip, remote_path, 990);
+            BOOST_LOG_TRIVIAL(info) << "part skip: probing FTPS 990 archive " << remote_path;
+            if (download_file_over_ftps(url, "bblp", access_code, archive_tmp, token, generation)) {
+                int plate_out = req_plate;
+                extracted = Slic3r::PartSkipArchive::extract_partskip_metadata_from_3mf(archive_tmp, req_plate, tmp_path, &plate_out);
+                boost::system::error_code ec;
+                fs::remove(fs::path(archive_tmp), ec);
+                if (extracted) {
+                    resolved_plate = plate_out;
+                    BOOST_LOG_TRIVIAL(info) << "part skip: extracted metadata from FTPS 990 archive " << remote_path
+                                            << " (plate " << resolved_plate << ").";
+                    break;
+                }
+            }
+        }
+
+        if (!token || token->load(std::memory_order_acquire) != generation)
+            return;
+
+        CallAfter([this, token, generation, extracted, resolved_plate, is_lan_only]() {
+            if (!token || token->load(std::memory_order_acquire) != generation)
+                return;
+            if (extracted) {
+                if (resolved_plate > 0 && resolved_plate != m_plate_idx) {
+                    m_plate_idx = resolved_plate;
+                    rebuild_partskip_paths();
+                }
+                m_loading_icon->Stop();
+                InitDialogUI();
+                SetSimplebookPage(2);
+            } else if (is_lan_only) {
+                // Bambu A1 / A1 Mini LAN mode does not expose port 6000 PrinterFileSystem;
+                // show retry immediately rather than hanging on TCP:6000 timeout.
+                BOOST_LOG_TRIVIAL(warning) << "part skip: FTPS 990 archive fetch failed on A1 LAN printer.";
+                m_loading_icon->Stop();
+                SetSimplebookPage(1);
+            } else {
+                BOOST_LOG_TRIVIAL(info) << "part skip: FTPS 990 fetch did not find archive; falling back to PrinterFileSystem.";
+                start_printer_file_system();
+            }
+        });
+    }).detach();
+}
+
+void PartSkipDialog::DownloadPartsFile()
+{
+    const uint64_t generation = m_fetch_token ? (m_fetch_token->fetch_add(1, std::memory_order_acq_rel) + 1) : 1;
+
+    m_plate_idx = m_obj ? m_obj->m_plate_index : -1;
+    if (m_plate_idx <= 0 && m_obj) {
+        const int parsed = Slic3r::PartSkipArchive::parse_plate_index_from_gcode_file(m_obj->m_gcode_file);
+        if (parsed > 0)
+            m_plate_idx = parsed;
+    }
+    if (m_plate_idx <= 0) {
+        m_plate_idx = 1;
+        BOOST_LOG_TRIVIAL(warning) << __FUNCTION__ << "part skip: printer plate index is invalid; defaulting to plate 1.";
+    }
+
+    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path begin.";
+    m_tmp_path = create_tmp_path();
+    BOOST_LOG_TRIVIAL(info) << "part skip: create temp path end.";
+
+    rebuild_partskip_paths();
+
+    // Stage 0: Already extracted for this exact print job in temp dir.
+    if (is_local_file_existed(m_local_paths)) {
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: local parts info file already exists.";
+        finish_local_ready();
+        return;
+    }
+
+    // Stage 1: Instant local-session .3mf cache (zero network round-trip when sent from this session).
+    if (m_obj) {
+        std::string plater_project_name;
+        std::string plater_3mf_path;
+        if (Plater *plater = wxGetApp().plater()) {
+            plater_project_name = plater->get_project_name().ToUTF8().data();
+            PrintPrepareData job_data;
+            plater->get_print_job_data(&job_data);
+            plater_3mf_path = job_data._3mf_path.string();
+        }
+        const std::string local_3mf = Slic3r::PartSkipArchive::find_matching_local_3mf(
+            m_obj->get_dev_id(), m_obj->subtask_name, m_obj->m_gcode_file, plater_project_name, plater_3mf_path);
+        if (!local_3mf.empty()) {
+            int resolved_plate = m_plate_idx;
+            if (Slic3r::PartSkipArchive::extract_partskip_metadata_from_3mf(local_3mf, m_plate_idx, m_tmp_path, &resolved_plate)) {
+                if (resolved_plate > 0 && resolved_plate != m_plate_idx) {
+                    m_plate_idx = resolved_plate;
+                    rebuild_partskip_paths();
+                }
+                BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << "part skip: extracted metadata from local-session .3mf cache.";
+                finish_local_ready();
+                return;
+            }
+        }
+    }
+
+    // Stage 2: Direct FTPS port 990 archive fetch for Bambu Lab A1 / LAN-mode printers
+    // (falls back cleanly to Stage 3 PrinterFileSystem port 6000 / TUTK if unavailable).
+    if (m_obj && (m_obj->is_series_n() || m_obj->is_lan_mode_printer()) && !m_obj->get_dev_ip().empty() && !m_obj->get_access_code().empty()) {
+        start_ftps_download(generation);
+        return;
+    }
+
+    // Stage 3: Stock PrinterFileSystem (port 6000 / TUTK).
+    start_printer_file_system();
 }
 // actor
 void PartSkipDialog::fetchUrl(boost::weak_ptr<PrinterFileSystem> wfs)
@@ -893,7 +1127,7 @@ void PartSkipDialog::UpdateApplyButtonStatus()
         m_enable_apply_btn = false;
     } else if (!is_model_support_partskip) {
         m_apply_btn->SetStyle(ButtonStyle::Regular, ButtonType::Choice);
-        m_apply_btn->SetToolTip(_L("The current print job cannot be skipped"));
+        m_apply_btn->SetToolTip(_L("Object labeling is disabled in this print file. Slice with a Bambu Lab printer profile or enable Exclude objects to skip individual objects."));
         m_enable_apply_btn = false;
     } else {
         m_apply_btn->SetStyle(ButtonStyle::Confirm, ButtonType::Choice);

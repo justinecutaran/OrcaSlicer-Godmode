@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstddef>
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Utils/PartSkipArchive.hpp"
 #include <cassert>
 #include "slic3r/GUI/DeviceCore/DevConfigUtil.h"
 #include "libslic3r/Utils.hpp"
@@ -1207,6 +1208,11 @@ void MachineObject::parse_home_flag(int flag)
     if (time(nullptr) - ams_switch_filament_start > HOLD_TIME_3SEC)
     {
         m_fila_system->GetAmsSystemSetting().SetAutoRefillEnabled(((flag >> 10) & 0x1) != 0);
+    }
+
+    if (this->is_series_n()) {
+        // Bambu Lab A1 / A1 Mini firmware natively supports MQTT skip_objects in both Cloud and LAN modes.
+        is_support_partskip = true;
     }
 
     if (!((is_support_flow_calibration || is_support_pa_calibration) && this->is_series_n())) { // modification: Protect A1/A1 mini legacy firmware capability reporting. If either capability is already reported as supported, preserve it; otherwise, fall back to home_flag bits for newer firmware.
@@ -3032,6 +3038,9 @@ int MachineObject::parse_json(std::string tunnel, std::string payload, bool key_
 
                     if (j_pre["print"].contains("s_obj")){
                         if(j_pre["print"]["s_obj"].is_array()){
+                            // Printer actively reports skipped-object telemetry, confirming skip_objects support
+                            // even on LAN-mode or A1 firmware that omits fun bit 49.
+                            is_support_partskip = true;
                             m_partskip_ids.clear();
                             for(auto it=j_pre["print"]["s_obj"].begin(); it!=j_pre["print"]["s_obj"].end(); it++){
                                 m_partskip_ids.push_back(it.value().get<int>());
@@ -3660,17 +3669,18 @@ int MachineObject::parse_json(std::string tunnel, std::string payload, bool key_
                         if (obj_subtask_id.compare("0") == 0 && jj["profile_id"].get<std::string>() != "0") {
                             if (jj.contains("gcode_file")) {
                                 m_gcode_file = jj["gcode_file"].get<std::string>();
-                                int idx_start = m_gcode_file.find_last_of("_") + 1;
-                                int idx_end = m_gcode_file.find_last_of(".");
-                                if (idx_start > 0 && idx_end > idx_start) {
-                                    try {
-                                        plate_index = atoi(m_gcode_file.substr(idx_start, idx_end - idx_start).c_str());
-                                        this->m_plate_index = plate_index;
-                                    }
-                                    catch (...) {
-                                        ;
-                                    }
+                                const int parsed_idx = Slic3r::PartSkipArchive::parse_plate_index_from_gcode_file(m_gcode_file);
+                                if (parsed_idx > 0) {
+                                    plate_index = parsed_idx;
+                                    this->m_plate_index = plate_index;
                                 }
+                            }
+                        } else if (this->m_plate_index <= 0 && jj.contains("gcode_file") && jj["gcode_file"].is_string()) {
+                            // LAN mode reports profile_id == "0"; still extract plate_<N>.gcode when available.
+                            const int parsed_idx = Slic3r::PartSkipArchive::parse_plate_index_from_gcode_file(jj["gcode_file"].get<std::string>());
+                            if (parsed_idx > 0) {
+                                plate_index = parsed_idx;
+                                this->m_plate_index = plate_index;
                             }
                         }
                         update_slice_info(jj["project_id"].get<std::string>(), jj["profile_id"].get<std::string>(), jj["subtask_id"].get<std::string>(), plate_index);
@@ -5500,8 +5510,12 @@ void MachineObject::parse_new_info(json print)
         is_support_airprinting_detection = get_flag_bits(fun, 45);
         m_fan->SetSupportCoolingFilter(get_flag_bits(fun, 46));
         is_support_ext_change_assist = get_flag_bits(fun, 48);
-        is_support_partskip = get_flag_bits(fun, 49);
+        is_support_partskip = get_flag_bits(fun, 49) || this->is_series_n();
         is_support_idelheadingprotect_detection = get_flag_bits(fun, 62);
+    } else if (this->is_series_n()) {
+        // Bambu Lab A1 / A1 Mini natively supports MQTT skip_objects even in LAN mode
+        // when the status packet omits the fun capability bitmap.
+        is_support_partskip = true;
     }
 
     /*fun2*/

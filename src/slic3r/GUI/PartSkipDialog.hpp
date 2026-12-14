@@ -1,8 +1,10 @@
 #pragma once
 
 #include "slic3r/GUI/wxExtensions.hpp"
+#include <atomic>
 #include <map>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include <boost/smart_ptr/shared_ptr.hpp>
@@ -139,11 +141,16 @@ private:
     bool      is_drag_mode();
 
     boost::shared_ptr<PrinterFileSystem> m_file_sys;
+    std::shared_ptr<std::atomic<uint64_t>> m_fetch_token { std::make_shared<std::atomic<uint64_t>>(0) };
     std::string                          m_timestamp;
     std::string                          m_tmp_path;
     std::vector<std::string>             m_local_paths;
     std::vector<std::string>             m_target_paths;
     std::string                          create_tmp_path();
+    void                                 rebuild_partskip_paths();
+    void                                 finish_local_ready();
+    void                                 start_printer_file_system();
+    void                                 start_ftps_download(uint64_t generation);
 
     bool is_local_file_existed(const std::vector<std::string> &local_paths);
 

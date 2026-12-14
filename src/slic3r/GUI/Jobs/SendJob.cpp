@@ -13,6 +13,7 @@
 #include "slic3r/GUI/format.hpp"
 #include <string>
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/Utils/PartSkipArchive.hpp"
 #include <boost/log/trivial.hpp>
 #include <cstdio>
 #include "slic3r/GUI/PartPlate.hpp"
@@ -228,6 +229,9 @@ void SendJob::process(Ctl &ctl)
     params.config_filename      = job_data._3mf_config_path.string();
 
     params.plate_index          = curr_plate_idx;
+    if (!params.filename.empty()) {
+        Slic3r::PartSkipArchive::record_local_sent_3mf(m_dev_id, m_project_name, curr_plate_idx, params.filename);
+    }
     params.ams_mapping          = this->task_ams_mapping;
     params.connection_type      = this->connection_type;
     params.task_use_ams         = this->task_use_ams;

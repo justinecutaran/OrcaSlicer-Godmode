@@ -26,6 +26,7 @@
 #include <memory>
 #include <exception>
 #include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Utils/PartSkipArchive.hpp"
 #include <algorithm>
 #include <regex>
 #include <tuple>
@@ -294,6 +295,9 @@ void PrintJob::process(Ctl &ctl)
     params.filename             = job_data._3mf_path.string();
     params.config_filename      = job_data._3mf_config_path.string();
     params.plate_index          = curr_plate_idx;
+    if (!params.filename.empty()) {
+        Slic3r::PartSkipArchive::record_local_sent_3mf(m_dev_id, transport_project_name, curr_plate_idx, params.filename);
+    }
     params.task_bed_leveling    = this->task_bed_leveling;
     params.task_flow_cali       = this->task_flow_cali;
     params.task_vibration_cali  = this->task_vibration_cali;

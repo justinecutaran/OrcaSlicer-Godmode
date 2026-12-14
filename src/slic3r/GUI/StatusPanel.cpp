@@ -1139,9 +1139,9 @@ void PrintingTaskPanel::enable_partskip_button(MachineObject* obj, bool enable)
         m_button_partskip->Enable(false);
         m_button_partskip->SetLabel("");
         m_button_partskip->SetIcon("print_control_partskip_disable");
-    }else if(obj && obj->is_support_brtc){
+    } else if (obj && (obj->is_support_partskip || obj->is_support_brtc)) {
         m_button_partskip->Enable(true);
-        m_button_partskip->SetIcon("print_control_partskip");   
+        m_button_partskip->SetIcon("print_control_partskip");
     }
 }
 

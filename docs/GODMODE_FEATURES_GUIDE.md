@@ -71,6 +71,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
   37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
   38. [Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets](#38-per-plate-bed-temperature-schedule-z-compensation--physical-plate-presets)
+  39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
 
 ---
 
@@ -727,6 +728,25 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 - All 4 settings save cleanly inside `.3mf` plate metadata (only when non-default) and invalidate only G-code export (`psGCodeExport`) for instant re-export.
 
 *(Full design doc: [`docs/HLSD/plate-hardware-profiles.md`](HLSD/plate-hardware-profiles.md))*
+
+---
+
+### 39. Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode
+
+**Problem solved:** On Bambu Lab A1 / A1 Mini printers — especially in **LAN-only mode** — stock OrcaSlicer disabled or hid the **Parts Skip** button (because it gated enablement on X1C's WebRTC `is_support_brtc` flag and required `fun` bit 49) and failed to load the pick map because `PartSkipDialog` tried to connect to X1C's port `6000` `PrinterFileSystem` channel instead of the A1's **FTPS port `990`** SD card server.
+
+#### How to use
+1. Slice your multi-object plate with any Bambu Lab printer profile (OrcaSlicer automatically embeds Bambu `M624` object labels, `label_object_enabled = true`, and `Metadata/pick_<plate>.png`).
+2. Start printing over **LAN Mode** or **Cloud**.
+3. If an individual part detaches or fails mid-print, open the **Device** tab and click the **Parts Skip** button next to the print controls.
+4. Click the failed part(s) directly on the interactive 2D plate map (or check them in the right-hand object list) and confirm to send MQTT `skip_objects` immediately — saving the rest of the plate.
+
+#### How it works under the hood
+- **Instant Local-Session Cache (Stage 1):** When you send a print from OrcaSlicer, the exact `.3mf` path is cached for that printer ID and verified against the printer's active `subtask_name` — opening **Parts Skip** loads the pick map in milliseconds with zero network delay (while safely rejecting unrelated open projects).
+- **Direct FTPS Port `990` SD-Card Fetch (Stage 2):** If you restarted OrcaSlicer or started the print directly from the A1 touchscreen / SD card, OrcaSlicer downloads the active `.gcode.3mf` / `.3mf` directly from the A1 over `ftps://<printer_ip>:990` (using your LAN access code) in a background thread and extracts `pick_<plate>.png` and `slice_info.config` locally.
+- **Stock Fallback (Stage 3):** X1C and Cloud printers continue to fall back cleanly to `PrinterFileSystem` (TCP `6000` / TUTK).
+
+*(Full design doc: [`docs/HLSD/a1-part-skip.md`](HLSD/a1-part-skip.md))*
 
 ---
 

@@ -716,6 +716,24 @@ Allows each build plate to override the active filament's initial-layer bed temp
 
 ---
 
+## 39. Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode
+
+Enables mid-print **Parts Skip** (`skip_objects` over MQTT) on **Bambu Lab A1 / A1 Mini** printers in both **LAN Mode** and **Cloud Mode** without relying on X1C's port-`6000` `PrinterFileSystem` tunnel or WebRTC (`is_support_brtc`) flag:
+- **Capability Detection & Button Enablement (`DeviceManager.cpp`, `StatusPanel.cpp`):**
+  - Fixed `PrintingTaskPanel::enable_partskip_button()` gating the Parts Skip button on `obj->is_support_brtc` (WebRTC camera flag, false on A1 LAN) instead of `obj->is_support_partskip || obj->is_support_brtc`.
+  - Enabled `is_support_partskip` automatically for Bambu Lab A1 / A1 Mini (`is_series_n()`) across `parse_home_flag()` and `parse_new_print_data()` (even when LAN status packets omit `fun` bit 49) and whenever `s_obj` telemetry is reported by any Bambu printer.
+  - Fixed LAN-mode `m_plate_index` parsing from `m_gcode_file` (`plate_<N>.gcode`) when `profile_id == "0"`.
+- **3-Stage Metadata Acquisition Pipeline (`src/libslic3r/Utils/PartSkipArchive.hpp`, `PartSkipDialog.{hpp,cpp}`, `PrintJob.cpp`, `SendJob.cpp`):**
+  - **Stage 1 — Local-session `.3mf` cache:** `PrintJob` and `SendJob` record the last sent `.3mf` per `dev_id`; `PartSkipArchive::find_matching_local_3mf()` matches by normalized job stem (rejecting unrelated Plater projects) and extracts `Metadata/pick_<plate>.png`, `Metadata/slice_info.config`, and `Metadata/model_settings.config` via `miniz` with zero network latency.
+  - **Stage 2 — Async FTPS port `990` SD-card fetch:** When the print was started outside the current session (e.g., A1 touchscreen, Bambu Handy, or after restarting OrcaSlicer), a cancellation-safe worker thread fetches the active `.3mf` directly from the A1's SD card over `ftps://<dev_ip>:990/` (`/cache/<subtask>.gcode.3mf`, `/<subtask>.gcode.3mf`, `/cache/<subtask>.3mf`, etc., using `bblp:<access_code>` + TLS) via `libcurl` and extracts the metadata locally.
+  - **Stage 3 — Stock `PrinterFileSystem` fallback:** Preserves TCP port `6000` / TUTK fetching for X1C / Cloud printers.
+- **Hardening & Bug Fixes (`PartSkipDialog.cpp`):**
+  - Fixed null-pointer dereference (`m_file_sys->SendExistedFile()`) when extracted files already exist locally on first open, added an empty-vector guard in `on_dpi_changed()`, replaced short-`dev_id` / colliding LAN `job_id == "0"` temp paths with collision-free `sanitize_cache_key()`, and clarified the disabled-Apply tooltip when a print file lacks object labeling.
+- Key files: `src/libslic3r/Utils/PartSkipArchive.hpp`, `src/slic3r/GUI/PartSkipDialog.{hpp,cpp}`, `src/slic3r/GUI/StatusPanel.cpp`, `src/slic3r/GUI/DeviceManager.cpp`, `src/slic3r/GUI/Jobs/PrintJob.cpp`, `src/slic3r/GUI/Jobs/SendJob.cpp`, `docs/HLSD/a1-part-skip.md`.
+- Tests: `tests/libslic3r/test_bambu_networking.cpp` (`[PartSkip][BambuNetworking]`).
+
+---
+
 ## Verified Fixes
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
