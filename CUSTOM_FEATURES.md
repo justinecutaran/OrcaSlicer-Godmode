@@ -49,6 +49,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 34. [Per-Island Support Type & Geometry Overrides (Partitioned Multi-Zone Support Generation)](#34-per-island-support-type--geometry-overrides-partitioned-multi-zone-support-generation)
 35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
 36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
+37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -674,6 +675,26 @@ Classifies overhanging perimeter segments by physical tension geometry — **Str
   - Emits per-segment `dE * flow_multiplier`, dynamic acceleration transitions, and parameterized `;_OVERHANG_GEOM_FAN_START <pct>` / `;_OVERHANG_GEOM_FAN_END` markers consumed by `CoolingBuffer`.
 - Key files: `src/libslic3r/GCode/OverhangGeometry.{hpp,cpp}`, `src/libslic3r/GCode/ExtrusionProcessor.hpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/geometry-overhangs.md`.
 - Tests: `tests/libslic3r/test_overhang_geometry.cpp`, `tests/fff_print/test_overhang_geometry.cpp` (`[OverhangGeometry]`).
+
+---
+
+## 37. Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)
+
+Generalizes Feature #36 to **all outer-wall perimeter segments (`erExternalPerimeter` / `erOverhangPerimeter`) regardless of overhang percentage** — including `0%`-overhang fully supported arcs on circular bores and helical internal threads — preventing abrupt `12 → 200 mm/s` mid-circle speed jumps, Pressure Advance lag, and inward radial bowstringing (\(F \propto T / R\)) (100% inert and byte-identical when disabled):
+- **Settings (`Quality → Walls and surfaces`, `comAdvanced`; available globally, per-object, per-plate, per-modifier, and in height ranges):**
+  - `Enable geometry-aware outer walls` (`enable_outer_wall_geometry`, bool, default `false`)
+  - `Outer wall curve max radius` (`outer_wall_geometry_max_radius`, mm, default `25.0`, range `0.5–500`)
+  - Per-geometry profiles (`straight`, `convex`, `concave`):
+    - `outer_wall_<g>_speed` (`mm/s` or `%`, `0` = inherit; never speeds up an already-slowed overhang)
+    - `outer_wall_<g>_flow` (flow multiplier, `0` = inherit)
+    - `outer_wall_<g>_acceleration` (`mm/s²`, `0` = inherit)
+    - `outer_wall_<g>_fan_speed` (`%`, `-1` = inherit, `0–100` = exact fan %)
+- **Architecture & Precedence (`OverhangGeometry.{hpp,cpp}`, `ExtrusionProcessor.hpp`, `GCode.cpp`):**
+  - `classify_polyline_wall_geometry()` reuses orientation-invariant Menger curvature and probes the current layer's lazily cached boundary tree (`ExtrusionQualityEstimator::current_layer_boundaries(m_layer)`, built once per layer from `m_layer->lslices` only when enabled).
+  - Works independently of `enable_overhang_speed` and `enable_geometry_overhangs` (including on `0%`-overhang vertical bores and over rafts).
+  - Precedence with Feature #36: when a segment is both a curved outer wall and a Feature #36 overhang, Feature #36's overhang profile governs flow/fan (falling back to outer-wall profile for inherited fields) and the stricter (lower) cap wins for speed and acceleration, while non-overhanging `0%` arcs stay capped at the outer-wall profile speed instead of snapping back to `outer_wall_speed`.
+- Key files: `src/libslic3r/GCode/OverhangGeometry.{hpp,cpp}`, `src/libslic3r/GCode/ExtrusionProcessor.hpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/geometry-overhangs.md`.
+- Tests: `tests/libslic3r/test_overhang_geometry.cpp`, `tests/fff_print/test_overhang_geometry.cpp` (`[OverhangGeometry][OuterWallGeometry]`).
 
 ---
 

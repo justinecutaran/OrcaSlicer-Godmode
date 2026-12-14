@@ -38,4 +38,11 @@ When `enable_geometry_overhangs` is enabled, OrcaSlicer Godmode classifies every
 
 ## Configuration & backward compatibility
 
-All 16 options live in `PrintRegionGeometryOverhangConfig` (`PrintConfig.hpp/.cpp`, `Preset.cpp`, `PrintObject.cpp`, `Tab.cpp`, `ConfigManipulation.cpp`, `GUI_Factories.cpp`), exposed under **Quality → Overhangs** globally, per-object, per-plate, per-modifier, and in height ranges. All sub-options remain greyed out until `enable_geometry_overhangs` is enabled, and changing the 12 per-geometry speed/flow/acceleration/fan options invalidates only `psGCodeExport` for instant reslicing.
+All 16 overhang options live in `PrintRegionGeometryOverhangConfig` (`Quality → Overhangs`) and all 14 outer-wall options live in `PrintRegionGeometryOuterWallConfig` (`Quality → Walls and surfaces`), both exposed globally, per-object, per-plate, per-modifier, and in height ranges (`PrintConfig.hpp/.cpp`, `Preset.cpp`, `PrintObject.cpp`, `Tab.cpp`, `ConfigManipulation.cpp`, `GUI_Factories.cpp`).
+
+## Geometry-aware outer wall profiles (overhang-independent)
+
+`classify_polyline_wall_geometry()` reuses the exact Menger curvature + tension-pull signed-distance gradient against the **current layer's** lazily cached boundary tree (`ExtrusionQualityEstimator::current_layer_boundaries(m_layer)`, built once per layer from `m_layer->lslices` only when `enable_outer_wall_geometry` is true). It runs on `erExternalPerimeter` and `erOverhangPerimeter` even when `enable_overhang_speed` and `enable_geometry_overhangs` are disabled or the segment has `0%` overhang:
+
+- **Precedence with `enable_geometry_overhangs`:** On overhanging segments classified by Feature #36, Feature #36 governs flow and fan (falling back to the outer-wall profile when Feature #36 leaves a field inherited) while speed and acceleration enforce the stricter (lower) cap across both profiles. On `0%`-overhang supported arcs of the same bore or helical thread, the outer-wall profile caps speed/acceleration/flow/fan cleanly instead of jumping back to full `outer_wall_speed`.
+- Changing any of the per-geometry speed/flow/acceleration/fan options invalidates only `psGCodeExport` for instant reslicing.

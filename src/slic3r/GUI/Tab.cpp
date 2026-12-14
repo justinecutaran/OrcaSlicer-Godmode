@@ -3173,6 +3173,20 @@ void TabPrint::build()
         option.opt.is_code = true;
         option.opt.height = 15;
         optgroup->append_single_option_line(option, "quality_settings_wall_and_surfaces#small-area-flow-compensation");
+        optgroup->append_single_option_line("enable_outer_wall_geometry", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_geometry_max_radius", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_straight_speed", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_straight_flow", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_straight_acceleration", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_straight_fan_speed", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_convex_speed", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_convex_flow", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_convex_acceleration", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_convex_fan_speed", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_concave_speed", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_concave_flow", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_concave_acceleration", "quality_settings_wall_and_surfaces");
+        optgroup->append_single_option_line("outer_wall_concave_fan_speed", "quality_settings_wall_and_surfaces");
 
         optgroup = page->new_optgroup(L("Bridging"), L"param_bridge");
         optgroup->append_single_option_line("bridge_flow", "quality_settings_bridging#flow-ratio");

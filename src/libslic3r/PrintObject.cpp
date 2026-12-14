@@ -1998,7 +1998,21 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "overhang_concave_speed"
             || opt_key == "overhang_concave_flow"
             || opt_key == "overhang_concave_acceleration"
-            || opt_key == "overhang_concave_fan_speed") {
+            || opt_key == "overhang_concave_fan_speed"
+            || opt_key == "enable_outer_wall_geometry"
+            || opt_key == "outer_wall_geometry_max_radius"
+            || opt_key == "outer_wall_straight_speed"
+            || opt_key == "outer_wall_straight_flow"
+            || opt_key == "outer_wall_straight_acceleration"
+            || opt_key == "outer_wall_straight_fan_speed"
+            || opt_key == "outer_wall_convex_speed"
+            || opt_key == "outer_wall_convex_flow"
+            || opt_key == "outer_wall_convex_acceleration"
+            || opt_key == "outer_wall_convex_fan_speed"
+            || opt_key == "outer_wall_concave_speed"
+            || opt_key == "outer_wall_concave_flow"
+            || opt_key == "outer_wall_concave_acceleration"
+            || opt_key == "outer_wall_concave_fan_speed") {
             invalidated |= m_print->invalidate_step(psGCodeExport);
         } else if (
                opt_key == "flush_into_infill"

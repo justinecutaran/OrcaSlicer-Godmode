@@ -1661,10 +1661,30 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionInt,                  overhang_concave_fan_speed))
 )
 
+PRINT_CONFIG_CLASS_DERIVED_DEFINE(
+    PrintRegionGeometryOuterWallConfig,
+    (PrintRegionGeometryOverhangConfig),
+
+    ((ConfigOptionBool,                 enable_outer_wall_geometry))
+    ((ConfigOptionFloat,                outer_wall_geometry_max_radius))
+    ((ConfigOptionFloatOrPercent,       outer_wall_straight_speed))
+    ((ConfigOptionFloat,                outer_wall_straight_flow))
+    ((ConfigOptionFloat,                outer_wall_straight_acceleration))
+    ((ConfigOptionInt,                  outer_wall_straight_fan_speed))
+    ((ConfigOptionFloatOrPercent,       outer_wall_convex_speed))
+    ((ConfigOptionFloat,                outer_wall_convex_flow))
+    ((ConfigOptionFloat,                outer_wall_convex_acceleration))
+    ((ConfigOptionInt,                  outer_wall_convex_fan_speed))
+    ((ConfigOptionFloatOrPercent,       outer_wall_concave_speed))
+    ((ConfigOptionFloat,                outer_wall_concave_flow))
+    ((ConfigOptionFloat,                outer_wall_concave_acceleration))
+    ((ConfigOptionInt,                  outer_wall_concave_fan_speed))
+)
+
 // This object is mapped to Perl as Slic3r::Config::PrintRegion.
 PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     PrintRegionConfig,
-    (PrintRegionGeometryOverhangConfig),
+    (PrintRegionGeometryOuterWallConfig),
 
     ((ConfigOptionInts,  print_extruder_id))
     ((ConfigOptionStrings,  print_extruder_variant))

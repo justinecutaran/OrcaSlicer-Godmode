@@ -1450,6 +1450,16 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     })
         toggle_line(el, has_geometry_overhangs, -1, geom_overhang_reason);
 
+    const bool has_outer_wall_geometry = config->opt_bool("enable_outer_wall_geometry");
+    const wxString outer_wall_geom_reason = _L("Enable geometry-aware outer walls to edit this setting.");
+    for (const char *el : {
+        "outer_wall_geometry_max_radius",
+        "outer_wall_straight_speed", "outer_wall_straight_flow", "outer_wall_straight_acceleration", "outer_wall_straight_fan_speed",
+        "outer_wall_convex_speed", "outer_wall_convex_flow", "outer_wall_convex_acceleration", "outer_wall_convex_fan_speed",
+        "outer_wall_concave_speed", "outer_wall_concave_flow", "outer_wall_concave_acceleration", "outer_wall_concave_fan_speed"
+    })
+        toggle_line(el, has_outer_wall_geometry, -1, outer_wall_geom_reason);
+
     const bool has_tiered_bridges = config->opt_bool("enable_length_tiered_bridges");
     const wxString tiered_bridge_reason = _L("Enable length-tiered bridges to edit this setting.");
     for (const char *el : {

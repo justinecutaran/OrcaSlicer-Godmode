@@ -375,3 +375,96 @@ TEST_CASE("Forces Inner/Outer wall order selectively on concave overhang islands
     REQUIRE(concave_first_role == erPerimeter);
     REQUIRE((convex_first_role == erExternalPerimeter || convex_first_role == erOverhangPerimeter));
 }
+
+TEST_CASE("Outer wall geometry profiles apply on 0% overhang walls and obey Feature #36 precedence", "[OverhangGeometry][OuterWallGeometry]")
+{
+    // Pure vertical 0%-overhang hollow cylinder (outer R = 14 mm convex, inner bore R = 6 mm concave)
+    TriangleMesh vertical_tube = make_tapered_tube(35.0, 35.0, 0.0, 2.0, 14.0, 14.0, 6.0, 6.0, 48);
+    // Pure vertical 0%-overhang rectangular block (straight outer walls)
+    TriangleMesh straight_box  = make_cube(20.0, 20.0, 2.0);
+    straight_box.translate(Vec3f(70.f, 25.f, 0.f));
+
+    SECTION("Inert when enable_outer_wall_geometry is false") {
+        DynamicPrintConfig cfg_default = make_base_config();
+        DynamicPrintConfig cfg_populated = cfg_default;
+        cfg_populated.set_deserialize_strict("enable_outer_wall_geometry", "0");
+        cfg_populated.set_deserialize_strict("outer_wall_concave_speed", "19");
+        cfg_populated.set_deserialize_strict("outer_wall_concave_flow", "1.15");
+        cfg_populated.set_deserialize_strict("outer_wall_convex_speed", "47");
+        cfg_populated.set_deserialize_strict("outer_wall_straight_speed", "73");
+
+        const std::string g_def = Test::slice({vertical_tube, straight_box}, cfg_default);
+        const std::string g_pop = Test::slice({vertical_tube, straight_box}, cfg_populated);
+        REQUIRE(extract_executable_gcode(g_def) == extract_executable_gcode(g_pop));
+    }
+
+    SECTION("Applies distinct speed, flow, acceleration, and fan on 0% overhang Concave/Convex/Straight walls") {
+        DynamicPrintConfig cfg = make_base_config();
+        cfg.set_deserialize_strict("enable_overhang_speed", "0");
+        cfg.set_deserialize_strict("enable_geometry_overhangs", "0");
+        cfg.set_deserialize_strict("enable_outer_wall_geometry", "1");
+        cfg.set_deserialize_strict("outer_wall_geometry_max_radius", "25");
+        cfg.set_deserialize_strict("outer_wall_concave_speed", "19");
+        cfg.set_deserialize_strict("outer_wall_concave_flow", "1.15");
+        cfg.set_deserialize_strict("outer_wall_concave_acceleration", "900");
+        cfg.set_deserialize_strict("outer_wall_concave_fan_speed", "65");
+        cfg.set_deserialize_strict("outer_wall_convex_speed", "47");
+        cfg.set_deserialize_strict("outer_wall_convex_fan_speed", "85");
+        cfg.set_deserialize_strict("outer_wall_straight_speed", "73");
+
+        const std::string gcode = Test::slice({vertical_tube, straight_box}, cfg);
+        // 65% fan => S165, 85% fan => S216
+        const GCodeFeatureStats stats = inspect_gcode(
+            gcode,
+            19.0 * 60.0, // F1140 concave
+            47.0 * 60.0, // F2820 convex
+            73.0 * 60.0, // F4380 straight
+            900,         // concave accel
+            165,         // 65% fan
+            216          // 85% fan
+        );
+
+        REQUIRE_FALSE(stats.saw_leaked_marker);
+        REQUIRE(stats.saw_speed_concave);
+        REQUIRE(stats.saw_speed_convex);
+        REQUIRE(stats.saw_speed_straight);
+        REQUIRE(stats.saw_accel_concave);
+        REQUIRE(stats.saw_fan_concave);
+        REQUIRE(stats.saw_fan_convex);
+
+        // Flow ratio check on 0%-overhang concave bore
+        DynamicPrintConfig cfg_low = cfg;
+        cfg_low.set_deserialize_strict("outer_wall_concave_flow", "0.85");
+        const auto stats_low  = inspect_gcode(Test::slice({vertical_tube}, cfg_low),  19.0 * 60.0, 47.0 * 60.0, 73.0 * 60.0, 900, 165, 216);
+        const auto stats_high = inspect_gcode(Test::slice({vertical_tube}, cfg),      19.0 * 60.0, 47.0 * 60.0, 73.0 * 60.0, 900, 165, 216);
+        REQUIRE(stats_high.max_e_per_mm_at_concave_speed > stats_low.max_e_per_mm_at_concave_speed * 1.25);
+    }
+
+    SECTION("Precedence with Feature #36: overhang profile governs overhanging arcs, outer-wall profile caps 0% arcs") {
+        TriangleMesh overhanging_bore = make_tapered_tube(90.0, 35.0, 0.0, 2.4, 14.0, 14.0, 8.0, 4.0, 48);
+
+        DynamicPrintConfig cfg = make_base_config();
+        cfg.set_deserialize_strict("enable_geometry_overhangs", "1");
+        cfg.set_deserialize_strict("overhang_concave_speed", "11");
+        cfg.set_deserialize_strict("overhang_concave_acceleration", "700");
+        cfg.set_deserialize_strict("enable_outer_wall_geometry", "1");
+        cfg.set_deserialize_strict("outer_wall_concave_speed", "29");
+        cfg.set_deserialize_strict("outer_wall_concave_acceleration", "1400");
+
+        const std::string gcode = Test::slice({vertical_tube, overhanging_bore}, cfg);
+        // Check that BOTH overhang concave speed (11 mm/s -> F660, accel 700) AND supported concave speed (29 mm/s -> F1740) appear.
+        const GCodeFeatureStats stats = inspect_gcode(
+            gcode,
+            11.0 * 60.0, // F660 concave overhang (Feature #36 wins)
+            29.0 * 60.0, // F1740 supported 0%-overhang concave wall (FEAT-1 caps instead of jumping to 120 mm/s)
+            120.0 * 60.0,
+            700,
+            -1,
+            -1
+        );
+        REQUIRE_FALSE(stats.saw_leaked_marker);
+        REQUIRE(stats.saw_speed_concave);
+        REQUIRE(stats.saw_speed_convex); // here reused to check 29 mm/s (F1740)
+        REQUIRE(stats.saw_accel_concave);
+    }
+}

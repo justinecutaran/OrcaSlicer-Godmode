@@ -168,3 +168,63 @@ TEST_CASE("Detects concave overhang islands separately from convex islands", "[O
     REQUIRE(island_has_concave_overhang(upper_female, &lower_slices, 0.1, 25.0));
     REQUIRE_FALSE(island_has_concave_overhang(upper_male, &lower_slices, 0.1, 25.0));
 }
+
+TEST_CASE("Classifies outer-wall geometry independently of overhangs", "[OverhangGeometry][OuterWallGeometry]")
+{
+    // Current-layer vertical ring: outer radius 15 mm (convex), inner bore radius 8 mm (concave).
+    ExPolygon ring(make_circle_poly(0.0, 0.0, 15.0, 64, true));
+    ring.holes.push_back(make_circle_poly(0.0, 0.0, 8.0, 64, false));
+    const auto distancer = make_distancer({ring});
+
+    // External perimeter paths sit ~0.21 mm inside the solid boundary:
+    // - Outer contour perimeter at R = 14.79 mm -> Convex (both CCW and CW)
+    SECTION("Convex outer cylinder wall (invariant to reversal)") {
+        const auto pts_ccw = make_circle_loop_mm(0.0, 0.0, 14.79, 64, true);
+        const auto res_ccw = classify_polyline_wall_geometry(pts_ccw, distancer, 25.0);
+        REQUIRE(res_ccw.size() == pts_ccw.size());
+        for (OverhangGeometryType t : res_ccw)
+            REQUIRE(t == OverhangGeometryType::Convex);
+
+        std::vector<Vec2d> pts_cw(pts_ccw.rbegin(), pts_ccw.rend());
+        const auto res_cw = classify_polyline_wall_geometry(pts_cw, distancer, 25.0);
+        for (OverhangGeometryType t : res_cw)
+            REQUIRE(t == OverhangGeometryType::Convex);
+    }
+
+    // - Inner bore perimeter at R = 8.21 mm -> Concave (both CW and CCW)
+    SECTION("Concave internal bore wall (invariant to reversal)") {
+        const auto pts_cw = make_circle_loop_mm(0.0, 0.0, 8.21, 64, false);
+        const auto res_cw = classify_polyline_wall_geometry(pts_cw, distancer, 25.0);
+        REQUIRE(res_cw.size() == pts_cw.size());
+        for (OverhangGeometryType t : res_cw)
+            REQUIRE(t == OverhangGeometryType::Concave);
+
+        std::vector<Vec2d> pts_ccw(pts_cw.rbegin(), pts_cw.rend());
+        const auto res_ccw = classify_polyline_wall_geometry(pts_ccw, distancer, 25.0);
+        for (OverhangGeometryType t : res_ccw)
+            REQUIRE(t == OverhangGeometryType::Concave);
+    }
+
+    // - Straight wall inset from rectangle -> Straight
+    SECTION("Straight outer wall and max_radius_mm cutoff") {
+        Polygon rect({
+            Point(scaled<coord_t>(0.0),  scaled<coord_t>(0.0)),
+            Point(scaled<coord_t>(20.0), scaled<coord_t>(0.0)),
+            Point(scaled<coord_t>(20.0), scaled<coord_t>(10.0)),
+            Point(scaled<coord_t>(0.0),  scaled<coord_t>(10.0)),
+        });
+        const auto rect_distancer = make_distancer({ExPolygon(rect)});
+        const std::vector<Vec2d> straight_pts = {{1.0, 9.79}, {6.0, 9.79}, {12.0, 9.79}, {19.0, 9.79}};
+        const auto res_straight = classify_polyline_wall_geometry(straight_pts, rect_distancer, 25.0);
+        for (OverhangGeometryType t : res_straight)
+            REQUIRE(t == OverhangGeometryType::Straight);
+
+        // Tight max_radius_mm = 10.0 classifies R = 14.79 mm outer cylinder as Straight, but R = 8.21 mm bore as Concave.
+        const auto outer_pts = make_circle_loop_mm(0.0, 0.0, 14.79, 64, true);
+        const auto inner_pts = make_circle_loop_mm(0.0, 0.0, 8.21, 64, false);
+        for (OverhangGeometryType t : classify_polyline_wall_geometry(outer_pts, distancer, 10.0))
+            REQUIRE(t == OverhangGeometryType::Straight);
+        for (OverhangGeometryType t : classify_polyline_wall_geometry(inner_pts, distancer, 10.0))
+            REQUIRE(t == OverhangGeometryType::Concave);
+    }
+}

@@ -60,6 +60,16 @@ std::vector<OverhangGeometryType> classify_polyline_overhang_geometry(
     double                                       min_overhang_pct,
     double                                       max_radius_mm);
 
+// Classify every segment i (from points[i] to points[i + 1]) of an outer-wall polyline
+// into Straight / Convex / Concave regardless of overhang percentage, using Menger
+// circumcircle curvature and the signed-distance gradient of the current layer's boundaries.
+// Returns a vector of size points.size() where index i stores segment i's classification
+// (and the final endpoint copies the last segment's classification).
+std::vector<OverhangGeometryType> classify_polyline_wall_geometry(
+    const std::vector<Vec2d>                    &points_mm,
+    const AABBTreeLines::LinesDistancer<Linef3> &curr_boundaries,
+    double                                       max_radius_mm);
+
 // Returns true if any overhanging boundary arc (contour or hole) of `island` curves
 // concavely (inward pull directed away from `lower_slices` into empty air) with
 // overhang >= `min_overhang_mm` and radius <= `max_radius_mm`.

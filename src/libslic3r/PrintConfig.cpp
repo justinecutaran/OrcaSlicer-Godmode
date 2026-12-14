@@ -2520,6 +2520,144 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(-1));
 
+    // Geometry-Aware Outer Wall Profiles (Straight / Convex / Concave — independent of overhangs)
+    def = this->add("enable_outer_wall_geometry", coBool);
+    def->label = L("Enable geometry-aware outer walls");
+    def->category = L("Quality");
+    def->tooltip = L("Classify outer-wall perimeter segments into Straight, Convex (outward curves), and Concave (inward bores, internal threads, recesses) regardless of overhang percentage, preventing abrupt speed jumps and inward radial bowstringing on supported circular bores and threads.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("outer_wall_geometry_max_radius", coFloat);
+    def->label = L("Outer wall curve max radius");
+    def->category = L("Quality");
+    def->tooltip = L("Outer-wall arcs with curvature radius at or below this threshold are classified as Convex or Concave. Larger-radius gentle curves are treated as Straight.");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 500.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(25.));
+
+    // Straight outer wall profile
+    def = this->add("outer_wall_straight_speed", coFloatOrPercent);
+    def->label = L("Straight outer wall speed");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum printing speed for straight outer walls (mm/s, or % of outer wall speed). Set to 0 to inherit standard outer wall speed.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("outer_wall_straight_flow", coFloat);
+    def->label = L("Straight outer wall flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Flow multiplier for straight outer walls (e.g. 1.0 = 100%). Set to 0 to inherit standard flow.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_straight_acceleration", coFloat);
+    def->label = L("Straight outer wall acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration cap for straight outer walls. Set to 0 to inherit outer wall acceleration.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 50000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_straight_fan_speed", coInt);
+    def->label = L("Straight outer wall fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for straight outer walls. Set to -1 to inherit.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    // Convex outer wall profile
+    def = this->add("outer_wall_convex_speed", coFloatOrPercent);
+    def->label = L("Convex outer wall speed");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum printing speed for convex (outward-curving) outer walls such as cylinders and external threads (mm/s, or % of outer wall speed). Set to 0 to inherit.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("outer_wall_convex_flow", coFloat);
+    def->label = L("Convex outer wall flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Flow multiplier for convex outer walls (e.g. 1.0 = 100%). Set to 0 to inherit.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_convex_acceleration", coFloat);
+    def->label = L("Convex outer wall acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration cap for convex outer walls. Set to 0 to inherit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 50000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_convex_fan_speed", coInt);
+    def->label = L("Convex outer wall fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for convex outer walls. Set to -1 to inherit.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    // Concave outer wall profile
+    def = this->add("outer_wall_concave_speed", coFloatOrPercent);
+    def->label = L("Concave outer wall speed");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum printing speed for concave (inward-curving) outer walls such as circular bores and female threads, even on 0% overhang supported arcs (mm/s, or % of outer wall speed). Prevents abrupt speed jumps and inward bowstringing. Set to 0 to inherit.");
+    def->sidetext = L("mm/s or %");
+    def->min = 0.;
+    def->max = 1000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloatOrPercent(0., false));
+
+    def = this->add("outer_wall_concave_flow", coFloat);
+    def->label = L("Concave outer wall flow ratio");
+    def->category = L("Quality");
+    def->tooltip = L("Flow multiplier for concave outer walls (e.g. 1.05 = 105%). Set to 0 to inherit.");
+    def->min = 0.;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_concave_acceleration", coFloat);
+    def->label = L("Concave outer wall acceleration");
+    def->category = L("Quality");
+    def->tooltip = L("Acceleration cap for concave outer walls to minimize radial pull and pressure-advance lag in tight bores. Set to 0 to inherit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0.;
+    def->max = 50000.;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.));
+
+    def = this->add("outer_wall_concave_fan_speed", coInt);
+    def->label = L("Concave outer wall fan speed");
+    def->category = L("Quality");
+    def->tooltip = L("Part cooling fan percentage (0-100%) for concave outer walls. Set to -1 to inherit.");
+    def->sidetext = L("%");
+    def->min = -1;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
     def = this->add("enable_overhang_speed", coBools);
     def->label = L("Slow down for overhangs");
     def->category = L("Speed");
@@ -14225,7 +14363,7 @@ std::map<std::string, std::string> validate(const FullPrintConfig &cfg, bool und
 #define PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION(r, data, CLASS_NAME) Slic3r::CLASS_NAME::initialize_cache();
 #define PRINT_CONFIG_CACHE_INITIALIZE(CLASSES_SEQ)     BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_DEFINITION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))     int print_config_static_initializer() {         /* For some reason it's important this function doesn't get optimized out, so this should work. */         static volatile int ret = 1;         BOOST_PP_SEQ_FOR_EACH(PRINT_CONFIG_CACHE_ELEMENT_INITIALIZATION, _, BOOST_PP_TUPLE_TO_SEQ(CLASSES_SEQ))         return ret;     }
 PRINT_CONFIG_CACHE_INITIALIZE((
-    PrintObjectConfig, PrintRegionBridgeTierConfig, PrintRegionGeometryOverhangConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
+    PrintObjectConfig, PrintRegionBridgeTierConfig, PrintRegionGeometryOverhangConfig, PrintRegionGeometryOuterWallConfig, PrintRegionConfig, MachineEnvelopeConfig, GCodeConfig, PrintConfig, FullPrintConfig,
     SLAMaterialConfig, SLAPrintConfig, SLAPrintObjectConfig, SLAPrinterConfig, SLAFullPrintConfig))
 static int print_config_static_initialized = print_config_static_initializer();
 

@@ -10559,15 +10559,25 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     bool path_overhang_fan_active = false;
     std::vector<ProcessedPoint> new_points {};
 
-    const bool use_geometry_overhangs = m_config.enable_geometry_overhangs.value && is_perimeter(path.role());
+    const bool use_geometry_overhangs  = m_config.enable_geometry_overhangs.value && is_perimeter(path.role());
+    const bool use_outer_wall_geometry = m_config.enable_outer_wall_geometry.value &&
+        (path.role() == erExternalPerimeter || path.role() == erOverhangPerimeter);
     const bool need_overhang_detection = NOZZLE_CONFIG(enable_overhang_speed) ||
         (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers) ||
         use_geometry_overhangs;
 
-    if (need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() && !is_tiered_bridge &&
-        (is_bridge(path.role()) || is_perimeter(path.role()))) {
+    const bool run_overhang_block = need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
+        !is_tiered_bridge && (is_bridge(path.role()) || is_perimeter(path.role()));
+    const bool run_outer_wall_geom_block = use_outer_wall_geometry && !path_on_first_layer && !is_tiered_bridge;
+
+    if (run_overhang_block || run_outer_wall_geom_block) {
+        float fan_overlap_threshold = -1.f;
+        OverhangGeometryConfig geom_cfg;
+        double ref_speed = speed;
+
+        if (run_overhang_block) {
             bool is_external = is_external_perimeter(path.role());
-            double ref_speed   = is_external ? NOZZLE_CONFIG(outer_wall_speed) : NOZZLE_CONFIG(inner_wall_speed);
+            ref_speed        = is_external ? NOZZLE_CONFIG(outer_wall_speed) : NOZZLE_CONFIG(inner_wall_speed);
             if (ref_speed == 0)
                 ref_speed = FILAMENT_CONFIG(filament_max_volumetric_speed) / _mm3_per_mm;
 
@@ -10577,17 +10587,15 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             if (sloped) {
                 ref_speed = std::min(ref_speed, m_config.scarf_joint_speed.get_abs_value(ref_speed));
             }
-            
-            ConfigOptionPercents         overhang_overlap_levels({90, 75, 50, 25, 13, 0});
+
+            ConfigOptionPercents overhang_overlap_levels({90, 75, 50, 25, 13, 0});
 
             // ORCA: Lets the path be split where the overhang fan switches, not only where the speed changes.
             // Bridges and overhang perimeters are cooled regardless of overlap.
-            float fan_overlap_threshold = -1.f;
             if (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers && path.role() != erBridgeInfill &&
                 path.role() != erOverhangPerimeter)
                 fan_overlap_threshold = overhang_fan_overlap_threshold(FILAMENT_CONFIG(overhang_fan_threshold));
 
-            OverhangGeometryConfig geom_cfg;
             float split_overlap_threshold = fan_overlap_threshold;
             if (use_geometry_overhangs) {
                 geom_cfg.enabled          = true;
@@ -10703,25 +10711,114 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         point.fan_speed = std::clamp(prof.fan_speed, 0, 100);
                 }
             }
+        } else if (path.polyline.points.size() >= 2) {
+            new_points.reserve(path.polyline.points.size());
+            for (const Point3 &pt : path.polyline.points)
+                new_points.push_back({pt, float(speed), 1.0f});
+        }
 
-            requires_segmented_extrusion = std::any_of(new_points.begin(), new_points.end(),
-                [speed, acceleration_i](const ProcessedPoint &point) {
-                    return fabs(double(point.speed) - speed) > 1.0 ||
-                           fabs(double(point.flow_multiplier) - 1.0) > 1e-4 ||
-                           (point.acceleration > 0 && point.acceleration != acceleration_i) ||
-                           point.fan_speed >= 0;
-                }); // Ignore small speed variations (under 1mm/sec)
-            if (FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers && fan_overlap_threshold >= 0.f &&
-                !new_points.empty()) {
-                path_overhang_fan_active = new_points.front().overlap <= fan_overlap_threshold;
-                // An overhang-fan state change needs separate extrusion moves so the cooling buffer can insert
-                // the corresponding fan command between them.
-                requires_segmented_extrusion = requires_segmented_extrusion ||
-                    std::adjacent_find(new_points.begin(), new_points.end(), [fan_overlap_threshold](const ProcessedPoint &previous,
-                                                                                                      const ProcessedPoint &current) {
-                        return (previous.overlap <= fan_overlap_threshold) != (current.overlap <= fan_overlap_threshold);
-                    }) != new_points.end();
+        if (run_outer_wall_geom_block && new_points.size() >= 2 && m_layer != nullptr) {
+            const auto &curr_boundaries = m_extrusion_quality_estimator.current_layer_boundaries(m_layer);
+            if (!curr_boundaries.get_lines().empty()) {
+                OverhangGeometryConfig wall_cfg;
+                wall_cfg.enabled       = true;
+                wall_cfg.max_radius_mm = m_config.outer_wall_geometry_max_radius.value;
+                wall_cfg.straight = {
+                    m_config.outer_wall_straight_speed.value,
+                    m_config.outer_wall_straight_speed.percent,
+                    m_config.outer_wall_straight_flow.value,
+                    m_config.outer_wall_straight_acceleration.value,
+                    m_config.outer_wall_straight_fan_speed.value
+                };
+                wall_cfg.convex = {
+                    m_config.outer_wall_convex_speed.value,
+                    m_config.outer_wall_convex_speed.percent,
+                    m_config.outer_wall_convex_flow.value,
+                    m_config.outer_wall_convex_acceleration.value,
+                    m_config.outer_wall_convex_fan_speed.value
+                };
+                wall_cfg.concave = {
+                    m_config.outer_wall_concave_speed.value,
+                    m_config.outer_wall_concave_speed.percent,
+                    m_config.outer_wall_concave_flow.value,
+                    m_config.outer_wall_concave_acceleration.value,
+                    m_config.outer_wall_concave_fan_speed.value
+                };
+
+                std::vector<Vec2d> pts_mm;
+                pts_mm.reserve(new_points.size());
+                for (const ProcessedPoint &pt : new_points)
+                    pts_mm.emplace_back(unscale<double>(pt.p.x()), unscale<double>(pt.p.y()));
+
+                const std::vector<OverhangGeometryType> wall_types =
+                    classify_polyline_wall_geometry(pts_mm, curr_boundaries, wall_cfg.max_radius_mm);
+
+                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && m_config.bridge_flow.value > EPSILON)
+                    ? m_config.bridge_flow.value
+                    : 1.0;
+                const bool has_default_accel = m_config.default_acceleration.get_at(nozzle) > 0;
+
+                for (size_t i = 0; i < new_points.size() && i < wall_types.size(); ++i) {
+                    ProcessedPoint &point = new_points[i];
+                    const OverhangGeometryProfile &wprof = wall_cfg.profile_for(wall_types[i]);
+                    const bool has_ovh_geom = use_geometry_overhangs && point.geom_type != OverhangGeometryType::None;
+                    const OverhangGeometryProfile *oprof = has_ovh_geom ? &geom_cfg.profile_for(point.geom_type) : nullptr;
+
+                    // Flow: overhang geometry profile takes precedence; inherit falls back to outer wall profile.
+                    double flow_mult = double(point.flow_multiplier);
+                    if ((!has_ovh_geom || oprof->flow_ratio <= EPSILON) && wprof.flow_ratio > EPSILON) {
+                        flow_mult = wprof.flow_ratio / bridge_flow_undiv;
+                        point.flow_multiplier = float(flow_mult);
+                    }
+
+                    // Speed: cap at outer-wall profile speed (never speeding up an already-slowed overhang,
+                    // and taking the stricter cap if both overhang-geometry and outer-wall profiles specify a speed).
+                    if (wprof.speed_value > EPSILON) {
+                        double wall_speed = wprof.speed_is_percent
+                            ? (speed * (wprof.speed_value / 100.0))
+                            : std::min(wprof.speed_value, speed);
+                        if (effective_cap_mvs > 0.0 && _mm3_per_mm * flow_mult > EPSILON)
+                            wall_speed = std::min(wall_speed, effective_cap_mvs / (_mm3_per_mm * flow_mult));
+                        wall_speed = std::max(1.0, wall_speed);
+                        point.speed = float(std::min<double>(point.speed, wall_speed));
+                    } else if (effective_cap_mvs > 0.0 && flow_mult > 1.0 && _mm3_per_mm * flow_mult > EPSILON) {
+                        point.speed = float(std::max(1.0, std::min<double>(point.speed, effective_cap_mvs / (_mm3_per_mm * flow_mult))));
+                    }
+
+                    // Acceleration: enforce stricter (lower) cap when both apply.
+                    if (has_default_accel && wprof.acceleration > EPSILON) {
+                        const unsigned int wall_accel = (unsigned int)floor(wprof.acceleration + 0.5);
+                        if (point.acceleration == 0)
+                            point.acceleration = wall_accel;
+                        else
+                            point.acceleration = std::min(point.acceleration, wall_accel);
+                    }
+
+                    // Fan: overhang geometry profile takes precedence; inherit falls back to outer wall profile.
+                    if (point.fan_speed < 0 && wprof.fan_speed >= 0)
+                        point.fan_speed = std::clamp(wprof.fan_speed, 0, 100);
+                }
             }
+        }
+
+        requires_segmented_extrusion = std::any_of(new_points.begin(), new_points.end(),
+            [speed, acceleration_i](const ProcessedPoint &point) {
+                return fabs(double(point.speed) - speed) > 1.0 ||
+                       fabs(double(point.flow_multiplier) - 1.0) > 1e-4 ||
+                       (point.acceleration > 0 && point.acceleration != acceleration_i) ||
+                       point.fan_speed >= 0;
+            }); // Ignore small speed variations (under 1mm/sec)
+        if (run_overhang_block && FILAMENT_CONFIG(enable_overhang_bridge_fan) && m_enable_cooling_markers &&
+            fan_overlap_threshold >= 0.f && !new_points.empty()) {
+            path_overhang_fan_active = new_points.front().overlap <= fan_overlap_threshold;
+            // An overhang-fan state change needs separate extrusion moves so the cooling buffer can insert
+            // the corresponding fan command between them.
+            requires_segmented_extrusion = requires_segmented_extrusion ||
+                std::adjacent_find(new_points.begin(), new_points.end(), [fan_overlap_threshold](const ProcessedPoint &previous,
+                                                                                                  const ProcessedPoint &current) {
+                    return (previous.overlap <= fan_overlap_threshold) != (current.overlap <= fan_overlap_threshold);
+                }) != new_points.end();
+        }
     }
 
     double F = speed * 60;  // convert mm/sec to mm/min

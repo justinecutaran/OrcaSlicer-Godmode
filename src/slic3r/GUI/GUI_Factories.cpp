@@ -154,6 +154,7 @@ std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATE
        {"bridge_density", "", 1},
        {"bridge_print_together", "", 1},
        {"enable_geometry_overhangs", "", 1},
+       {"enable_outer_wall_geometry", "", 1},
        {"ironing_expansion", "", 14},
        {"zaa_enabled", "", 1},
        {"zaa_minimize_perimeter_height", "", 2},

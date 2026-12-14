@@ -207,6 +207,43 @@ std::vector<OverhangGeometryType> classify_polyline_overhang_geometry(
     return result;
 }
 
+std::vector<OverhangGeometryType> classify_polyline_wall_geometry(
+    const std::vector<Vec2d>                    &points_mm,
+    const AABBTreeLines::LinesDistancer<Linef3> &curr_boundaries,
+    double                                       max_radius_mm)
+{
+    const size_t n = points_mm.size();
+    if (n < 2)
+        return std::vector<OverhangGeometryType>(n, OverhangGeometryType::Straight);
+
+    const size_t seg_count = n - 1;
+    std::vector<double> seg_lens(seg_count, 0.0);
+    double total_len = 0.0;
+    for (size_t i = 0; i < seg_count; ++i) {
+        seg_lens[i] = (points_mm[i + 1] - points_mm[i]).norm();
+        total_len += seg_lens[i];
+    }
+
+    const bool   looped      = (points_mm.front() - points_mm.back()).squaredNorm() < 1e-10;
+    const double min_kappa   = 1.0 / std::max(max_radius_mm, 0.5);
+    const double half_window = std::min(1.5, 0.25 * total_len);
+    const bool   has_bounds  = !curr_boundaries.get_lines().empty();
+
+    std::vector<OverhangGeometryType> result(n, OverhangGeometryType::Straight);
+    if (!has_bounds || total_len < 0.2 || half_window < 1e-3)
+        return result;
+
+    for (size_t i = 0; i < seg_count; ++i) {
+        const Vec2d p_mid   = 0.5 * (points_mm[i] + points_mm[i + 1]);
+        const Vec2d p_back  = walk_from_midpoint(points_mm, seg_lens, i, looped, -1, half_window);
+        const Vec2d p_front = walk_from_midpoint(points_mm, seg_lens, i, looped, +1, half_window);
+        result[i] = classify_arc_point(p_back, p_mid, p_front, curr_boundaries, min_kappa);
+    }
+
+    result.back() = result[seg_count - 1];
+    return result;
+}
+
 bool island_has_concave_overhang(
     const ExPolygon  &island,
     const ExPolygons *lower_slices,

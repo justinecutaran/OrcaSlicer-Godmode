@@ -503,6 +503,8 @@ class ExtrusionQualityEstimator
     std::unordered_map<const PrintObject*, const Layer*>                      last_prepared_layers;
     std::vector<PrecomputedOverhangLayer>                                     precomputed_layers;
     const PrintObject                                                        *current_object;
+    const Layer                                                              *cached_curr_layer{nullptr};
+    std::shared_ptr<const Boundaries>                                         cached_curr_boundaries;
 
     const PrecomputedOverhangLayer *precomputed_for(const PrintObject *object) const
     {
@@ -522,6 +524,18 @@ public:
 
     // Takes the data computed ahead for the layer about to be generated, replacing the previous layer's.
     void set_precomputed_layers(std::vector<PrecomputedOverhangLayer> &&layers) { precomputed_layers = std::move(layers); }
+
+    // Lazily builds and caches the current layer's unscaled boundary AABB tree (for outer-wall geometry profiles).
+    const Boundaries &current_layer_boundaries(const Layer *layer)
+    {
+        if (layer == nullptr || layer->lslices.empty())
+            return or_empty<Boundaries>(nullptr);
+        if (cached_curr_layer != layer || !cached_curr_boundaries) {
+            cached_curr_layer      = layer;
+            cached_curr_boundaries = std::make_shared<const Boundaries>(to_unscaled_linesf3(layer->lslices));
+        }
+        return *cached_curr_boundaries;
+    }
 
     // Measures the layer against the layer prepared before it.
     void prepare_for_new_layer(const PrintObject * obj, const Layer *layer)

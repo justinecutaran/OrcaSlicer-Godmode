@@ -69,6 +69,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   34. [Per-Island Support Type & Geometry Overrides (Mixed Normal + Tree Zones)](#34-per-island-support-type--geometry-overrides-mixed-normal--tree-zones)
   35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
   36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
+  37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
 
 ---
 
@@ -687,6 +688,20 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 #### Practical Tips for Internal Threads
 - Because `overhang_<g>_flow` automatically un-applies `bridge_flow` on overhanging perimeters, you can keep aggressive low-flow straight-bridge settings from Bayesian calibration without starving curved overhangs.
 - Changing any of the 12 per-geometry speed/flow/acceleration/fan parameters only invalidates G-code export (`psGCodeExport`), so reslicing to inspect speeds and fan commands in Preview is instantaneous.
+
+*(Full design doc: [`docs/HLSD/geometry-overhangs.md`](HLSD/geometry-overhangs.md))*
+
+---
+
+### 37. Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)
+
+**Problem solved:** On helical internal threads and tight circular bores, every horizontal layer contains both an overhanging arc (slowed to e.g. `12 mm/s` by Feature #36) and a fully supported `0%`-overhang vertical arc. In standard slicing, the nozzle abruptly snaps from `12 → 200 mm/s` mid-circle the instant filament appears underneath, causing Pressure Advance / extruder lag and inward radial bowstringing even on `0%`-overhang walls.
+
+#### How to use
+1. Open **Quality → Walls and surfaces** (global Process, per-object, per-plate, per-modifier, or height range) and check **`Enable geometry-aware outer walls`** (`enable_outer_wall_geometry`).
+2. Set **`Outer wall curve max radius`** (`outer_wall_geometry_max_radius`, default `25 mm`) to control which arc radii classify as **Convex** / **Concave** vs **Straight**.
+3. Configure independent speed, flow, acceleration, and fan profiles for **Straight**, **Convex**, and **Concave** outer walls (`outer_wall_<g>_speed`, `outer_wall_<g>_flow`, `outer_wall_<g>_acceleration`, `outer_wall_<g>_fan_speed`; `0` / `-1` = inherit).
+4. **Combined with Feature #36:** Overhanging concave arcs use the overhang profile (and the stricter speed/acceleration cap when both specify overrides), while the `0%`-overhang supported half of the same bore stays smoothly capped at your Concave outer-wall speed instead of jumping to full outer-wall speed.
 
 *(Full design doc: [`docs/HLSD/geometry-overhangs.md`](HLSD/geometry-overhangs.md))*
 
