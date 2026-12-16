@@ -16,6 +16,7 @@
 #include "Search.hpp"
 #include "OG_CustomCtrl.hpp"
 #include "StartSequenceStudioDialog.hpp"
+#include "BedTypeProfilesDialog.hpp"
 
 #include "libslic3r/Config.hpp"
 #include <boost/any.hpp>
@@ -4400,6 +4401,16 @@ void TabPrintModel::update_model_config()
                     replace(m_all_keys.begin(), m_all_keys.end(), std::string("other_layers_print_sequence"), std::string("other_layers_sequence_choice"));
                     m_config->set_key_value("other_layers_sequence_choice", new ConfigOptionEnum<LayerSeq>(flsCustomize));
                 }
+                // BUG-1 fix: reset plate hardware keys not in m_parent_tab->m_config so stale
+                // values from a previous plate or project never leak into the UI.
+                if (!plate_config.has("plate_bed_temp_initial_layer"))
+                    m_config->set_key_value("plate_bed_temp_initial_layer", new ConfigOptionInt(0));
+                if (!plate_config.has("plate_bed_temp_initial_layers"))
+                    m_config->set_key_value("plate_bed_temp_initial_layers", new ConfigOptionInt(1));
+                if (!plate_config.has("plate_bed_temp"))
+                    m_config->set_key_value("plate_bed_temp", new ConfigOptionInt(0));
+                if (!plate_config.has("plate_z_offset"))
+                    m_config->set_key_value("plate_z_offset", new ConfigOptionFloat(0.0));
                 notify_changed(plate_item.first);
             }
         }
@@ -4718,6 +4729,7 @@ void TabPrintPlate::update_model_config()
 {
     TabPrintModel::update_model_config();
     refresh_plate_hardware_presets();
+    refresh_plate_z_summary();
 }
 
 void TabPrintPlate::create_plate_hardware_preset_bar()
@@ -4725,6 +4737,7 @@ void TabPrintPlate::create_plate_hardware_preset_bar()
     m_plate_preset_panel = new wxPanel(this, wxID_ANY);
     m_plate_preset_panel->SetBackgroundColour(GetBackgroundColour());
 
+    auto* outer_sizer = new wxBoxSizer(wxVERTICAL);
     auto* sizer = new wxBoxSizer(wxHORIZONTAL);
 
     m_plate_preset_label = new ::Label(m_plate_preset_panel, _L("Plate profile:"));
@@ -4747,7 +4760,13 @@ void TabPrintPlate::create_plate_hardware_preset_bar()
     sizer->Add(m_plate_preset_combo, 1, wxALIGN_CENTER_VERTICAL);
     sizer->Add(m_plate_preset_save_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
     sizer->Add(m_plate_preset_delete_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
-    m_plate_preset_panel->SetSizer(sizer);
+
+    m_plate_z_summary_label = new wxStaticText(m_plate_preset_panel, wxID_ANY, wxEmptyString);
+    m_plate_z_summary_label->SetFont(Label::Body_12);
+
+    outer_sizer->Add(sizer, 0, wxEXPAND);
+    outer_sizer->Add(m_plate_z_summary_label, 0, wxEXPAND | wxTOP, FromDIP(4));
+    m_plate_preset_panel->SetSizer(outer_sizer);
 
     m_plate_preset_combo->Bind(wxEVT_COMBOBOX, [this](wxCommandEvent&) {
         if (m_updating_plate_preset_ui)
@@ -4767,8 +4786,41 @@ void TabPrintPlate::create_plate_hardware_preset_bar()
     wxGetApp().UpdateDarkUI(m_plate_preset_panel);
     wxGetApp().UpdateDarkUI(m_plate_preset_label);
     wxGetApp().UpdateDarkUI(m_plate_preset_combo);
+    wxGetApp().UpdateDarkUI(m_plate_z_summary_label);
 
     refresh_plate_hardware_presets();
+    refresh_plate_z_summary();
+}
+
+void TabPrintPlate::refresh_plate_z_summary()
+{
+    if (!m_plate_z_summary_label || !m_preset_bundle)
+        return;
+
+    const DynamicPrintConfig full_cfg = m_preset_bundle->full_config();
+    BedType active_bt = full_cfg.has("curr_bed_type") ? full_cfg.opt_enum<BedType>("curr_bed_type") : btPEI;
+    bool plate_explicit_bt = false;
+    bool has_plate_z = false;
+    double plate_z = 0.0;
+
+    if (!m_object_configs.empty()) {
+        if (auto *plate = dynamic_cast<PartPlate *>(m_object_configs.begin()->first)) {
+            if (plate->get_bed_type() != btDefault) {
+                active_bt = plate->get_bed_type();
+                plate_explicit_bt = true;
+            }
+            if (plate->config() && plate->config()->has("plate_z_offset")) {
+                plate_z = plate->config()->opt_float("plate_z_offset");
+                has_plate_z = std::abs(plate_z) > EPSILON;
+            }
+        }
+    }
+
+    const std::string summary = format_bed_type_z_summary(full_cfg, active_bt, plate_explicit_bt, plate_z, has_plate_z);
+    m_plate_z_summary_label->SetLabel(from_u8(summary));
+    m_plate_z_summary_label->SetToolTip(from_u8(summary));
+    if (m_plate_preset_panel)
+        m_plate_preset_panel->Layout();
 }
 
 void TabPrintPlate::refresh_plate_hardware_presets()
@@ -5010,11 +5062,19 @@ void TabPrintPlate::on_value_change(const std::string& opt_key, const boost::any
             }
             if (k == "plate_bed_temp_initial_layer" || k == "plate_bed_temp_initial_layers" || k == "plate_bed_temp") {
                 int val = m_config->opt_int(k);
-                plate->config()->set_key_value(k, new ConfigOptionInt(val));
+                const int def_val = (k == "plate_bed_temp_initial_layers") ? 1 : 0;
+                if (val == def_val)
+                    plate->config()->erase(k);
+                else
+                    plate->config()->set_key_value(k, new ConfigOptionInt(val));
             }
             if (k == "plate_z_offset") {
                 float z_off = m_config->opt_float("plate_z_offset");
-                plate->config()->set_key_value("plate_z_offset", new ConfigOptionFloat(z_off));
+                if (std::abs(z_off) <= EPSILON)
+                    plate->config()->erase("plate_z_offset");
+                else
+                    plate->config()->set_key_value("plate_z_offset", new ConfigOptionFloat(z_off));
+                refresh_plate_z_summary();
             }
             if (k == "print_sequence") {
                 print_seq = m_config->opt_enum<PrintSequence>("print_sequence");
@@ -6796,6 +6856,11 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("support_multi_bed_types", "printer_basic_information_printable_space#support-multi-bed-types");
         optgroup->append_single_option_line("best_object_pos", "printer_basic_information_printable_space#best-object-position");
         optgroup->append_single_option_line("z_offset", "printer_basic_information_printable_space#z-offset");
+        {
+            Line line(L("Bed plate Z-offset profiles"), L("Configure persistent Z-offset and thermal profiles per physical Bed Type (and custom aftermarket plates) for this printer."));
+            line.append_widget([this](wxWindow *parent) { return create_bed_type_profiles_widget(parent); });
+            optgroup->append_line(std::move(line));
+        }
         optgroup->append_single_option_line("printer_shrinkage_compensation_x", "printer_basic_information_printable_space#x-axis-shrinkage");
         optgroup->append_single_option_line("printer_shrinkage_compensation_y", "printer_basic_information_printable_space#y-axis-shrinkage");
         optgroup->append_single_option_line("preferred_orientation", "printer_basic_information_printable_space#preferred-orientation");
@@ -10015,6 +10080,43 @@ void TabPrinter::set_extruder_volume_type(int extruder_id, NozzleVolumeType type
 }
 
 // Return a callback to create a TabPrinter widget to edit bed shape
+wxSizer* TabPrinter::create_bed_type_profiles_widget(wxWindow* parent)
+{
+    Button* btn = new Button(parent, _(L("Configure")) + " " + dots);
+    btn->SetStyle(ButtonStyle::Regular, ButtonType::Parameter);
+
+    auto sizer = new wxBoxSizer(wxHORIZONTAL);
+    sizer->Add(btn, 0, wxALIGN_CENTER_VERTICAL);
+
+    btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (!m_preset_bundle)
+            return;
+        Plater* plater = wxGetApp().plater();
+        const DynamicPrintConfig full_cfg = m_preset_bundle->full_config();
+        std::vector<BedType> supported_bts;
+        BedType active_bt = full_cfg.has("curr_bed_type") ? full_cfg.opt_enum<BedType>("curr_bed_type") : btPEI;
+        std::string active_custom;
+        if (plater) {
+            supported_bts = plater->sidebar().get_cur_combox_bed_types();
+            // Strip duplicates caused by custom plates sharing base bed types
+            std::vector<BedType> unique_bts;
+            for (BedType bt : supported_bts) {
+                if (bt > btDefault && bt < btCount &&
+                    std::find(unique_bts.begin(), unique_bts.end(), bt) == unique_bts.end())
+                    unique_bts.push_back(bt);
+            }
+            supported_bts = std::move(unique_bts);
+            active_custom = plater->sidebar().get_cur_select_custom_plate();
+        }
+        BedTypeProfilesDialog dlg(this, full_cfg, supported_bts, active_bt, active_custom);
+        if (dlg.ShowModal() == wxID_OK && dlg.did_modify_profiles() && plater) {
+            plater->sidebar().refresh_bed_type_profiles_ui();
+        }
+    });
+
+    return sizer;
+}
+
 wxSizer* TabPrinter::create_bed_shape_widget(wxWindow* parent)
 {
     // ORCA modernize button style

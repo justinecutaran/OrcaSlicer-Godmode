@@ -141,6 +141,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/TopSurfaceOptimizerDialog.hpp
     GUI/ShrinkageCalibrationDialog.cpp
     GUI/ShrinkageCalibrationDialog.hpp
+    GUI/BedTypeProfilesDialog.cpp
+    GUI/BedTypeProfilesDialog.hpp
     GUI/ColorPickerDialog.cpp
     GUI/ColorPickerDialog.hpp
     GUI/ActionRegistry.cpp

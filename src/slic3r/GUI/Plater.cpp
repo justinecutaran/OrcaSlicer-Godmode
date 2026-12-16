@@ -1,4 +1,5 @@
 #include "Plater.hpp"
+#include "BedTypeProfilesDialog.hpp"
 #include "LivePreview.hpp"
 #include "../Utils/NetworkAgent.hpp"
 #include "IPrinterAgent.hpp"
@@ -902,9 +903,11 @@ struct Sidebar::priv
     Label *         label_nozzle_type = nullptr; // read-only nozzle material, one-row layouts only
 
     // Printer - bed
-    StaticBox *     panel_printer_bed = nullptr;
-    wxStaticBitmap *image_printer_bed = nullptr;
-    ComboBox *      combo_printer_bed = nullptr;
+    StaticBox *     panel_printer_bed     = nullptr;
+    wxStaticBitmap *image_printer_bed     = nullptr;
+    ComboBox *      combo_printer_bed     = nullptr;
+    ScalableButton *btn_bed_type_profile  = nullptr;
+    wxStaticText *  label_bed_z_offset    = nullptr;
 
     ImageDPIFrame *big_bed_image_popup = nullptr;
     // Printer - sync
@@ -3172,9 +3175,39 @@ Sidebar::Sidebar(Plater *parent)
             });
         }
 
+        p->btn_bed_type_profile = new ScalableButton(p->panel_printer_bed, wxID_ANY, "edit", wxEmptyString, wxDefaultSize, wxDefaultPosition, wxBORDER_NONE);
+        p->btn_bed_type_profile->SetToolTip(_L("Configure persistent Z-offset & thermal profile for this Bed Type"));
+        p->btn_bed_type_profile->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) {
+            if (!wxGetApp().preset_bundle)
+                return;
+            const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+            std::vector<BedType> unique_bts;
+            for (BedType bt : m_cur_combox_bed_types) {
+                if (bt > btDefault && bt < btCount &&
+                    std::find(unique_bts.begin(), unique_bts.end(), bt) == unique_bts.end())
+                    unique_bts.push_back(bt);
+            }
+            BedTypeProfilesDialog dlg(this, full_cfg, unique_bts, get_cur_select_bed_type(), get_cur_select_custom_plate());
+            if (dlg.ShowModal() == wxID_OK && dlg.did_modify_profiles())
+                refresh_bed_type_profiles_ui();
+        });
+
+        p->label_bed_z_offset = new wxStaticText(p->panel_printer_bed, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxALIGN_CENTER_HORIZONTAL);
+        p->label_bed_z_offset->SetFont(Label::Body_10);
+        p->label_bed_z_offset->Hide();
+        p->label_bed_z_offset->Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent &) {
+            wxCommandEvent click(wxEVT_BUTTON, p->btn_bed_type_profile->GetId());
+            p->btn_bed_type_profile->ProcessWindowEvent(click);
+        });
+
+        wxBoxSizer *bed_img_col = new wxBoxSizer(wxVERTICAL);
+        bed_img_col->Add(p->image_printer_bed, 0, wxALIGN_CENTER_HORIZONTAL);
+        bed_img_col->Add(p->label_bed_z_offset, 0, wxALIGN_CENTER_HORIZONTAL);
+
         wxBoxSizer *bed_type_sizer = new wxBoxSizer(wxHORIZONTAL);
         bed_type_sizer->Add(p->combo_printer_bed, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
-        bed_type_sizer->Add(p->image_printer_bed, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
+        bed_type_sizer->Add(bed_img_col, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(2));
+        bed_type_sizer->Add(p->btn_bed_type_profile, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, FromDIP(2));
 
         p->panel_printer_bed->SetSizer(bed_type_sizer);
 
@@ -3971,6 +4004,7 @@ void Sidebar::update_all_preset_comboboxes()
 
     // ORCA Hide plate selector if not supported by printer
     p->panel_printer_bed->Show(is_bbl_vendor || cfg.opt_bool("support_multi_bed_types"));
+    update_bed_type_z_badge();
 
     // Update the print choosers to only contain the compatible presets, update the dirty flags.
     //BBS
@@ -4274,13 +4308,24 @@ void Sidebar::update_presets_from_to(Slic3r::Preset::Type preset_type, std::stri
 }
 
 BedType Sidebar::get_cur_select_bed_type() {
+    if (m_cur_combox_bed_types.empty())
+        return btPEI;
     int selection = p->combo_printer_bed->GetSelection();
-    if (selection < 0 && selection >= m_cur_combox_bed_types.size()) {
+    if (selection < 0 || static_cast<size_t>(selection) >= m_cur_combox_bed_types.size()) {
         p->combo_printer_bed->SetSelection(0);
         selection = 0;
     }
-    auto select_bed_type = m_cur_combox_bed_types[selection];
-    return select_bed_type;
+    return m_cur_combox_bed_types[selection];
+}
+
+std::string Sidebar::get_cur_select_custom_plate() const
+{
+    if (!p->combo_printer_bed)
+        return {};
+    const int selection = p->combo_printer_bed->GetSelection();
+    if (selection >= 0 && static_cast<size_t>(selection) < m_cur_combox_custom_plates.size())
+        return m_cur_combox_custom_plates[selection];
+    return {};
 }
 
 std::string Sidebar::get_cur_select_bed_image()
@@ -4292,16 +4337,110 @@ std::string Sidebar::get_cur_select_bed_image()
 }
 
 void Sidebar::set_bed_type_accord_combox(BedType bed_type) {
+    // If the active printer has a saved active custom plate matching `bed_type`, prefer selecting it.
+    if (wxGetApp().preset_bundle) {
+        const std::string pkey = BedTypeHardwareProfile::canonical_printer_key(
+            wxGetApp().preset_bundle->printers.get_edited_preset().config);
+        const std::string active_custom = get_active_custom_bed_type_from_app_config(pkey);
+        if (!active_custom.empty()) {
+            for (size_t i = 0; i < m_cur_combox_custom_plates.size() && i < m_cur_combox_bed_types.size(); ++i) {
+                if (m_cur_combox_custom_plates[i] == active_custom && m_cur_combox_bed_types[i] == bed_type) {
+                    p->combo_printer_bed->SelectAndNotify(static_cast<int>(i));
+                    update_bed_type_z_badge();
+                    return;
+                }
+            }
+        }
+    }
     for (size_t i = 0; i < m_cur_combox_bed_types.size(); i++) {
-        if (m_cur_combox_bed_types[i] == bed_type) {
-            p->combo_printer_bed->SelectAndNotify(i);
+        const bool is_builtin = (i >= m_cur_combox_custom_plates.size() || m_cur_combox_custom_plates[i].empty());
+        if (is_builtin && m_cur_combox_bed_types[i] == bed_type) {
+            p->combo_printer_bed->SelectAndNotify(static_cast<int>(i));
+            update_bed_type_z_badge();
             return;
         }
     }
-    p->combo_printer_bed->SelectAndNotify(0);
+    if (!m_cur_combox_bed_types.empty())
+        p->combo_printer_bed->SelectAndNotify(0);
+    update_bed_type_z_badge();
 }
 
-bool Sidebar::reset_bed_type_combox_choices(bool is_sidebar_init)
+void Sidebar::update_bed_type_z_badge()
+{
+    if (!p->btn_bed_type_profile || !p->label_bed_z_offset || !wxGetApp().preset_bundle)
+        return;
+
+    const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+    const BedType active_bt           = get_cur_select_bed_type();
+    const auto profile                = lookup_active_bed_type_profile_for_config(full_cfg, /*plate_has_explicit_bed_type=*/false);
+    const std::string summary         = format_bed_type_z_summary(full_cfg, active_bt, false);
+    const wxString tip                = _L("Configure persistent Z-offset & thermal profile for this Bed Type") + "\n" + from_u8(summary);
+    p->btn_bed_type_profile->SetToolTip(tip);
+    p->label_bed_z_offset->SetToolTip(tip);
+
+    const bool has_z = profile.has_value() &&
+                       (std::abs(profile->z_offset_mm) > EPSILON ||
+                        profile->z_offset_mode == BedTypeZOffsetMode::Override);
+    if (has_z) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "Z %+.3f", profile->z_offset_mm);
+        p->label_bed_z_offset->SetLabel(from_u8(buf));
+        p->label_bed_z_offset->Show();
+    } else {
+        p->label_bed_z_offset->SetLabel(wxEmptyString);
+        p->label_bed_z_offset->Hide();
+    }
+    if (p->panel_printer_bed)
+        p->panel_printer_bed->Layout();
+}
+
+void Sidebar::refresh_bed_type_profiles_ui()
+{
+    const BedType prev_bt         = get_cur_select_bed_type();
+    const std::string prev_custom = get_cur_select_custom_plate();
+
+    reset_bed_type_combox_choices(/*is_sidebar_init=*/false, /*force=*/true);
+
+    // Re-select previous custom plate if it still exists, otherwise fall back to its base BedType.
+    int sel_idx = -1;
+    if (!prev_custom.empty()) {
+        for (size_t i = 0; i < m_cur_combox_custom_plates.size(); ++i) {
+            if (m_cur_combox_custom_plates[i] == prev_custom) {
+                sel_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (sel_idx < 0) {
+        for (size_t i = 0; i < m_cur_combox_bed_types.size(); ++i) {
+            if ((i >= m_cur_combox_custom_plates.size() || m_cur_combox_custom_plates[i].empty()) &&
+                m_cur_combox_bed_types[i] == prev_bt) {
+                sel_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (sel_idx >= 0) {
+        p->combo_printer_bed->SetSelection(sel_idx);
+        auto image_path = get_cur_select_bed_image();
+        p->image_printer_bed->SetBitmap(create_scaled_bitmap(image_path, this, PRINTER_THUMBNAIL_SIZE.GetHeight()));
+    }
+
+    update_bed_type_z_badge();
+
+    if (p->plater) {
+        for (auto *plate : p->plater->get_partplate_list().get_plate_list()) {
+            if (plate)
+                plate->update_slice_result_valid_state(false);
+        }
+        if (wxGetApp().preset_bundle)
+            p->plater->on_config_change(wxGetApp().preset_bundle->full_config());
+        if (wxGetApp().obj_list())
+            wxGetApp().obj_list()->update_and_show_object_settings_item();
+    }
+}
+
+bool Sidebar::reset_bed_type_combox_choices(bool is_sidebar_init, bool force)
 {
     if (!p->combo_printer_bed) {
         return false;
@@ -4313,16 +4452,27 @@ bool Sidebar::reset_bed_type_combox_choices(bool is_sidebar_init)
             m_cur_image_bed_type = pm->image_bed_type;
         }
     }
-    if (m_last_combo_bedtype_count != 0 && pm) {
-        auto cur_count = (int) BedType::btCount - 1 - pm->not_support_bed_types.size();
-        if (cur_count == m_last_combo_bedtype_count) {//no change
+
+    std::string printer_key;
+    if (wxGetApp().preset_bundle)
+        printer_key = BedTypeHardwareProfile::canonical_printer_key(wxGetApp().preset_bundle->printers.get_edited_preset().config);
+    const std::vector<BedTypeHardwareProfile> custom_plates =
+        printer_key.empty() ? std::vector<BedTypeHardwareProfile>{}
+                            : list_custom_bed_type_profiles_for_printer(printer_key);
+
+    if (!force && m_last_combo_bedtype_count != 0 && pm && printer_key == m_last_bedtype_printer_key) {
+        auto cur_count = (int) BedType::btCount - 1 - (int) pm->not_support_bed_types.size() + (int) custom_plates.size();
+        if (cur_count == m_last_combo_bedtype_count) {
             return false;
         }
     }
+    m_last_bedtype_printer_key = printer_key;
+
     const ConfigOptionDef *bed_type_def = print_config_def.get("curr_bed_type");
     p->combo_printer_bed->Clear();
     m_cur_combox_bed_types.clear();
-    if (pm &&bed_type_def && bed_type_def->enum_keys_map) {
+    m_cur_combox_custom_plates.clear();
+    if (pm && bed_type_def && bed_type_def->enum_keys_map) {
         int index = 0;
         for (auto item : bed_type_def->enum_labels) {
             index++;
@@ -4330,7 +4480,8 @@ bool Sidebar::reset_bed_type_combox_choices(bool is_sidebar_init)
             if (find) {
                 continue;
             }
-            m_cur_combox_bed_types.emplace_back(BedType(index));//BedType //btPC =1
+            m_cur_combox_bed_types.emplace_back(BedType(index));
+            m_cur_combox_custom_plates.emplace_back();
             p->combo_printer_bed->AppendString(_L(item));
         }
     }
@@ -4339,9 +4490,15 @@ bool Sidebar::reset_bed_type_combox_choices(bool is_sidebar_init)
         int index = 0;
         for (auto item : bed_type_def->enum_labels) {
             index++;
-            m_cur_combox_bed_types.emplace_back(BedType(index)); // BedType //btPC =1
+            m_cur_combox_bed_types.emplace_back(BedType(index));
+            m_cur_combox_custom_plates.emplace_back();
             p->combo_printer_bed->AppendString(_L(item));
         }
+    }
+    for (const auto &cp : custom_plates) {
+        m_cur_combox_bed_types.emplace_back(cp.base_bed_type);
+        m_cur_combox_custom_plates.emplace_back(cp.name);
+        p->combo_printer_bed->AppendString(from_u8(cp.name));
     }
     m_last_combo_bedtype_count = p->combo_printer_bed->GetCount();
     if (!is_sidebar_init) {
@@ -5587,6 +5744,8 @@ void Sidebar::msw_rescale()
     p->combo_printer_bed->Rescale();
     p->combo_printer_bed->SetMinSize(FromDIP(wxSize(18,-1))); // ORCA show only arrow
     p->combo_printer_bed->SetMaxSize(FromDIP(wxSize(18,-1))); // ORCA show only arrow
+    if (p->btn_bed_type_profile)
+        p->btn_bed_type_profile->msw_rescale();
     bool isDual     = static_cast<wxBoxSizer *>(p->panel_printer_preset->GetSizer())->GetOrientation() == wxVERTICAL;
     auto image_path = get_cur_select_bed_image();
     p->image_printer_bed->SetBitmap(create_scaled_bitmap(image_path, this, PRINTER_THUMBNAIL_SIZE.GetHeight()));
@@ -6118,15 +6277,33 @@ void Sidebar::on_bed_type_change(BedType bed_type)
     if (p->combo_printer_bed == nullptr)
         return;
 
+    if (wxGetApp().preset_bundle) {
+        const std::string pkey = BedTypeHardwareProfile::canonical_printer_key(
+            wxGetApp().preset_bundle->printers.get_edited_preset().config);
+        const std::string active_custom = get_active_custom_bed_type_from_app_config(pkey);
+        if (!active_custom.empty()) {
+            for (size_t i = 0; i < m_cur_combox_custom_plates.size() && i < m_cur_combox_bed_types.size(); ++i) {
+                if (m_cur_combox_custom_plates[i] == active_custom && m_cur_combox_bed_types[i] == bed_type) {
+                    p->combo_printer_bed->SetSelection(int(i));
+                    update_bed_type_z_badge();
+                    return;
+                }
+            }
+        }
+    }
+
     for (size_t i = 0; i < m_cur_combox_bed_types.size(); ++i) {
-        if (m_cur_combox_bed_types[i] == bed_type) {
+        const bool is_builtin = (i >= m_cur_combox_custom_plates.size() || m_cur_combox_custom_plates[i].empty());
+        if (is_builtin && m_cur_combox_bed_types[i] == bed_type) {
             p->combo_printer_bed->SetSelection(int(i));
+            update_bed_type_z_badge();
             return;
         }
     }
 
     if (!m_cur_combox_bed_types.empty())
         p->combo_printer_bed->SetSelection(0);
+    update_bed_type_z_badge();
 }
 
 /**
@@ -12992,9 +13169,13 @@ void Plater::priv::on_select_bed_type(wxCommandEvent &evt)
         }
 
         if (new_bed_type != btCount) {
-            BedType old_bed_type = proj_config.opt_enum<BedType>("curr_bed_type");
-            if (old_bed_type != new_bed_type) {
+            const std::string printer_key  = BedTypeHardwareProfile::canonical_printer_key(preset_bundle.printers.get_edited_preset().config);
+            const std::string old_custom   = get_active_custom_bed_type_from_app_config(printer_key);
+            const std::string new_custom   = sidebar->get_cur_select_custom_plate();
+            BedType old_bed_type           = proj_config.opt_enum<BedType>("curr_bed_type");
+            if (old_bed_type != new_bed_type || old_custom != new_custom) {
                 proj_config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(new_bed_type));
+                set_active_custom_bed_type_in_app_config(printer_key, new_custom);
 
                 wxGetApp().plater()->update_project_dirty_from_presets();
 
@@ -13009,7 +13190,7 @@ void Plater::priv::on_select_bed_type(wxCommandEvent &evt)
                 app_config->set_printer_setting(wxGetApp().preset_bundle->printers.get_selected_preset_name(),
                                                 "curr_bed_type", std::to_string(int(new_bed_type)));
 
-                //update slice status
+                // update slice status
                 auto plate_list = partplate_list.get_plate_list();
                 for (auto plate : plate_list) {
                     if (plate->get_bed_type() == btDefault) {
@@ -13017,7 +13198,8 @@ void Plater::priv::on_select_bed_type(wxCommandEvent &evt)
                     }
                 }
 
-                // update render
+                // update render & Z badge
+                sidebar->update_bed_type_z_badge();
                 view3D->get_canvas3d()->render();
                 preview->msw_rescale();
             }

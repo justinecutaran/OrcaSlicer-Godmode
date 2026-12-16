@@ -711,23 +711,25 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 
 ---
 
-### 38. Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets
+### 38. Per-Plate & Persistent Per-Bed-Type Z-Offset, Bed Temperature Schedule & Custom Physical Plate Profiles
 
-**Problem solved:** Swapping aftermarket build plates (such as BIQU CryoGrip Pro Glacier / Frostbite, Textured PEI, or Smooth High-Temp sheets) normally forces you to clone every filament preset or hand-edit machine start G-code to lower bed temperatures, hold a warm initial bed temperature for the first 3–5 layers to prevent corner warping, or tweak `G29.1 Z` squish.
+**Problem solved:** Swapping physical build sheets (Smooth High Temp PEI, Textured PEI, Cool Plate, SuperTack, or aftermarket BIQU CryoGrip Pro Glacier / Frostbite) shouldn't require re-entering `plate_z_offset` on every new project or every extra plate (`Plate 1 / 2 / 3`), cloning filament presets for lower bed temperatures, or hacking `{if curr_bed_type==...} G29.1 Z...` in `machine_start_gcode`.
 
-#### How to use
-1. Select any build plate in the **Objects** tree (or click the plate header) to open **Plate Settings**.
-2. Use the **Physical Plate Preset** bar at the top of the plate settings tab to pick a built-in plate (**`Stock / Inherit Filament`**, **`Textured PEI`**, **`CryoGrip Pro Glacier`**, **`CryoGrip Frostbite`**, **`Smooth PEI / High Temp`**) or click **`Save...`** to store your own custom plate presets across sessions.
-3. Fine-tune any of the 4 controls under **`Plate Hardware & Thermal Overrides`**:
+#### Part A — Persistent Per-Bed-Type & Custom Physical Plate Profiles
+1. Click the **edit (`✎`) button** right beside the main Prepare sidebar **`Bed type`** dropdown (or open **Printer Settings → Printable space → Bed plate Z-offset profiles → Configure…**).
+2. Select any built-in Bed Type (or click **`+ Add Custom Plate...`** to add aftermarket sheets like **`CryoGrip Pro Glacier`** or **`CryoGrip Frostbite`**, which immediately appear in the main **`Bed type`** dropdown).
+3. Configure:
+   - **Z-Offset (`mm`)** (`-2.000` to `+2.000 mm`) and **Z-Offset Mode**:
+     - **`Additive to start G-code G29.1`** — adds onto any `G29.1 Z` emitted by `machine_start_gcode`.
+     - **`Override start G-code G29.1`** — replaces the start G-code `G29.1 Z` with your exact Z-offset (no hidden `-0.02` / `-0.04` stacking surprises).
+   - **Live `G29.1 Z` Preview Banner** — evaluates your printer's actual `machine_start_gcode` and displays the exact baseline and final emitted `G29.1 Z`.
+   - **Thermal Overrides** — explicit initial/running bed temps, multi-layer initial hold (`1–50` layers), or a **Relative Bed Temp Delta (`°C`)** (e.g., `-15 °C` on CryoGrip without duplicating filament presets).
+4. Click **`Save & Apply`**. Switching the main **`Bed type`** dropdown immediately applies that sheet's saved Z-offset and thermal defaults across **every new project and every plate** (`Z -0.050` badge appears right on the sidebar bed card).
 
-| Setting | Config Key | Default | Description |
-|---|---|---|---|
-| **Initial layer bed temp override** | `plate_bed_temp_initial_layer` | `0 °C` (inherit) | Overrides the filament's first-layer bed temperature for this plate (and updates start G-code placeholders). |
-| **Hold initial bed temp for layers** | `plate_bed_temp_initial_layers` | `1` | Keeps the initial bed temperature active for the first `N` layers before emitting `M140 S<normal>` on layer `N + 1` (resets per object in `By object` prints). |
-| **Subsequent layers bed temp override** | `plate_bed_temp` | `0 °C` (inherit) | Overrides the filament's running bed temperature after the initial hold layers complete. |
-| **Plate Z-offset compensation** | `plate_z_offset` | `0.00 mm` | Fine first-layer squish offset (`-2.0` to `+2.0 mm`). On Bambu Lab printers, composes additively onto any `G29.1 Z` in `machine_start_gcode` (`G29.1 Z<total> ; plate Z compensation`); on non-BBL printers, offsets exported Z coordinates. |
-
-- All 4 settings save cleanly inside `.3mf` plate metadata (only when non-default) and invalidate only G-code export (`psGCodeExport`) for instant re-export.
+#### Part B — Optional Per-Plate Exceptions (`Objects → Plate N → Plate Settings`)
+- **Precedence:** `Objects → Plate N override` **`>`** `Persistent Physical Bed Type Profile` **`>`** `Filament / Start G-code default`.
+- The top of **Plate Settings** displays a live inheritance readout (e.g., `Inherited from Smooth High Temp Plate: -0.050 mm (Start G-code -0.020 -> Final G29.1 Z-0.070)`).
+- Any explicit override under **`Plate Hardware & Thermal Overrides`** (`plate_bed_temp_initial_layer`, `plate_bed_temp_initial_layers`, `plate_bed_temp`, `plate_z_offset`) takes precedence for that plate only, saves in `.3mf` plate metadata when non-default, and invalidates only G-code export (`psGCodeExport`).
 
 *(Full design doc: [`docs/HLSD/plate-hardware-profiles.md`](HLSD/plate-hardware-profiles.md))*
 

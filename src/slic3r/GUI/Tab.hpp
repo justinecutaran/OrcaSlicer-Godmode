@@ -687,6 +687,7 @@ protected:
 private:
 	void create_plate_hardware_preset_bar();
 	void refresh_plate_hardware_presets();
+	void refresh_plate_z_summary();
 	void apply_plate_hardware_preset(const PlateHardwarePreset &preset);
 	void save_current_plate_hardware_preset();
 	void delete_selected_plate_hardware_preset();
@@ -696,6 +697,7 @@ private:
 	::ComboBox*                      m_plate_preset_combo      = nullptr;
 	ScalableButton*                  m_plate_preset_save_btn   = nullptr;
 	ScalableButton*                  m_plate_preset_delete_btn = nullptr;
+	wxStaticText*                    m_plate_z_summary_label   = nullptr;
 	std::vector<PlateHardwarePreset> m_plate_hardware_presets;
 	bool                             m_updating_plate_preset_ui = false;
 };
@@ -870,6 +872,7 @@ public:
 	void		on_value_change(const std::string& opt_key, const boost::any& value) override;
 
 	wxSizer*	create_bed_shape_widget(wxWindow* parent);
+	wxSizer*	create_bed_type_profiles_widget(wxWindow* parent);
 	void		cache_extruder_cnt(const DynamicPrintConfig* config = nullptr);
 	bool		apply_extruder_cnt_from_cache();
 	void		refresh_printer_agent_dropdown() const;

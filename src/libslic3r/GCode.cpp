@@ -4503,11 +4503,14 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
 
     // Write the custom start G-code
     file.writeln(machine_start_gcode);
-    // Per-plate Z compensation for Bambu Lab printers: compose additively onto any G29.1 Z in machine_start_gcode.
-    if (print.is_BBL_printer() && std::abs(m_config.plate_z_offset.value) > EPSILON) {
+    // Per-Bed-Type / per-plate Z compensation for Bambu Lab printers:
+    // supports both Additive and Override modes over machine_start_gcode G29.1 Z.
+    if (print.is_BBL_printer()) {
         const double base_g29_z = parse_last_g29_1_z_offset(machine_start_gcode);
-        const double total_z    = base_g29_z + m_config.plate_z_offset.value;
-        file.write_format("G29.1 Z%.3f ; plate Z compensation (%+.3f mm)\n", total_z, m_config.plate_z_offset.value);
+        const ResolvedBblG29Z g29 = resolve_bbl_g29_1_z(
+            base_g29_z, print.plate_z_offset_context(), m_config.plate_z_offset.value);
+        if (g29.should_emit)
+            file.write_format("G29.1 Z%.3f ; %s\n", g29.total_z, g29.comment.c_str());
     }
     // Mark the end of the machine start g-code so the GCodeProcessor usage-block builder knows where user
     // g-code ends and can start attributing filament/extruder usage. Gated on enable_pre_heating: only the

@@ -28,6 +28,7 @@
 #include "libslic3r/PrintBase.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/format.hpp"
+#include "BedTypeProfilesDialog.hpp"
 #include <cstring>
 #include <exception>
 #include "libslic3r/ParameterUtils.hpp"
@@ -2792,7 +2793,12 @@ void PartPlate::render_icons(bool bottom, bool only_name, int hover_id)
             }
 
 			if (m_partplate_list->render_plate_settings) {
-				bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config();
+				const bool has_hw_override =
+					(m_config.has("plate_z_offset") && std::abs(m_config.opt_float("plate_z_offset")) > EPSILON) ||
+					(m_config.has("plate_bed_temp_initial_layer") && m_config.opt_int("plate_bed_temp_initial_layer") > 0) ||
+					(m_config.has("plate_bed_temp_initial_layers") && m_config.opt_int("plate_bed_temp_initial_layers") > 1) ||
+					(m_config.has("plate_bed_temp") && m_config.opt_int("plate_bed_temp") > 0);
+				bool has_plate_settings = get_bed_type() != BedType::btDefault || get_print_seq() != PrintSequence::ByDefault || !get_first_layer_print_sequence().empty() || !get_other_layers_print_sequence().empty() || has_spiral_mode_config() || has_hw_override;
                 if (hover_id == 5) {
                     if (!has_plate_settings)
                         render_icon_texture(m_plate_settings_icon.model, m_partplate_list->m_plate_settings_hovered_texture);
@@ -5584,7 +5590,11 @@ int PartPlate::load_gcode_from_file(const std::string& filename)
 	}
 	DynamicPrintConfig full_config   = preset_bundle->full_config(false, filament_maps, f_volume_maps);
 	m_plate_host.apply_to_config(full_config, m_config);
+	PlateZOffsetContext plate_z_ctx;
+	const auto bed_profile = lookup_active_bed_type_profile_for_config(full_config, get_bed_type() != BedType::btDefault);
+	resolve_plate_hardware_config(full_config, m_config, bed_profile ? &*bed_profile : nullptr, &plate_z_ctx);
 	if (m_print && preset_bundle && m_model) {
+		m_print->set_plate_z_offset_context(plate_z_ctx);
 		m_print->set_support_preset_snapshots(
 			collect_support_preset_snapshots(*preset_bundle, *m_model, full_config));
 	}

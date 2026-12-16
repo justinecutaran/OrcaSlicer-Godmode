@@ -18,6 +18,7 @@
 #include "ExtrusionEntityCollection.hpp"
 #include "Flow.hpp"
 #include "Point.hpp"
+#include "PlateModifierHost.hpp"
 #include "PrintConfig.hpp"
 #include "Slicing.hpp"
 #include "TriangleMesh.hpp"
@@ -1665,6 +1666,9 @@ private:
     std::map<std::string, DynamicPrintConfig> m_support_preset_snapshots;
     std::vector<std::string>                  m_missing_support_preset_warnings;
 
+    // FEAT-4: Resolved per-Bed-Type / per-plate Z-offset provenance for GCode export.
+    PlateZOffsetContext                       m_plate_z_context;
+
     // To allow GCode to set the Print's GCodeExport step status.
     friend class GCode;
     // Allow PrintObject to access m_mutex and m_cancel_callback.
@@ -1679,6 +1683,16 @@ public:
     }
     const std::vector<std::string>& missing_support_preset_warnings() const {
         return m_missing_support_preset_warnings;
+    }
+    bool set_plate_z_offset_context(PlateZOffsetContext ctx) {
+        if (ctx == m_plate_z_context)
+            return false;
+        m_plate_z_context = std::move(ctx);
+        this->invalidate_step(psGCodeExport);
+        return true;
+    }
+    const PlateZOffsetContext& plate_z_offset_context() const {
+        return m_plate_z_context;
     }
     //BBS: this was a print config and now seems to be useless so we move it to here
     // ORCA: parameter below is now back to being a user option (min_skirt_length)

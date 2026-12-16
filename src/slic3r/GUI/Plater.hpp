@@ -170,7 +170,9 @@ class Sidebar : public wxPanel
     SyncNozzleAndAmsDialog*                 m_sna_dialog{nullptr};
     FinishSyncAmsDialog*                    m_fna_dialog{nullptr};
     std::vector<BedType>                    m_cur_combox_bed_types;
+    std::vector<std::string>                m_cur_combox_custom_plates;
     std::string                             m_cur_image_bed_type;
+    std::string                             m_last_bedtype_printer_key;
     int                                     m_last_combo_bedtype_count{0};
     bool                                    m_begin_sync_printer_status{false};
     SyncAmsInfoDialog*                      m_sync_dlg{nullptr};
@@ -203,9 +205,12 @@ public:
     const std::vector<BedType>& get_cur_combox_bed_types() { return m_cur_combox_bed_types; }
     void update_presets_from_to(Slic3r::Preset::Type preset_type, std::string from, std::string to);
     BedType get_cur_select_bed_type();
+    std::string get_cur_select_custom_plate() const;
     std::string get_cur_select_bed_image();
     void set_bed_type_accord_combox(BedType bed_type);
-    bool reset_bed_type_combox_choices(bool is_sidebar_init = false);
+    bool reset_bed_type_combox_choices(bool is_sidebar_init = false, bool force = false);
+    void update_bed_type_z_badge();
+    void refresh_bed_type_profiles_ui();
     void change_top_border_for_mode_sizer(bool increase_border);
     void update_filaments_area_height();
     void update_filaments_counter(bool force_layout = false);

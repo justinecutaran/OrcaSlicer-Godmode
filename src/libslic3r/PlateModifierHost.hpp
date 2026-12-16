@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -666,6 +668,326 @@ inline double parse_last_g29_1_z_offset(const std::string &gcode)
         }
     }
     return last_z;
+}
+
+// Persistent per-(printer, BedType) hardware & Z-offset profile (FEAT-4).
+// Stored in AppConfig under section "bed_type_profiles", keyed by
+//   "<printer_key>::bt::<int(BedType)>"       for built-in bed types
+//   "<printer_key>::custom::<custom_name>"    for user-defined aftermarket plates
+//   "<printer_key>::active_custom"            for currently selected custom plate name
+enum class BedTypeZOffsetMode : uint8_t
+{
+    Additive = 0, // Adds to any G29.1 Z in machine_start_gcode
+    Override = 1, // Replaces machine_start_gcode G29.1 Z with exact z_offset_mm
+};
+
+inline std::string bed_type_display_label(BedType bt)
+{
+    if (bt == btDefault)
+        return "Default";
+    const ConfigOptionDef *def = print_config_def.get("curr_bed_type");
+    const int idx = static_cast<int>(bt) - 1;
+    if (def && idx >= 0 && static_cast<size_t>(idx) < def->enum_labels.size())
+        return def->enum_labels[idx];
+    return "Bed Type " + std::to_string(static_cast<int>(bt));
+}
+
+struct BedTypeHardwareProfile
+{
+    std::string        name;                     // Custom plate name (or empty for built-in BedType)
+    BedType            base_bed_type           = btDefault;
+    double             z_offset_mm             = 0.0;
+    BedTypeZOffsetMode z_offset_mode           = BedTypeZOffsetMode::Additive;
+    int                bed_temp_initial_layer  = 0; // 0 = inherit filament (or apply delta)
+    int                bed_temp_initial_layers = 1; // 1 = standard first layer only
+    int                bed_temp                = 0; // 0 = inherit filament (or apply delta)
+    int                bed_temp_delta          = 0; // -50..+50 C relative adjustment when explicit temp == 0
+    bool               is_custom               = false;
+
+    static constexpr const char *kAppConfigSection = "bed_type_profiles";
+
+    bool is_default() const
+    {
+        return std::abs(z_offset_mm) <= EPSILON &&
+               z_offset_mode == BedTypeZOffsetMode::Additive &&
+               bed_temp_initial_layer == 0 &&
+               bed_temp_initial_layers <= 1 &&
+               bed_temp == 0 &&
+               bed_temp_delta == 0;
+    }
+
+    std::string display_name() const
+    {
+        if (is_custom && !name.empty())
+            return name;
+        return bed_type_display_label(base_bed_type);
+    }
+
+    static std::string canonical_printer_key(const DynamicPrintConfig &cfg)
+    {
+        if (const auto *opt = cfg.opt<ConfigOptionString>("printer_model"); opt && !opt->value.empty())
+            return opt->value;
+        if (const auto *opt = cfg.opt<ConfigOptionString>("printer_settings_id"); opt && !opt->value.empty())
+            return opt->value;
+        return "default";
+    }
+
+    static std::string builtin_storage_key(const std::string &printer_key, BedType bt)
+    {
+        return printer_key + "::bt::" + std::to_string(static_cast<int>(bt));
+    }
+
+    static std::string custom_storage_key(const std::string &printer_key, const std::string &plate_name)
+    {
+        return printer_key + "::custom::" + plate_name;
+    }
+
+    static std::string active_custom_storage_key(const std::string &printer_key)
+    {
+        return printer_key + "::active_custom";
+    }
+
+    // Locale-independent serialization:
+    // "<base_bed_type>|<z_offset_mm>|<z_mode_int>|<t_init>|<t_hold_layers>|<t_other>|<t_delta>"
+    std::string serialize_fields() const
+    {
+        std::ostringstream oss;
+        oss.imbue(std::locale::classic());
+        oss << static_cast<int>(base_bed_type) << '|'
+            << std::fixed << std::setprecision(4) << z_offset_mm << '|'
+            << static_cast<int>(z_offset_mode) << '|'
+            << bed_temp_initial_layer << '|'
+            << bed_temp_initial_layers << '|'
+            << bed_temp << '|'
+            << bed_temp_delta;
+        return oss.str();
+    }
+
+    static std::optional<BedTypeHardwareProfile> deserialize_fields(const std::string &profile_name, bool custom, const std::string &raw)
+    {
+        std::vector<std::string> parts;
+        std::istringstream iss(raw);
+        std::string tok;
+        while (std::getline(iss, tok, '|'))
+            parts.push_back(tok);
+        if (parts.size() != 7)
+            return std::nullopt;
+        try {
+            BedTypeHardwareProfile p;
+            p.name      = profile_name;
+            p.is_custom = custom;
+            const int bt = std::stoi(parts[0]);
+            p.base_bed_type = (bt >= static_cast<int>(btDefault) && bt < static_cast<int>(btCount))
+                                  ? static_cast<BedType>(bt)
+                                  : btPEI;
+            std::istringstream zss(parts[1]);
+            zss.imbue(std::locale::classic());
+            double z = 0.0;
+            if (!(zss >> z) || !std::isfinite(z))
+                return std::nullopt;
+            p.z_offset_mm = std::clamp(z, -2.0, 2.0);
+            const int mode_int = std::stoi(parts[2]);
+            p.z_offset_mode = (mode_int == static_cast<int>(BedTypeZOffsetMode::Override))
+                                  ? BedTypeZOffsetMode::Override
+                                  : BedTypeZOffsetMode::Additive;
+            p.bed_temp_initial_layer  = std::clamp(std::stoi(parts[3]), 0, 150);
+            p.bed_temp_initial_layers = std::clamp(std::stoi(parts[4]), 1, 50);
+            p.bed_temp                = std::clamp(std::stoi(parts[5]), 0, 150);
+            p.bed_temp_delta          = std::clamp(std::stoi(parts[6]), -50, 50);
+            return p;
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
+};
+
+inline std::vector<BedTypeHardwareProfile> list_custom_bed_type_profiles(
+    const std::map<std::string, std::string> &section,
+    const std::string                        &printer_key)
+{
+    std::vector<BedTypeHardwareProfile> out;
+    const std::string prefix = printer_key + "::custom::";
+    for (const auto &[k, v] : section) {
+        if (k.size() > prefix.size() && k.compare(0, prefix.size(), prefix) == 0) {
+            const std::string cname = k.substr(prefix.size());
+            if (auto p = BedTypeHardwareProfile::deserialize_fields(cname, true, v))
+                out.push_back(std::move(*p));
+        }
+    }
+    return out;
+}
+
+inline std::optional<BedTypeHardwareProfile> lookup_active_bed_type_profile(
+    const std::map<std::string, std::string> &section,
+    const std::string                        &printer_key,
+    BedType                                   active_bed_type,
+    bool                                      plate_has_explicit_bed_type)
+{
+    if (!plate_has_explicit_bed_type) {
+        if (auto it = section.find(BedTypeHardwareProfile::active_custom_storage_key(printer_key));
+            it != section.end() && !it->second.empty()) {
+            const std::string ckey = BedTypeHardwareProfile::custom_storage_key(printer_key, it->second);
+            if (auto cit = section.find(ckey); cit != section.end()) {
+                if (auto p = BedTypeHardwareProfile::deserialize_fields(it->second, true, cit->second)) {
+                    if (p->base_bed_type == active_bed_type || active_bed_type == btDefault)
+                        return p;
+                }
+            }
+        }
+    }
+    if (active_bed_type > btDefault && active_bed_type < btCount) {
+        const std::string bkey = BedTypeHardwareProfile::builtin_storage_key(printer_key, active_bed_type);
+        if (auto it = section.find(bkey); it != section.end()) {
+            if (auto p = BedTypeHardwareProfile::deserialize_fields(bed_type_display_label(active_bed_type), false, it->second)) {
+                p->base_bed_type = active_bed_type;
+                return p;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// Resolved Z-offset metadata passed to GCode export so Bambu Lab G29.1 Z emission
+// supports both Additive and Override modes and writes a transparent provenance comment.
+struct PlateZOffsetContext
+{
+    bool               active              = false;
+    bool               from_plate_override = false;
+    BedTypeZOffsetMode z_mode              = BedTypeZOffsetMode::Additive;
+    double             z_offset_mm         = 0.0;
+    std::string        source_label;
+
+    bool operator==(const PlateZOffsetContext &rhs) const
+    {
+        return active == rhs.active &&
+               from_plate_override == rhs.from_plate_override &&
+               z_mode == rhs.z_mode &&
+               std::abs(z_offset_mm - rhs.z_offset_mm) <= 1e-6 &&
+               source_label == rhs.source_label;
+    }
+    bool operator!=(const PlateZOffsetContext &rhs) const { return !(*this == rhs); }
+};
+
+struct ResolvedBblG29Z
+{
+    bool        should_emit = false;
+    double      total_z     = 0.0;
+    std::string comment;
+};
+
+inline ResolvedBblG29Z resolve_bbl_g29_1_z(
+    double                     base_g29_z,
+    const PlateZOffsetContext &ctx,
+    double                     fallback_plate_z_offset)
+{
+    ResolvedBblG29Z out;
+    char buf[256];
+    if (ctx.active) {
+        const std::string label = ctx.source_label.empty() ? "Plate Z" : ctx.source_label;
+        if (ctx.z_mode == BedTypeZOffsetMode::Override) {
+            out.should_emit = true;
+            out.total_z     = ctx.z_offset_mm;
+            std::snprintf(buf, sizeof(buf),
+                          "Z compensation: %s override %+.3f mm (replaces start G-code %+.3f mm)",
+                          label.c_str(), ctx.z_offset_mm, base_g29_z);
+            out.comment = buf;
+            return out;
+        }
+        if (std::abs(ctx.z_offset_mm) > EPSILON) {
+            out.should_emit = true;
+            out.total_z     = base_g29_z + ctx.z_offset_mm;
+            std::snprintf(buf, sizeof(buf),
+                          "Z compensation: base %+.3f + %s %+.3f mm",
+                          base_g29_z, label.c_str(), ctx.z_offset_mm);
+            out.comment = buf;
+            return out;
+        }
+        return out;
+    }
+    if (std::abs(fallback_plate_z_offset) > EPSILON) {
+        out.should_emit = true;
+        out.total_z     = base_g29_z + fallback_plate_z_offset;
+        std::snprintf(buf, sizeof(buf), "plate Z compensation (%+.3f mm)", fallback_plate_z_offset);
+        out.comment = buf;
+    }
+    return out;
+}
+
+// Resolve effective plate hardware settings with strict 3-tier precedence:
+//   Plate N override (plate_config) > Persistent BedType profile (bed_profile) > Filament / Start G-code default.
+inline void resolve_plate_hardware_config(
+    DynamicPrintConfig           &dst,
+    const DynamicPrintConfig     &plate_config,
+    const BedTypeHardwareProfile *bed_profile,
+    PlateZOffsetContext          *z_ctx_out = nullptr)
+{
+    PlateZOffsetContext ctx;
+
+    // 1. Z-offset resolution
+    const bool plate_has_z = plate_config.has("plate_z_offset") &&
+                             std::abs(plate_config.opt_float("plate_z_offset")) > EPSILON;
+    if (plate_has_z) {
+        const double z = plate_config.opt_float("plate_z_offset");
+        dst.set_key_value("plate_z_offset", new ConfigOptionFloat(z));
+        ctx.active              = true;
+        ctx.from_plate_override = true;
+        ctx.z_mode              = BedTypeZOffsetMode::Additive;
+        ctx.z_offset_mm         = z;
+        ctx.source_label        = "Plate override";
+    } else if (bed_profile != nullptr &&
+               (std::abs(bed_profile->z_offset_mm) > EPSILON ||
+                bed_profile->z_offset_mode == BedTypeZOffsetMode::Override)) {
+        dst.set_key_value("plate_z_offset", new ConfigOptionFloat(bed_profile->z_offset_mm));
+        ctx.active              = true;
+        ctx.from_plate_override = false;
+        ctx.z_mode              = bed_profile->z_offset_mode;
+        ctx.z_offset_mm         = bed_profile->z_offset_mm;
+        ctx.source_label        = bed_profile->display_name();
+    } else {
+        dst.set_key_value("plate_z_offset", new ConfigOptionFloat(0.0));
+    }
+
+    // 2. Bed temperature schedule resolution
+    const bool plate_has_t0 = plate_config.has("plate_bed_temp_initial_layer") &&
+                              plate_config.opt_int("plate_bed_temp_initial_layer") > 0;
+    const bool plate_has_nl = plate_config.has("plate_bed_temp_initial_layers") &&
+                              plate_config.opt_int("plate_bed_temp_initial_layers") > 1;
+    const bool plate_has_tn = plate_config.has("plate_bed_temp") &&
+                              plate_config.opt_int("plate_bed_temp") > 0;
+
+    if (!plate_has_nl && bed_profile != nullptr && bed_profile->bed_temp_initial_layers > 1)
+        dst.set_key_value("plate_bed_temp_initial_layers", new ConfigOptionInt(bed_profile->bed_temp_initial_layers));
+
+    const BedType active_bt = dst.has("curr_bed_type") ? dst.opt_enum<BedType>("curr_bed_type") : btPEI;
+
+    if (!plate_has_t0 && bed_profile != nullptr) {
+        if (bed_profile->bed_temp_initial_layer > 0) {
+            dst.set_key_value("plate_bed_temp_initial_layer", new ConfigOptionInt(bed_profile->bed_temp_initial_layer));
+        } else if (bed_profile->bed_temp_delta != 0) {
+            const std::string key = get_bed_temp_1st_layer_key(active_bt);
+            if (const auto *opt = dst.opt<ConfigOptionInts>(key); opt && !opt->values.empty() && opt->values.front() > 0) {
+                const int adjusted = std::clamp(opt->values.front() + bed_profile->bed_temp_delta, 0, 150);
+                if (adjusted > 0)
+                    dst.set_key_value("plate_bed_temp_initial_layer", new ConfigOptionInt(adjusted));
+            }
+        }
+    }
+
+    if (!plate_has_tn && bed_profile != nullptr) {
+        if (bed_profile->bed_temp > 0) {
+            dst.set_key_value("plate_bed_temp", new ConfigOptionInt(bed_profile->bed_temp));
+        } else if (bed_profile->bed_temp_delta != 0) {
+            const std::string key = get_bed_temp_key(active_bt);
+            if (const auto *opt = dst.opt<ConfigOptionInts>(key); opt && !opt->values.empty() && opt->values.front() > 0) {
+                const int adjusted = std::clamp(opt->values.front() + bed_profile->bed_temp_delta, 0, 150);
+                if (adjusted > 0)
+                    dst.set_key_value("plate_bed_temp", new ConfigOptionInt(adjusted));
+            }
+        }
+    }
+
+    if (z_ctx_out != nullptr)
+        *z_ctx_out = std::move(ctx);
 }
 
 } // namespace Slic3r

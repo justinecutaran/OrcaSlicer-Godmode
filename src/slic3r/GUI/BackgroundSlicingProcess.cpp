@@ -1,4 +1,5 @@
 #include "BackgroundSlicingProcess.hpp"
+#include "BedTypeProfilesDialog.hpp"
 #include "GUI_App.hpp"
 #include "GUI.hpp"
 #include "MainFrame.hpp"
@@ -753,12 +754,22 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     assert(config.opt_enum<PrinterTechnology>("printer_technology") == m_print->technology());
     // TODO: add partplate config
     DynamicPrintConfig new_config = config;
-    // Layering: print defaults -> plate host PrintObject/PrintRegion overrides -> plate hardware config.
+    // Layering: print defaults -> plate host PrintObject/PrintRegion overrides -> plate hardware config
+    // -> persistent per-(printer, BedType) Z-offset & thermal defaults (with Plate N > BedType > default precedence).
+    PlateZOffsetContext plate_z_ctx;
+    bool                z_ctx_changed = false;
     if (m_current_plate) {
         m_current_plate->plate_host().apply_to_config(new_config, *m_current_plate->config());
+        const auto bed_profile = GUI::lookup_active_bed_type_profile_for_config(
+            new_config, m_current_plate->get_bed_type() != BedType::btDefault);
+        resolve_plate_hardware_config(
+            new_config, *m_current_plate->config(),
+            bed_profile ? &*bed_profile : nullptr,
+            &plate_z_ctx);
     }
 
     if (m_print->technology() == ptFFF && m_fff_print && GUI::wxGetApp().preset_bundle) {
+        z_ctx_changed = m_fff_print->set_plate_z_offset_context(plate_z_ctx);
         m_fff_print->set_support_preset_snapshots(
             collect_support_preset_snapshots(*GUI::wxGetApp().preset_bundle, model, new_config));
     }
@@ -772,6 +783,8 @@ Print::ApplyStatus BackgroundSlicingProcess::apply(const Model& model, const Dyn
     } else {
         invalidated = m_print->apply(model, new_config);
     }
+    if (z_ctx_changed && invalidated == PrintBase::APPLY_STATUS_UNCHANGED)
+        invalidated = PrintBase::APPLY_STATUS_INVALIDATED;
 
     // Orca: prevent resetting under gcode viewer mode
     if (invalidated != PrintBase::APPLY_STATUS_UNCHANGED) {

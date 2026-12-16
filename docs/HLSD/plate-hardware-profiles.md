@@ -1,31 +1,33 @@
-# Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets
+# Per-Plate & Persistent Per-Bed-Type Z-Offset, Bed Temperature Schedule & Physical Plate Profiles
 
 ## Purpose
 
-Build surfaces (Textured PEI, Smooth PEI, BIQU CryoGrip Glacier/Frostbite, G10, etc.) have distinct thermal adhesion and first-layer squish characteristics that belong to the physical plate rather than the filament or printer profile. This subsystem attaches thermal schedule and Z-compensation overrides directly to each plate, backed by reusable physical plate presets, without duplicating filament or printer profiles.
+Build surfaces (Smooth High Temp PEI, Textured PEI, Cool Plate, SuperTack, BIQU CryoGrip Pro Glacier / Frostbite, G10 Garolite) have distinct first-layer Z-squish and thermal adhesion characteristics that belong to the **physical build sheet per printer** — not to individual project plates or duplicated filament profiles. This subsystem binds persistent Z-offset and thermal schedule defaults directly to `(printer, BedType)` (plus user-defined custom aftermarket plates selectable in the main Prepare sidebar `Bed type` dropdown) while retaining optional per-plate exceptions (`Objects → Plate N`).
 
 ## Configuration & Storage
 
-Four `PrintConfig` options live in `PrintConfigDef` and are synced between a `PartPlate`'s hidden host config and the plate's `Print` config via `PlateModifierHost::kPlateSyncKeys`:
+### 1. Persistent Per-(Printer, BedType) Profiles (`PlateModifierHost.hpp`, `BedTypeProfilesDialog.{hpp,cpp}`)
+Stored in `AppConfig` under section `"bed_type_profiles"` keyed by canonical printer model (`printer_model`, falling back to `printer_settings_id`):
+- `<printer_key>::bt::<int(BedType)>` — built-in `BedType` hardware profile (`btPC`, `btEP`, `btPEI`, `btPTE`, `btPCT`, `btSuperTack`).
+- `<printer_key>::custom::<plate_name>` — user-defined aftermarket plate bound to a `base_bed_type` (e.g. `CryoGrip Pro Glacier` → `btPC`).
+- `<printer_key>::active_custom` — active custom plate name for the printer (cleared when a built-in `BedType` is selected).
 
-| Key | Type | Range | Default | Meaning |
-|---|---|---|---|---|
-| `plate_bed_temp_initial_layer` | `coInt` | `0..150` | `0` | Initial-layer bed temp override (`°C`); `0` inherits filament. |
-| `plate_bed_temp_initial_layers` | `coInt` | `1..50` | `1` | Number of consecutive initial layers to hold the initial bed temperature before emitting `M140 S<normal>`. |
-| `plate_bed_temp` | `coInt` | `0..150` | `0` | Subsequent-layer bed temp override (`°C`); `0` inherits filament. |
-| `plate_z_offset` | `coFloat` | `-2.0..2.0` | `0.0` | Per-plate Z-offset compensation (`mm`). |
+Each `BedTypeHardwareProfile` stores:
+- `z_offset_mm` (`-2.0..+2.0 mm`, default `0.0`)
+- `z_offset_mode` (`Additive` = adds onto `machine_start_gcode` `G29.1 Z`; `Override` = replaces `machine_start_gcode` `G29.1 Z` with exact `z_offset_mm`)
+- `bed_temp_initial_layer` (`0..150 °C`), `bed_temp_initial_layers` (`1..50` layers), `bed_temp` (`0..150 °C`), `bed_temp_delta` (`-50..+50 °C` applied when explicit temp override is `0`)
 
-- **Dependency invalidation (`Print.cpp`):** All four keys belong solely to `steps_gcode` (`psGCodeExport`), so editing them re-exports G-code without re-slicing geometry or supports.
-- **`.3mf` persistence (`Format/bbs_3mf.cpp`):** Saved as optional plate metadata attributes (`plate_bed_temp_initial_layer`, `plate_bed_temp_initial_layers`, `plate_bed_temp`, `plate_z_offset`) only when non-default, preserving 100% backward compatibility with stock `.3mf` files.
-- **Physical Plate Presets (`PlateModifierHost.hpp`, `Tab.cpp`):** `PlateHardwarePreset` defines built-in presets (`Stock / Inherit Filament`, `Textured PEI`, `CryoGrip Pro Glacier`, `CryoGrip Frostbite`, `Smooth PEI / High Temp`) and locale-independent pipe-delimited serialization for user presets stored in `AppConfig` under the `"plate_hardware_presets"` section.
+### 2. Optional Per-Plate Overrides (`PrintConfig`, `Format/bbs_3mf.cpp`)
+Four `PrintConfig` options (`plate_bed_temp_initial_layer`, `plate_bed_temp_initial_layers`, `plate_bed_temp`, `plate_z_offset`) are synced between `PartPlate::config()` and `plate_host().config()` via `kPlateSyncKeys` (`GUI_ObjectSettings.cpp`, `PlateModifierHost.hpp`), explicitly reset in `TabPrintModel::update_model_config()` when absent from a plate (preventing stale UI values across new projects/plates), reflected in the `PartPlate` settings badge, and saved as optional `.3mf` plate metadata only when non-default.
 
-## G-Code Export Semantics (`GCode.{hpp,cpp}`)
+## Precedence & G-Code Export Semantics (`PlateModifierHost.hpp`, `Print.hpp`, `GCode.{hpp,cpp}`)
 
-### Bed Temperature Schedule
-- `GCode::get_bed_temperature(extruder_id, is_first_layer)` returns `plate_bed_temp_initial_layer` (when `> 0` and first layer) or `plate_bed_temp` (when `> 0` and subsequent layer), falling back to the active filament's bed-type temperature when `0`.
-- `GCode::do_export()` overrides the placeholder parser's `bed_temperature_initial_layer`, `first_layer_bed_temperature`, `bed_temperature`, and `bed_temperature_initial_layer_single` variables when the corresponding plate override is `> 0`, ensuring `machine_start_gcode` heats directly to the plate's target.
-- When `plate_bed_temp_initial_layers <= 1`, the stock layer-2 transition inside `m_second_layer_things_done` runs unchanged. When `plate_bed_temp_initial_layers > 1`, `m_bed_temp_layer_counter` tracks printed layers and emits `M140 S<normal>` once on layer `N + 1` (resetting per object in `ByObject` sequential prints).
+`resolve_plate_hardware_config()` runs in `BackgroundSlicingProcess::apply()` and `PartPlate::load_gcode_from_file()` enforcing strict 3-tier precedence:
+1. **Per-Plate override (`Objects → Plate N`)** (if explicitly non-default)
+2. **Persistent `(printer, BedType)` or active Custom Plate profile**
+3. **Filament / `machine_start_gcode` default**
 
-### Z-Compensation Composition
-- **Bambu Lab printers (`print.is_BBL_printer()`):** Because Bambu start G-code routinely sets `G29.1 Z<base>` based on the selected `curr_bed_type`, simply shifting coordinates or prepending `G29.1` would be overwritten or inconsistent with firmware homing. Instead, `parse_last_g29_1_z_offset()` scans the evaluated `machine_start_gcode` for the last active `G29.1 Z<val>` (ignoring comments), adds `plate_z_offset`, and emits `G29.1 Z<total> ; plate Z compensation (<+/-delta> mm)` immediately after `machine_start_gcode`.
-- **Non-BBL printers:** `GCode::effective_z_offset()` adds `plate_z_offset` to `z_offset`, applying the shift directly to exported Z coordinates while leaving all output byte-identical when `plate_z_offset == 0.0`.
+- **Dependency invalidation:** Both the four `plate_*` keys and `Print::set_plate_z_offset_context()` invalidate only `psGCodeExport`, so changing a plate's Z-offset or switching between `Additive` and `Override` re-exports G-code without re-slicing geometry or supports.
+- **Bambu Lab printers (`print.is_BBL_printer()`):** `resolve_bbl_g29_1_z()` evaluates `base_g29_z = parse_last_g29_1_z_offset(machine_start_gcode)` and emits `G29.1 Z<total> ; <provenance comment>` right after `machine_start_gcode` — either `base + z_offset` (`Additive`) or exact `z_offset` (`Override`). When all overrides are `0.0` and mode is `Additive`, nothing is emitted (byte-identical to stock).
+- **Non-BBL printers:** `GCode::effective_z_offset()` adds resolved `plate_z_offset` to `z_offset` directly on exported Z moves.
+- **UI transparency:** `evaluate_start_gcode_g29_1_z()` evaluates `machine_start_gcode` via `PlaceholderParser` for the target `BedType` so the sidebar tooltip/badge, `BedTypeProfilesDialog` live banner, and `TabPrintPlate` inheritance readout always display the exact start G-code baseline and final emitted `G29.1 Z`.

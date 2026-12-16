@@ -50,7 +50,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
 36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
 37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
-38. [Per-Plate Bed Temperature Schedule, Z-Compensation Overrides & Physical Plate Presets](#38-per-plate-bed-temperature-schedule-z-compensation-overrides--physical-plate-presets)
+38. [Per-Plate & Persistent Per-Bed-Type Z-Offset, Bed Temperature Schedule & Custom Physical Plate Profiles](#38-per-plate--persistent-per-bed-type-z-offset-bed-temperature-schedule--custom-physical-plate-profiles)
 39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
 40. [Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation-xyz-overrides--per-object-others-toggle--dimensional-shrinkage-calibration-studio)
 - [Verified Fixes](#verified-fixes)
@@ -701,21 +701,21 @@ Generalizes Feature #36 to **all outer-wall perimeter segments (`erExternalPerim
 
 ---
 
-## 38. Per-Plate Bed Temperature Schedule, Z-Compensation Overrides & Physical Plate Presets
+## 38. Per-Plate & Persistent Per-Bed-Type Z-Offset, Bed Temperature Schedule & Custom Physical Plate Profiles
 
-Allows each build plate to override the active filament's initial-layer bed temperature, hold that initial temperature for `N` consecutive layers before stepping down (`M140 S<normal>`), override the subsequent bed temperature, and apply a per-plate Z-offset compensation (e.g. `-0.04 mm` for Textured PEI or `+0.03 mm` for CryoGrip / smooth plates) — with built-in and user-saved **Physical Plate Presets** right inside the Plate settings tab (100% inert and byte-identical when left at defaults):
-- **Settings (Plate settings tab → `Plate Hardware & Thermal Overrides`, synced via `kPlateSyncKeys` and persisted in `.3mf` plate metadata when non-default):**
-  - `Initial layer bed temp override` (`plate_bed_temp_initial_layer`, `°C`, `0–150`, default `0` = inherit filament)
-  - `Hold initial bed temp for layers` (`plate_bed_temp_initial_layers`, layers, `1–50`, default `1` = stock layer-2 transition; when `> 1`, emits `M140 S<normal>` on layer `N + 1`, resetting per object in `ByObject` sequential prints)
-  - `Subsequent layers bed temp override` (`plate_bed_temp`, `°C`, `0–150`, default `0` = inherit filament)
-  - `Plate Z-offset compensation` (`plate_z_offset`, `mm`, `-2.0..+2.0`, default `0.0` mm)
-- **Physical Plate Presets (`PlateHardwarePreset` in `PlateModifierHost.hpp`, UI bar in `TabPrintPlate`):**
-  - Built-in presets (`Stock / Inherit Filament`, `Textured PEI`, `CryoGrip Pro Glacier`, `CryoGrip Frostbite`, `Smooth PEI / High Temp`) plus user-saved custom presets persisted in `AppConfig` (`"plate_hardware_presets"`) with one-click Apply, Save, and Delete.
-- **G-code Emission & BBL Compatibility (`GCode.{hpp,cpp}`, `PlateModifierHost.hpp`, `Print.cpp`):**
-  - Overrides `get_bed_temperature()` and start G-code placeholders (`bed_temperature_initial_layer`, `first_layer_bed_temperature`, `bed_temperature`, `bed_temperature_initial_layer_single`) when non-zero; invalidates only `psGCodeExport`.
-  - On Bambu Lab printers (`is_BBL_printer()`), `parse_last_g29_1_z_offset()` composes `plate_z_offset` additively onto any `G29.1 Z<base>` emitted by `machine_start_gcode` and outputs `G29.1 Z<total> ; plate Z compensation (<+/-delta> mm)` right after `machine_start_gcode` so firmware does not overwrite the plate's offset. On non-BBL printers, applies `plate_z_offset` via `GCode::effective_z_offset()` on exported Z moves.
-- Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `docs/HLSD/plate-hardware-profiles.md`.
-- Tests: `tests/libslic3r/test_plate_modifier_host.cpp` (`[PlateModifierHost][PlateHardware]`), `tests/fff_print/test_gcode.cpp` (`[GCode][PlateHardware]`).
+Binds **persistent Z-offset compensation** and **bed temperature schedule defaults** directly to each **(printer, physical Bed Type)** — including user-defined aftermarket build sheets (e.g., `CryoGrip Pro Glacier`, `CryoGrip Frostbite`, `G10 Garolite`) selectable right inside the main Prepare sidebar **`Bed type`** dropdown — while retaining optional per-plate overrides (`Objects → Plate N`) with strict 3-tier precedence (`Plate N override > Persistent BedType profile > Filament / Machine Start G-code default`, 100% inert and byte-identical when left at defaults):
+- **Persistent Per-Bed-Type & Custom Plate Profiles (`BedTypeHardwareProfile` in `PlateModifierHost.hpp`, `BedTypeProfilesDialog.{hpp,cpp}`):**
+  - Stored in `AppConfig` under `"bed_type_profiles"` keyed by canonical printer model (`printer_model` / `printer_settings_id`) + Bed Type (`::bt::<id>`) or custom plate (`::custom::<name>`), so calibrated offsets persist across restarts, new projects, and every plate (`Plate 1, 2, 3…`).
+  - Supports **Z-Offset (`-2.0..+2.0 mm`)**, **Z-Offset Mode (`Additive to start G-code G29.1` vs `Override start G-code G29.1`)**, **Initial Layer Temp Override**, **Hold Initial Layers (`1–50`)**, **Other Layers Temp Override**, and **Relative Bed Temp Delta (`-50..+50 °C`, e.g., `-15 °C` for CryoGrip without cloning filament presets)**.
+  - **Direct UI Access:** Compact edit button + live Z-offset badge (`Z -0.050`) directly inside the main Prepare sidebar **`Bed type`** card (`Plater.cpp`), full multi-plate table in **Printer Settings → Printable space → Bed plate Z-offset profiles** (`TabPrinter::create_bed_type_profiles_widget`), and live inherited Z-offset & resolved `G29.1 Z` banner inside **Objects → Plate N → Plate Settings** (`TabPrintPlate::refresh_plate_z_summary`).
+  - Evaluates the active printer's `machine_start_gcode` via `PlaceholderParser` + `parse_last_g29_1_z_offset()` to display the exact start G-code baseline and final emitted `G29.1 Z` live in the UI (zero hidden stacking surprises).
+- **Per-Plate Overrides (`Objects → Plate N → Plate Hardware & Thermal Overrides`, synced via `kPlateSyncKeys` and persisted in `.3mf` plate metadata when non-default):**
+  - `plate_bed_temp_initial_layer` (`0–150 °C`), `plate_bed_temp_initial_layers` (`1–50` layers), `plate_bed_temp` (`0–150 °C`), and `plate_z_offset` (`-2.0..+2.0 mm`).
+- **G-code Emission & BBL Compatibility (`GCode.{hpp,cpp}`, `PlateModifierHost.hpp`, `Print.{hpp,cpp}`, `BackgroundSlicingProcess.cpp`, `PartPlate.cpp`):**
+  - `resolve_plate_hardware_config()` applies `Plate N > BedType profile > default` and populates `Print::set_plate_z_offset_context()` (invalidating only `psGCodeExport`).
+  - On Bambu Lab printers (`is_BBL_printer()`), `resolve_bbl_g29_1_z()` composes Additive or Override `G29.1 Z` after `machine_start_gcode` with a transparent provenance comment (e.g., `G29.1 Z-0.070 ; Z compensation: base -0.020 + Smooth High Temp Plate -0.050 mm`). On non-BBL printers, applies effective Z-offset via `GCode::effective_z_offset()`.
+- Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Print.{hpp,cpp}`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/Format/bbs_3mf.cpp`, `src/slic3r/GUI/BedTypeProfilesDialog.{hpp,cpp}`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `src/slic3r/GUI/BackgroundSlicingProcess.cpp`, `src/slic3r/GUI/PartPlate.cpp`, `src/slic3r/GUI/GUI_ObjectSettings.cpp`, `docs/HLSD/plate-hardware-profiles.md`.
+- Tests: `tests/libslic3r/test_plate_modifier_host.cpp` (`[PlateModifierHost][PlateHardware]`), `tests/fff_print/test_gcode.cpp` (`[GCode][PlateHardware]`), `tests/fff_print/test_bed_type_z_offset.cpp` (`[BedTypeZOffset]`).
 
 ---
 
@@ -759,6 +759,8 @@ Adds per-filament **post-annealing X/Y/Z shrinkage overrides**, a slice-time **`
 ---
 
 ## Verified Fixes
+
+- **Stale `plate_z_offset` & `plate_bed_temp_*` UI Values Across New Projects / Plates (`Tab.cpp`, `GUI_ObjectSettings.cpp`, `PartPlate.cpp`):** Explicitly reset `plate_bed_temp_initial_layer` (`0`), `plate_bed_temp_initial_layers` (`1`), `plate_bed_temp` (`0`), and `plate_z_offset` (`0.0`) inside `TabPrintModel::update_model_config()` when absent from `plate_config`, added all four `plate_*` keys to `kPlateSyncKeys` in `GUI_ObjectSettings.cpp` so `.3mf`-loaded plate overrides sync cleanly to the UI, and included non-default plate hardware overrides in `PartPlate::has_plate_settings`.
 
 - **WebView2 `ERR_FILE_NOT_FOUND` in Universal Bayesian Parameter Studio & Start Sequence Studio (`TopSurfaceOptimizerDialog.cpp`, `StartSequenceStudioDialog.cpp`):** Fixed `create_webview()` relative resource paths from `"dialog/.../index.html"` to `"web/dialog/.../index.html"` to match `WebViewHostDialog::build_resource_url()` (`resources_dir() / resource_path`).
 - **Box-Select Empty Space Crash With Active Transform Gizmo (`GLCanvas3D.cpp`, `Selection.hpp/.cpp`, `GLGizmoMove/Scale/Rotate.cpp`):** Fixed `ACCESS_VIOLATION` (`0xC0000005` @ `0x28`) by closing active gizmos via `deselect_all()` + `m_dirty = true` in `GLCanvas3D::_update_selection_from_hover()` on empty rectangle selection, guarding `Selection::get_first_volume()` and `Selection::get_bounding_box_in_*reference_system()` against empty/invalid selections, and adding empty-selection guards in Move/Scale/Rotate gizmo render paths.

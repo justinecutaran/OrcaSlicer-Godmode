@@ -242,7 +242,9 @@ bool ObjectSettings::update_settings_list()
             static const std::vector<std::string> kPlateSyncKeys = {
                 "curr_bed_type", "skirt_start_angle", "first_layer_print_sequence",
                 "first_layer_sequence_choice", "other_layers_print_sequence",
-                "other_layers_sequence_choice", "print_sequence", "spiral_mode"
+                "other_layers_sequence_choice", "print_sequence", "spiral_mode",
+                "plate_bed_temp_initial_layer", "plate_bed_temp_initial_layers",
+                "plate_bed_temp", "plate_z_offset"
             };
             const DynamicPrintConfig* raw_plate_cfg = plate->config();
             for (const std::string& pk : kPlateSyncKeys) {
