@@ -53,6 +53,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 38. [Per-Plate & Persistent Per-Bed-Type Z-Offset, Bed Temperature Schedule & Custom Physical Plate Profiles](#38-per-plate--persistent-per-bed-type-z-offset-bed-temperature-schedule--custom-physical-plate-profiles)
 39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
 40. [Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation-xyz-overrides--per-object-others-toggle--dimensional-shrinkage-calibration-studio)
+41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset (Multi-Patch)`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset-multi-patch)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -755,6 +756,30 @@ Adds per-filament **post-annealing X/Y/Z shrinkage overrides**, a slice-time **`
   - Computes **Two-Point Z Slope shrinkage %** `(z100 - z50) / (t100 - t50)` (eliminating constant first-layer squish) + First-Layer Z Bias (mm), XY Shrinkage, XY Skew angle, and Wall Offset → Contour/Hole compensation, with 1-click native Apply buttons for **Standard Filament (X/Y/Z)**, **Annealed Filament (X/Y/Z)**, **Printer Mechanical (X/Y)**, and **Process Contour & Hole Compensation** (plus collapsible legacy Python XY Skew post-processing script).
 - Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.{hpp,cpp}`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/ShrinkageCalibrationDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `resources/calib/shrinkage/CaliFlower.stl`, `resources/web/dialog/ShrinkageCalibration/index.html`, `docs/HLSD/annealed-shrinkage-calibration.md`.
 - Tests: `tests/fff_print/test_annealed_shrinkage.cpp` (`[AnnealedShrinkage]`).
+
+---
+
+## 41. Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset (Multi-Patch)`)
+
+Adds a built-in single-plate **Multi-Patch Z-Offset Calibration Test** (`CalibMode::Calib_Z_Offset`) that generates 5–9+ stepped first-layer test patches printed sequentially (`By object`) from **highest Z (`+`) down to lowest Z (`-`)** with firmware-native Z-offset switching, hard bed-crash clamping, and 1-click Apply into **Persistent Active Bed Type Profile** or **Active Plate (`plate_z_offset`)** (100% inert on normal prints):
+- **Calibration Geometry & Stepping (`src/libslic3r/calib.{hpp,cpp}`):**
+  - `CalibMode::Calib_Z_Offset` plus `Calib_Params::z_offset_safety_floor` (`-0.20 mm` default) and `z_offset_allow_below_floor`.
+  - `compute_z_offset_calib_steps(start, end, step)` always sorts descending (highest `+` Z first, closest `-` Z last) so overly low offsets appear last and can be aborted safely.
+  - `make_z_offset_patch_mesh()` builds a 1-layer square (`initial_layer_print_height` thick, default `35 × 35 mm`) plus an optional 2-layer embossed 7-segment label tab (`-0.04`, `+0.02`, etc.) on the top edge so peeled patches remain identifiable.
+  - `format_z_offset_patch_name()` / `parse_z_offset_patch_delta()` encode/decode per-patch deltas deterministically, and `clamp_z_offset_calib_total()` enforces the `-0.20 mm` hard safety floor relative to probed `Z=0` unless explicitly unlocked.
+- **Cross-Firmware Per-Patch G-code Emission (`src/libslic3r/GCode.{hpp,cpp}`):**
+  - Enforces descending delta print order across `sequence_groups` in `GCode::do_export()`.
+  - Between patches (during travel), emits:
+    - **Bambu Lab (`is_BBL_printer()`):** Composed `G29.1 Z<baseline + delta>` (additive onto resolved `machine_start_gcode` + bed-type/plate baseline, clamped to safety floor), restoring `G29.1 Z<baseline>` cleanly before `machine_end_gcode`.
+    - **Klipper:** `SET_GCODE_OFFSET Z=<delta> MOVE=1` (restoring `SET_GCODE_OFFSET Z=0 MOVE=1` before `machine_end_gcode`).
+    - **Marlin / RepRap / Generic:** Direct per-patch Z-coordinate shift via `m_calib_z_patch_shift` inside `GCode::effective_z_offset()` (clamped `>= 0.05 mm`).
+- **Native Calibration Dialog & One-Click Apply (`CalibZOffsetDialog.{hpp,cpp}`, `MainFrame.{hpp,cpp}`, `Plater.{hpp,cpp}`):**
+  - Accessible via **Calibration → Z-Offset (Multi-Patch)** (`CalibKind::ZOffset`).
+  - Configures Start Z (`-0.06 mm`), End Z (`+0.06 mm`), Step (`0.02 mm`), Patch Size (`35 mm`), optional embossed label tab, safety-floor override, and shows a live patch order + safety floor warning preview plus an inline **Visual Reading Guide** (`Too High`, `Target`, `Too Low`).
+  - **`Generate Calibration Plate`** creates a clean plate in `ByObject` mode with `elefant_foot_compensation = 0` so first-layer inset does not mask squish diagnosis.
+  - **One-click Apply** writes the winning patch delta straight into the active **Persistent Bed Type Profile** (Feature #38) or **Active Plate (`plate_z_offset`)**.
+- Key files: `src/libslic3r/calib.{hpp,cpp}`, `src/libslic3r/GCode.{hpp,cpp}`, `src/slic3r/GUI/CalibZOffsetDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/CMakeLists.txt`, `docs/HLSD/z-offset-calibration.md`.
+- Tests: `tests/fff_print/test_calib_z_offset.cpp` (`[CalibZOffset]`).
 
 ---
 

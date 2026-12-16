@@ -1005,4 +1005,163 @@ double CalibPressureAdvancePattern::pattern_shift() const
     return (wall_count() - 1) * line_spacing_first_layer() + line_width_first_layer() + m_glyph_padding_horizontal;
 }
 
+std::vector<double> compute_z_offset_calib_steps(double start_z, double end_z, double step_z)
+{
+    const double lo   = std::min(start_z, end_z);
+    const double hi   = std::max(start_z, end_z);
+    const double step = std::max(0.005, std::abs(step_z));
+
+    std::vector<double> vals;
+    constexpr size_t kMaxPatches = 25;
+    for (size_t i = 0; i < kMaxPatches; ++i) {
+        double v = hi - static_cast<double>(i) * step;
+        if (v < lo - 1e-6)
+            break;
+        if (std::abs(v) < 1e-5)
+            v = 0.0;
+        else
+            v = std::round(v * 1000.0) / 1000.0;
+        vals.push_back(v);
+    }
+    if (vals.empty())
+        vals.push_back(0.0);
+    return vals;
+}
+
+std::string format_z_offset_patch_name(size_t index_1based, double delta_mm)
+{
+    char buf[96];
+    const double clean = (std::abs(delta_mm) < 1e-5) ? 0.0 : delta_mm;
+    std::snprintf(buf, sizeof(buf), "ZOffset_Patch_%zu (%+.3fmm)", index_1based, clean);
+    return std::string(buf);
+}
+
+std::optional<double> parse_z_offset_patch_delta(const std::string &object_name)
+{
+    const size_t open = object_name.rfind('(');
+    const size_t mm   = object_name.rfind("mm)");
+    if (open == std::string::npos || mm == std::string::npos || mm <= open + 1)
+        return std::nullopt;
+
+    const std::string tok = object_name.substr(open + 1, mm - open - 1);
+    std::istringstream iss(tok);
+    iss.imbue(std::locale::classic());
+    double val = 0.0;
+    if (!(iss >> val) || !std::isfinite(val))
+        return std::nullopt;
+    return val;
+}
+
+double clamp_z_offset_calib_total(
+    double baseline_z,
+    double patch_delta,
+    double safety_floor,
+    bool   allow_below_floor,
+    bool  *was_clamped)
+{
+    const double raw = baseline_z + patch_delta;
+    if (!allow_below_floor && raw < safety_floor) {
+        if (was_clamped)
+            *was_clamped = true;
+        return safety_floor;
+    }
+    if (was_clamped)
+        *was_clamped = false;
+    return raw;
+}
+
+namespace {
+
+void append_box_to_mesh(TriangleMesh &dst, double x0, double y0, double z0, double sx, double sy, double sz)
+{
+    if (sx <= 0.0 || sy <= 0.0 || sz <= 0.0)
+        return;
+    TriangleMesh box = make_cube(sx, sy, sz);
+    box.translate(Vec3f(static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(z0)));
+    dst.merge(box);
+}
+
+// Crisp 7-segment / glyph strokes for raised 2nd-layer embossed labels on Z-offset patch tabs.
+void append_glyph_on_tab(TriangleMesh &dst, char ch, double ox, double oy, double z0, double cw, double ch_h, double stroke, double height)
+{
+    auto seg_top    = [&]() { append_box_to_mesh(dst, ox, oy + ch_h - stroke, z0, cw, stroke, height); };
+    auto seg_mid    = [&]() { append_box_to_mesh(dst, ox, oy + 0.5 * (ch_h - stroke), z0, cw, stroke, height); };
+    auto seg_bot    = [&]() { append_box_to_mesh(dst, ox, oy, z0, cw, stroke, height); };
+    auto seg_tl     = [&]() { append_box_to_mesh(dst, ox, oy + 0.5 * ch_h - 0.5 * stroke, z0, stroke, 0.5 * ch_h + 0.5 * stroke, height); };
+    auto seg_bl     = [&]() { append_box_to_mesh(dst, ox, oy, z0, stroke, 0.5 * ch_h + 0.5 * stroke, height); };
+    auto seg_tr     = [&]() { append_box_to_mesh(dst, ox + cw - stroke, oy + 0.5 * ch_h - 0.5 * stroke, z0, stroke, 0.5 * ch_h + 0.5 * stroke, height); };
+    auto seg_br     = [&]() { append_box_to_mesh(dst, ox + cw - stroke, oy, z0, stroke, 0.5 * ch_h + 0.5 * stroke, height); };
+
+    switch (ch) {
+    case '+':
+        seg_mid();
+        append_box_to_mesh(dst, ox + 0.5 * (cw - stroke), oy + 0.15 * ch_h, z0, stroke, 0.70 * ch_h, height);
+        break;
+    case '-':
+        seg_mid();
+        break;
+    case '.':
+        append_box_to_mesh(dst, ox + 0.3 * cw, oy, z0, stroke * 1.2, stroke * 1.2, height);
+        break;
+    case '0': seg_top(); seg_bot(); seg_tl(); seg_bl(); seg_tr(); seg_br(); break;
+    case '1': seg_tr(); seg_br(); break;
+    case '2': seg_top(); seg_tr(); seg_mid(); seg_bl(); seg_bot(); break;
+    case '3': seg_top(); seg_tr(); seg_mid(); seg_br(); seg_bot(); break;
+    case '4': seg_tl(); seg_mid(); seg_tr(); seg_br(); break;
+    case '5': seg_top(); seg_tl(); seg_mid(); seg_br(); seg_bot(); break;
+    case '6': seg_top(); seg_tl(); seg_mid(); seg_bl(); seg_br(); seg_bot(); break;
+    case '7': seg_top(); seg_tr(); seg_br(); break;
+    case '8': seg_top(); seg_mid(); seg_bot(); seg_tl(); seg_bl(); seg_tr(); seg_br(); break;
+    case '9': seg_top(); seg_tl(); seg_tr(); seg_mid(); seg_br(); seg_bot(); break;
+    default: break;
+    }
+}
+
+} // namespace
+
+TriangleMesh make_z_offset_patch_mesh(
+    double patch_size_mm,
+    double first_layer_height_mm,
+    double layer_height_mm,
+    double delta_mm,
+    bool   add_label_tab)
+{
+    const double sz  = std::clamp(patch_size_mm, 15.0, 100.0);
+    const double h1  = std::clamp(first_layer_height_mm, 0.08, 0.60);
+    const double h2  = std::clamp(layer_height_mm, 0.08, 0.60);
+
+    // Pure 1-layer inspection square: [0..sz] x [0..sz] x [0..h1]
+    TriangleMesh mesh = make_cube(sz, sz, h1);
+
+    if (add_label_tab) {
+        // Small tab extending along the +Y edge so the main square stays 100% flat 1-layer.
+        const double tab_depth = 7.0;
+        const double tab_width = std::min(sz, 26.0);
+        const double tab_x0    = 0.5 * (sz - tab_width);
+        const double tab_y0    = sz;
+        append_box_to_mesh(mesh, tab_x0, tab_y0, 0.0, tab_width, tab_depth, h1);
+
+        char label_buf[32];
+        const double clean = (std::abs(delta_mm) < 1e-5) ? 0.0 : delta_mm;
+        std::snprintf(label_buf, sizeof(label_buf), "%+.2f", clean);
+        const std::string text(label_buf);
+
+        const double char_w  = 3.0;
+        const double char_h  = 4.6;
+        const double stroke  = 0.85;
+        const double gap     = 1.0;
+        const double total_w = text.size() * char_w + (text.size() > 1 ? (text.size() - 1) * gap : 0.0);
+        const double scale   = (total_w > tab_width - 2.0) ? ((tab_width - 2.0) / total_w) : 1.0;
+        const double cw      = char_w * scale;
+        const double cg      = gap * scale;
+        const double start_x = tab_x0 + 0.5 * (tab_width - total_w * scale);
+        const double start_y = tab_y0 + 0.5 * (tab_depth - char_h);
+
+        for (size_t i = 0; i < text.size(); ++i)
+            append_glyph_on_tab(mesh, text[i], start_x + i * (cw + cg), start_y, h1, cw, char_h, stroke * scale, h2);
+    }
+
+    return mesh;
+}
+
 } // namespace Slic3r

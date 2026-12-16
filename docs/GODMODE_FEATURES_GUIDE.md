@@ -74,6 +74,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   38. [Per-Plate Bed Temperature Schedule, Z-Compensation & Physical Plate Presets](#38-per-plate-bed-temperature-schedule-z-compensation--physical-plate-presets)
   39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
   40. [Annealed Shrinkage Compensation & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation--dimensional-shrinkage-calibration-studio)
+  41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset)
 
 ---
 
@@ -783,6 +784,30 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
    - **`Apply Contour & Hole Comp. → Process`**
 
 *(Full design doc: [`docs/HLSD/annealed-shrinkage-calibration.md`](HLSD/annealed-shrinkage-calibration.md))*
+
+---
+
+### 41. Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset`)
+
+**Problem solved:** Dialing in first-layer squish on Smooth PEI, Textured PEI, or aftermarket CryoGrip plates previously required printing a single-layer square, manually editing `G29.1 Z` or `plate_z_offset`, reslicing, and repeating 4–6 times.
+
+#### How to use
+1. Open **Calibration → Z-Offset (Multi-Patch)** from the top menu.
+2. Adjust the test range (defaults: **Start `-0.06 mm`**, **End `+0.06 mm`**, **Step `0.02 mm`** → 7 patches, **Patch size `35 × 35 mm`**) and optionally keep the 2-layer embossed delta label tab enabled so peeled squares stay labeled.
+3. Review the live **Patch Sequence & Safety Preview** — patches always print **highest Z (`+`) first down to lowest Z (`-`) last** in **`By object`** order so any overly close offset appears last and can be aborted safely, and total Z is hard-clamped at **`-0.20 mm`** relative to probed `Z=0` unless explicitly unlocked.
+4. Click **`Generate Calibration Plate`** (automatically sets `By object` sequence and `elefant_foot_compensation = 0`), slice, and print (~2–3 minutes).
+5. Compare your patches against the dialog's inline **Visual Reading Guide**:
+   - **Too High (`+`):** separated filament noodles, visible gaps between lines, weak bed adhesion.
+   - **Target (`0`):** smooth, uniform, fully fused sheet with crisp edges and no ridges.
+   - **Too Low (`-`):** rough ripples, elephant-foot ridges between lines, translucent streaks, or nozzle scraping.
+6. Enter the winning delta directly in the dialog and click **`Apply to Active Bed Type Profile`** (persists globally for that physical build sheet via Feature #38) or **`Apply to Active Plate (plate_z_offset)`**.
+
+#### Firmware Support
+- **Bambu Lab:** Emits additive `G29.1 Z<baseline + delta>` between patches and cleanly restores `G29.1 Z<baseline>` before `machine_end_gcode`.
+- **Klipper:** Emits `SET_GCODE_OFFSET Z=<delta> MOVE=1` between patches and restores `SET_GCODE_OFFSET Z=0 MOVE=1` before `machine_end_gcode`.
+- **Marlin / RepRap / Generic:** Applies per-patch direct Z-coordinate shifts (`>= 0.05 mm` floor) so it works on all firmware without live babystepping commands.
+
+*(Full design doc: [`docs/HLSD/z-offset-calibration.md`](HLSD/z-offset-calibration.md))*
 
 ---
 

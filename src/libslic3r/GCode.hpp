@@ -960,8 +960,17 @@ protected:
     // Per-plate multi-layer initial bed temperature hold state (FEAT-2).
     bool                                m_bed_temp_stepped_down;
     int                                 m_bed_temp_layer_counter;
+    // Per-patch Z shift for Marlin/RepRap/Generic firmware in CalibMode::Calib_Z_Offset (FEAT-3).
+    double                              m_calib_z_patch_shift{0.0};
     double                              effective_z_offset() const {
-        return m_config.z_offset.value + (const_cast<GCode*>(this)->is_BBL_Printer() ? 0.0 : m_config.plate_z_offset.value);
+        double base = m_config.z_offset.value + (const_cast<GCode*>(this)->is_BBL_Printer() ? 0.0 : m_config.plate_z_offset.value);
+        if (std::abs(m_calib_z_patch_shift) > EPSILON) {
+            const double first_h = std::max(0.05, m_config.initial_layer_print_height.value);
+            const double total   = base + m_calib_z_patch_shift;
+            // Safety clamp for non-babystepping firmware: never allow commanded first-layer Z < 0.05 mm.
+            return std::max(0.05 - first_h, total);
+        }
+        return base;
     }
     // Index of a last object copy extruded.
     std::pair<const PrintObject*, Point> m_last_obj_copy;

@@ -7,12 +7,14 @@
 #include <vector>
 #include <utility>
 #include <memory>
+#include <optional>
 #define calib_pressure_advance_dd
 
 #include "GCodeWriter.hpp"
 #include "PrintConfig.hpp"
 #include "BoundingBox.hpp"
 #include "CustomGCode.hpp"
+#include "TriangleMesh.hpp"
 
 namespace Slic3r {
 
@@ -33,7 +35,8 @@ enum class CalibMode : int {
     Calib_Retraction_tower,
     Calib_Input_shaping_freq,
     Calib_Input_shaping_damp,
-    Calib_Cornering
+    Calib_Cornering,
+    Calib_Z_Offset
 };
 
 enum class CalibState { Start = 0, Preset, Calibration, CoarseSave, FineCalibration, Save, Finish };
@@ -56,8 +59,19 @@ struct Calib_Params
     // When false the 0.4 mm / 0.2 mm reference model is printed as-is.
     bool nozzle_based_resize = true;
 
+    // Z-Offset multi-patch calibration safety guard (FEAT-3).
+    double z_offset_safety_floor      = -0.20;
+    bool   z_offset_allow_below_floor = false;
+
     CalibMode mode;
 };
+
+// Z-Offset multi-patch calibration helpers (FEAT-3).
+std::vector<double>   compute_z_offset_calib_steps(double start_z, double end_z, double step_z);
+std::string           format_z_offset_patch_name(size_t index_1based, double delta_mm);
+std::optional<double> parse_z_offset_patch_delta(const std::string &object_name);
+double                clamp_z_offset_calib_total(double baseline_z, double patch_delta, double safety_floor, bool allow_below_floor, bool *was_clamped = nullptr);
+TriangleMesh          make_z_offset_patch_mesh(double patch_size_mm, double first_layer_height_mm, double layer_height_mm, double delta_mm, bool add_label_tab);
 
 // Number of printed layers per speed block in the VFA tower. The base model has 5 mm blocks designed
 // for a 0.2 mm layer height (0.4 mm nozzle), i.e. 25 layers per block.

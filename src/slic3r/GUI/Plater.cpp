@@ -17881,6 +17881,121 @@ bool Plater::calib_shrinkage_plate(double scale_pct, bool include_z_towers, bool
     return true;
 }
 
+bool Plater::calib_z_offset_plate(
+    double       start_z,
+    double       end_z,
+    double       step_z,
+    double       patch_size_mm,
+    bool         add_label_tab,
+    double       safety_floor_mm,
+    bool         allow_below_floor,
+    std::string *error_out)
+{
+    const std::vector<double> deltas = compute_z_offset_calib_steps(start_z, end_z, step_z);
+    if (deltas.empty()) {
+        if (error_out)
+            *error_out = "No valid Z-offset patches generated for the requested range.";
+        return false;
+    }
+
+    if (new_project(false, false, _L("Z-Offset Calibration")) == wxID_CANCEL) {
+        if (error_out)
+            *error_out = "Cancelled by user.";
+        return false;
+    }
+
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    double first_layer_h = 0.2;
+    double layer_h       = 0.2;
+    Vec2d  bed_min(0.0, 0.0);
+    Vec2d  bed_max(256.0, 256.0);
+    if (wxGetApp().preset_bundle) {
+        const DynamicPrintConfig full_cfg = wxGetApp().preset_bundle->full_config();
+        first_layer_h = std::clamp(full_cfg.opt_float("initial_layer_print_height"), 0.08, 0.60);
+        layer_h       = std::clamp(full_cfg.opt_float("layer_height"), 0.08, 0.60);
+        if (const auto *bed_opt = full_cfg.opt<ConfigOptionPoints>("printable_area");
+            bed_opt && !bed_opt->values.empty()) {
+            bed_min = bed_opt->values.front();
+            bed_max = bed_opt->values.front();
+            for (const Vec2d &pt : bed_opt->values) {
+                bed_min.x() = std::min(bed_min.x(), pt.x());
+                bed_min.y() = std::min(bed_min.y(), pt.y());
+                bed_max.x() = std::max(bed_max.x(), pt.x());
+                bed_max.y() = std::max(bed_max.y(), pt.y());
+            }
+        }
+    }
+
+    const double sz     = std::clamp(patch_size_mm, 15.0, 80.0);
+    const double tab_d  = add_label_tab ? 7.0 : 0.0;
+    const double gap_x  = 10.0;
+    const double gap_y  = 12.0;
+    const double cell_w = sz + gap_x;
+    const double cell_h = sz + tab_d + gap_y;
+
+    const double usable_w = std::max(cell_w, (bed_max.x() - bed_min.x()) - 24.0);
+    const size_t cols = std::max<size_t>(1, std::min(deltas.size(), static_cast<size_t>(std::floor(usable_w / cell_w))));
+    const size_t rows = (deltas.size() + cols - 1) / cols;
+
+    const double grid_w     = cols * sz + (cols > 1 ? (cols - 1) * gap_x : 0.0);
+    const double grid_h     = rows * (sz + tab_d) + (rows > 1 ? (rows - 1) * gap_y : 0.0);
+    const Vec2d  bed_center = 0.5 * (bed_min + bed_max);
+    const double origin_x   = bed_center.x() - 0.5 * grid_w;
+    const double origin_y   = bed_center.y() + 0.5 * grid_h - (sz + tab_d);
+
+    Model temp_model;
+    ModelObjectPtrs new_objects;
+    for (size_t i = 0; i < deltas.size(); ++i) {
+        const size_t row = i / cols;
+        const size_t col = i % cols;
+
+        TriangleMesh mesh = make_z_offset_patch_mesh(sz, first_layer_h, layer_h, deltas[i], add_label_tab);
+        mesh.translate(Vec3f(static_cast<float>(-0.5 * sz), static_cast<float>(-0.5 * (sz + tab_d)), 0.0f));
+
+        ModelObject *mo = temp_model.add_object();
+        mo->name        = format_z_offset_patch_name(i + 1, deltas[i]);
+        mo->add_volume(std::move(mesh))->set_type(ModelVolumeType::MODEL_PART);
+        mo->config.set_key_value("elefant_foot_compensation", new ConfigOptionFloat(0.0));
+        mo->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btNoBrim));
+        mo->config.set_key_value("skirt_loops", new ConfigOptionInt(0));
+        mo->config.set_key_value("bottom_surface_pattern", new ConfigOptionEnum<InfillPattern>(ipMonotonicLine));
+
+        ModelInstance *inst = mo->add_instance();
+        const double px = origin_x + col * cell_w + 0.5 * sz;
+        const double py = origin_y - row * cell_h + 0.5 * (sz + tab_d);
+        inst->set_offset(Vec3d(px, py, 0.0));
+        new_objects.push_back(mo);
+    }
+
+    p->load_model_objects(new_objects, false, false);
+
+    // Force ByObject sequential print on active plate so each patch gets its own Z-offset command.
+    if (PartPlate *plate = p->partplate_list.get_curr_plate()) {
+        plate->set_print_seq(PrintSequence::ByObject);
+    }
+    if (wxGetApp().preset_bundle) {
+        DynamicPrintConfig &pcfg = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        pcfg.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence::ByObject));
+        if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINT)) {
+            tab->load_current_preset();
+            tab->update_dirty();
+        }
+    }
+
+    Calib_Params params;
+    params.mode                       = CalibMode::Calib_Z_Offset;
+    params.start                      = start_z;
+    params.end                        = end_z;
+    params.step                       = step_z;
+    params.z_offset_safety_floor      = safety_floor_mm;
+    params.z_offset_allow_below_floor = allow_below_floor;
+    p->background_process.fff_print()->set_calib_params(params);
+
+    update();
+    return true;
+}
+
 namespace {
 
 void append_box_to_its(indexed_triangle_set &its, float x0, float y0, float z0, float dx, float dy, float dz)

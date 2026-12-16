@@ -3679,6 +3679,20 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
         // Order object instances for sequential / mixed print.
         print_object_instances_ordering = sort_object_instances_by_model_order(print);
         sequence_groups = print.build_print_sequence_groups(print_object_instances_ordering);
+        // FEAT-3: Guarantee Z-Offset calibration patches ALWAYS print from highest Z (+)
+        // down toward lowest Z (-) so any overly low offset appears last and can be aborted safely.
+        if (print.calib_params().mode == CalibMode::Calib_Z_Offset) {
+            std::stable_sort(sequence_groups.begin(), sequence_groups.end(),
+                [](const Print::PrintSequenceGroup &a, const Print::PrintSequenceGroup &b) {
+                    const double da = (!a.instances.empty() && a.instances.front()->print_object->model_object())
+                                          ? parse_z_offset_patch_delta(a.instances.front()->print_object->model_object()->name).value_or(0.0)
+                                          : 0.0;
+                    const double db = (!b.instances.empty() && b.instances.front()->print_object->model_object())
+                                          ? parse_z_offset_patch_delta(b.instances.front()->print_object->model_object()->name).value_or(0.0)
+                                          : 0.0;
+                    return da > db;
+                });
+        }
         // Find the 1st printing group, find its tool ordering and the initial extruder ID.
         first_has_extrude_group_idx = 0;
         bool find_fist_non_support_filament = false;
@@ -4505,13 +4519,16 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     file.writeln(machine_start_gcode);
     // Per-Bed-Type / per-plate Z compensation for Bambu Lab printers:
     // supports both Additive and Override modes over machine_start_gcode G29.1 Z.
+    double calib_z_baseline_g29 = 0.0;
     if (print.is_BBL_printer()) {
         const double base_g29_z = parse_last_g29_1_z_offset(machine_start_gcode);
         const ResolvedBblG29Z g29 = resolve_bbl_g29_1_z(
             base_g29_z, print.plate_z_offset_context(), m_config.plate_z_offset.value);
+        calib_z_baseline_g29 = g29.should_emit ? g29.total_z : base_g29_z;
         if (g29.should_emit)
             file.write_format("G29.1 Z%.3f ; %s\n", g29.total_z, g29.comment.c_str());
     }
+    m_calib_z_patch_shift = 0.0;
     // Mark the end of the machine start g-code so the GCodeProcessor usage-block builder knows where user
     // g-code ends and can start attributing filament/extruder usage. Gated on enable_pre_heating: only the
     // injector fleet (H2D/X2D/H2D-Pro/H2C) emits it; the byte-frozen fleet (X1/P1/A1/H2S, flag false) never
@@ -4842,6 +4859,35 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 m_belt_in_band = false;
                 // Process all layers of this sequential unit (either ByLayer group or single ByObject instance).
                 tool_ordering.cal_most_used_extruder(print.config());
+                if (print.calib_params().mode == CalibMode::Calib_Z_Offset && !group.is_by_layer) {
+                    const Calib_Params &cp = print.calib_params();
+                    const std::string obj_name = first_obj.model_object() ? first_obj.model_object()->name : std::string();
+                    const double patch_delta   = parse_z_offset_patch_delta(obj_name).value_or(0.0);
+                    bool was_clamped           = false;
+                    if (print.is_BBL_printer()) {
+                        const double safe_total = clamp_z_offset_calib_total(
+                            calib_z_baseline_g29, patch_delta, cp.z_offset_safety_floor, cp.z_offset_allow_below_floor, &was_clamped);
+                        file.write_format("G29.1 Z%.3f ; Z-Offset Calib patch %zu (base %+.3f, delta %+.3f mm%s)\n",
+                                          safe_total, finished_objects + 1, calib_z_baseline_g29, patch_delta,
+                                          was_clamped ? ", clamped to safety floor" : "");
+                    } else if (m_config.gcode_flavor == gcfKlipper) {
+                        const double base_klipper = m_config.z_offset.value + m_config.plate_z_offset.value;
+                        const double safe_total   = clamp_z_offset_calib_total(
+                            base_klipper, patch_delta, cp.z_offset_safety_floor, cp.z_offset_allow_below_floor, &was_clamped);
+                        const double safe_delta   = safe_total - base_klipper;
+                        file.write_format("SET_GCODE_OFFSET Z=%.3f MOVE=1 ; Z-Offset Calib patch %zu (delta %+.3f mm%s)\n",
+                                          safe_delta, finished_objects + 1, patch_delta,
+                                          was_clamped ? ", clamped to safety floor" : "");
+                    } else {
+                        const double base_generic = m_config.z_offset.value + m_config.plate_z_offset.value;
+                        const double safe_total   = clamp_z_offset_calib_total(
+                            base_generic, patch_delta, cp.z_offset_safety_floor, cp.z_offset_allow_below_floor, &was_clamped);
+                        m_calib_z_patch_shift = safe_total - base_generic;
+                        file.write_format("; Z-Offset Calib patch %zu: direct Z shift %+.3f mm%s\n",
+                                          finished_objects + 1, m_calib_z_patch_shift,
+                                          was_clamped ? " (clamped to safety floor)" : "");
+                    }
+                }
                 if (group.is_by_layer) {
                     for (const PrintObject *obj : group_objects)
                         m_printed_objects.emplace_back(obj);
@@ -5046,6 +5092,15 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     // byte-frozen fleet unaffected.
     if (m_config.enable_pre_heating.value)
         file.write_format(";%s\n", GCodeProcessor::Machine_End_GCode_Start_Tag.c_str());
+
+    // FEAT-3: Restore baseline Z-offset cleanly before machine_end_gcode.
+    if (print.calib_params().mode == CalibMode::Calib_Z_Offset) {
+        if (print.is_BBL_printer())
+            file.write_format("G29.1 Z%.3f ; Z-Offset Calib restore baseline\n", calib_z_baseline_g29);
+        else if (m_config.gcode_flavor == gcfKlipper)
+            file.write_format("SET_GCODE_OFFSET Z=0.000 MOVE=1 ; Z-Offset Calib restore\n");
+        m_calib_z_patch_shift = 0.0;
+    }
 
     // Process filament-specific gcode in extruder order.
     {
