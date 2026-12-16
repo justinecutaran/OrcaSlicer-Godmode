@@ -503,6 +503,9 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "filament_shrinkage_compensation_x"
             || opt_key == "filament_shrinkage_compensation_y"
             || opt_key == "filament_shrinkage_compensation_z"
+            || opt_key == "filament_annealed_shrinkage_compensation_x"
+            || opt_key == "filament_annealed_shrinkage_compensation_y"
+            || opt_key == "filament_annealed_shrinkage_compensation_z"
             || opt_key == "printer_shrinkage_compensation_x"
             || opt_key == "printer_shrinkage_compensation_y"
             || opt_key == "resolution"
@@ -2549,9 +2552,9 @@ StringObjectException Print::validate(std::vector<StringObjectException> *warnin
     // The machine-frame transform only changes how that height is written to
     // G-code, not how much room there is under the gantry.
     const bool belt_printer = this->config().belt_printer.value;
-    const double shrinkage_compensation_z = this->shrinkage_compensation().z();
     for (size_t print_object_idx = 0; print_object_idx < m_objects.size(); ++ print_object_idx) {
         const PrintObject &print_object = *m_objects[print_object_idx];
+        const double shrinkage_compensation_z = this->shrinkage_compensation_for_object(print_object.config()).z();
 
         double effective_max_z       = 0;
         bool   last_layer_below_max  = false;

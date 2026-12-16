@@ -17517,6 +17517,190 @@ void Plater::calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tile
 
 namespace {
 
+// Embossed 7-segment digits on the +X side wall of a vertical Z-calibration tower (x = x_face).
+// Stays strictly within mid-Z so top and bottom Z faces remain 100% flat for caliper measurement.
+void append_side_embossed_digits(indexed_triangle_set &its, int value, float x_face, float center_y, float z_base, float digit_h = 4.2f, float relief = 0.4f)
+{
+    static constexpr uint8_t kSegs[10] = {
+        0b0111111, // 0
+        0b0000110, // 1
+        0b1011011, // 2
+        0b1001111, // 3
+        0b1100110, // 4
+        0b1101101, // 5
+        0b1111101, // 6
+        0b0000111, // 7
+        0b1111111, // 8
+        0b1101111  // 9
+    };
+    const std::string s = std::to_string(std::max(0, value));
+    const float digit_w = digit_h * 0.52f;
+    const float stroke  = std::max(0.45f, digit_h * 0.16f);
+    const float gap     = digit_h * 0.22f;
+    const float total_w = static_cast<float>(s.size()) * digit_w + static_cast<float>(s.size() > 0 ? s.size() - 1 : 0) * gap;
+    const float start_y = center_y - 0.5f * total_w;
+    const float half_h  = 0.5f * digit_h;
+    const float x0      = x_face - 0.05f;
+    const float dx      = relief + 0.05f;
+
+    auto add_box = [&](float y, float z, float dy, float dz) {
+        if (dy <= 0.f || dz <= 0.f)
+            return;
+        indexed_triangle_set box = its_make_cube(dx, dy, dz);
+        its_translate(box, Vec3f(x0, y, z));
+        its_merge(its, std::move(box));
+    };
+
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] < '0' || s[i] > '9')
+            continue;
+        const uint8_t mask = kSegs[s[i] - '0'];
+        const float   y    = start_y + static_cast<float>(i) * (digit_w + gap);
+        if (mask & (1u << 0)) add_box(y, z_base + digit_h - stroke, digit_w, stroke);
+        if (mask & (1u << 1)) add_box(y + digit_w - stroke, z_base + half_h - 0.5f * stroke, stroke, half_h + 0.5f * stroke);
+        if (mask & (1u << 2)) add_box(y + digit_w - stroke, z_base, stroke, half_h + 0.5f * stroke);
+        if (mask & (1u << 3)) add_box(y, z_base, digit_w, stroke);
+        if (mask & (1u << 4)) add_box(y, z_base, stroke, half_h + 0.5f * stroke);
+        if (mask & (1u << 5)) add_box(y, z_base + half_h - 0.5f * stroke, stroke, half_h + 0.5f * stroke);
+        if (mask & (1u << 6)) add_box(y, z_base + half_h - 0.5f * stroke, digit_w, stroke);
+    }
+}
+
+TriangleMesh build_shrinkage_z_tower(double height_mm, double footprint_mm, int label_mm)
+{
+    indexed_triangle_set its = its_make_cube(footprint_mm, footprint_mm, height_mm);
+    its_translate(its, Vec3f(static_cast<float>(-0.5 * footprint_mm), static_cast<float>(-0.5 * footprint_mm), 0.0f));
+    if (label_mm > 0 && height_mm >= 18.0) {
+        const float z_label = static_cast<float>(std::min(12.0, 0.25 * height_mm));
+        append_side_embossed_digits(its, label_mm, static_cast<float>(0.5 * footprint_mm), 0.0f, z_label, 3.6f, 0.4f);
+    }
+    return TriangleMesh(std::move(its));
+}
+
+} // namespace
+
+bool Plater::calib_shrinkage_plate(double scale_pct, bool include_z_towers, bool add_tower_brim, bool reset_shrinkage_to_100, bool new_proj, std::string* error_out)
+{
+    const double scale = std::clamp(scale_pct, 50.0, 200.0) / 100.0;
+    const std::string stl_path = Slic3r::resources_dir() + "/calib/shrinkage/CaliFlower.stl";
+    if (!boost::filesystem::exists(stl_path)) {
+        if (error_out)
+            *error_out = "Missing calibration model: " + stl_path;
+        return false;
+    }
+
+    if (new_proj) {
+        if (new_project(false, false, _L("Shrinkage Calibration")) == wxID_CANCEL) {
+            if (error_out)
+                *error_out = "Cancelled by user.";
+            return false;
+        }
+    }
+
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    if (reset_shrinkage_to_100 && wxGetApp().preset_bundle) {
+        DynamicPrintConfig& fcfg = wxGetApp().preset_bundle->filaments.get_edited_preset().config;
+        fcfg.set_key_value("filament_shrink", new ConfigOptionPercents{ 100.0 });
+        fcfg.set_key_value("filament_shrinkage_compensation_x", new ConfigOptionPercents{ 100.0 });
+        fcfg.set_key_value("filament_shrinkage_compensation_y", new ConfigOptionPercents{ 100.0 });
+        fcfg.set_key_value("filament_shrinkage_compensation_z", new ConfigOptionPercents{ 100.0 });
+        DynamicPrintConfig& pcfg = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        pcfg.set_key_value("use_annealed_shrinkage", new ConfigOptionBool(false));
+        if (Tab* tab = wxGetApp().get_tab(Preset::TYPE_FILAMENT)) {
+            tab->load_current_preset();
+            tab->update_dirty();
+        }
+        if (Tab* tab = wxGetApp().get_tab(Preset::TYPE_PRINT)) {
+            tab->load_current_preset();
+            tab->update_dirty();
+        }
+    }
+
+    // Center layout on active build plate
+    Vec2d bed_center(128.0, 128.0);
+    if (wxGetApp().preset_bundle) {
+        if (const auto* bed_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt<ConfigOptionPoints>("printable_area");
+            bed_opt && !bed_opt->values.empty()) {
+            double min_x = bed_opt->values.front().x(), max_x = min_x;
+            double min_y = bed_opt->values.front().y(), max_y = min_y;
+            for (const Vec2d& pt : bed_opt->values) {
+                min_x = std::min(min_x, pt.x()); max_x = std::max(max_x, pt.x());
+                min_y = std::min(min_y, pt.y()); max_y = std::max(max_y, pt.y());
+            }
+            bed_center = Vec2d(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+        }
+    }
+
+    Model temp_model;
+    if (!load_stl(stl_path.c_str(), &temp_model, "CaliFlower") || temp_model.objects.empty()) {
+        if (error_out)
+            *error_out = "Failed to load CaliFlower.stl from resources.";
+        return false;
+    }
+
+    ModelObject* cf_obj = temp_model.objects.front();
+    cf_obj->name = (std::abs(scale_pct - 100.0) < 0.01)
+        ? "CaliFlower"
+        : ("CaliFlower_" + std::to_string(static_cast<int>(std::llround(scale_pct))) + "pct");
+
+    // Normalize mesh center to XY=(0,0) with bottom at Z=0, then apply requested XY scale.
+    BoundingBoxf3 cf_bb = cf_obj->raw_bounding_box();
+    const Vec3d cf_shift(-cf_bb.center().x(), -cf_bb.center().y(), -cf_bb.min.z());
+    for (ModelVolume* vol : cf_obj->volumes) {
+        TriangleMesh m = vol->mesh();
+        m.translate(static_cast<float>(cf_shift.x()), static_cast<float>(cf_shift.y()), static_cast<float>(cf_shift.z()));
+        if (std::abs(scale - 1.0) > 1e-6)
+            m.scale(Vec3f(static_cast<float>(scale), static_cast<float>(scale), 1.0f));
+        vol->set_mesh(std::move(m));
+    }
+    cf_obj->invalidate_bounding_box();
+    cf_obj->config.set_key_value("enable_arc_fitting", new ConfigOptionBool(false));
+
+    const double cf_width   = cf_obj->raw_bounding_box().size().x();
+    const double tower_w    = 10.0;
+    const double tower_gap  = 16.0;
+    const double total_x    = include_z_towers ? (cf_width + tower_gap + tower_w) : cf_width;
+    const double cf_x       = include_z_towers ? (bed_center.x() - 0.5 * total_x + 0.5 * cf_width) : bed_center.x();
+    const double tower_x    = bed_center.x() + 0.5 * total_x - 0.5 * tower_w;
+
+    cf_obj->instances.clear();
+    ModelInstance* cf_inst = cf_obj->add_instance();
+    cf_inst->set_offset(Vec3d(cf_x, bed_center.y(), 0.0));
+
+    ModelObjectPtrs new_objects;
+    new_objects.push_back(cf_obj);
+
+    if (include_z_towers) {
+        auto add_tower = [&](double nominal_h, double y_offset) {
+            const double scaled_h = nominal_h * scale;
+            const int label_val   = static_cast<int>(std::llround(scaled_h));
+            TriangleMesh mesh     = build_shrinkage_z_tower(scaled_h, tower_w, label_val);
+
+            ModelObject* mo = temp_model.add_object();
+            mo->name = "Z_Tower_" + std::to_string(label_val) + "mm";
+            mo->add_volume(std::move(mesh))->set_type(ModelVolumeType::MODEL_PART);
+            mo->config.set_key_value("enable_arc_fitting", new ConfigOptionBool(false));
+            if (add_tower_brim) {
+                mo->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+                mo->config.set_key_value("brim_width", new ConfigOptionFloat(6.0));
+            }
+            ModelInstance* inst = mo->add_instance();
+            inst->set_offset(Vec3d(tower_x, bed_center.y() + y_offset, 0.0));
+            new_objects.push_back(mo);
+        };
+
+        add_tower(100.0, +18.0);
+        add_tower(50.0,  -18.0);
+    }
+
+    p->load_model_objects(new_objects, false, false);
+    update();
+    return true;
+}
+
+namespace {
+
 void append_box_to_its(indexed_triangle_set &its, float x0, float y0, float z0, float dx, float dy, float dz)
 {
     if (dx <= 0.f || dy <= 0.f || dz <= 0.f)

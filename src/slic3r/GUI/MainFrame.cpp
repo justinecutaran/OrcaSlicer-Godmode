@@ -25,6 +25,7 @@
 #include "slic3r/GUI/MultiMachinePage.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
 #include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
+#include "slic3r/GUI/ShrinkageCalibrationDialog.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <vector>
@@ -3742,6 +3743,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Dimensional Shrinkage (X / Y / Z && Skew)"),
+        _L("Calibrate X/Y/Z shrinkage, post-annealing overrides, XY skew, and contour/hole offsets with CaliFlower + Dual Z-Towers"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::ShrinkageCalibration); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
     // Start Sequence Studio & 3D Simulator
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Start Sequence Studio && 3D Simulator"),
         _L("Open the interactive Bambu Lab A1 Start Sequence Studio, 3D bedslinger simulator, and hardware safety linter"),
@@ -3862,6 +3868,11 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
         _L("Optimize Top Surface Line Width, Flow Ratio, and Speed via Box-Behnken RSM and Bayesian Optimization"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
+    append_menu_item(calib_menu, wxID_ANY, _L("Dimensional Shrinkage (X / Y / Z && Skew)"),
+        _L("Calibrate X/Y/Z shrinkage, post-annealing overrides, XY skew, and contour/hole offsets with CaliFlower + Dual Z-Towers"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::ShrinkageCalibration); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
     // Start Sequence Studio & 3D Simulator
@@ -4816,6 +4827,25 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         }
         m_top_surface_opt_dlg->Show();
         m_top_surface_opt_dlg->Raise();
+        break;
+    }
+    case CalibKind::ShrinkageCalibration: {
+        if (!m_plater)
+            break;
+        if (!m_shrinkage_calib_dlg) {
+            m_shrinkage_calib_dlg = new ShrinkageCalibrationDialog((wxWindow*)this, m_plater);
+            m_shrinkage_calib_dlg->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
+                if (evt.CanVeto() && m_shrinkage_calib_dlg) {
+                    m_shrinkage_calib_dlg->Hide();
+                    evt.Veto();
+                } else {
+                    m_shrinkage_calib_dlg = nullptr;
+                    evt.Skip();
+                }
+            });
+        }
+        m_shrinkage_calib_dlg->Show();
+        m_shrinkage_calib_dlg->Raise();
         break;
     }
     }

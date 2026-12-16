@@ -50,6 +50,9 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 35. [Manual Support Painting: Underside/Face & Corner/Edge Selection](#35-manual-support-painting-undersideface--corneredge-selection)
 36. [Geometry-Aware Overhang Profiles: Straight, Convex & Concave (`enable_geometry_overhangs`)](#36-geometry-aware-overhang-profiles-straight-convex--concave-enable_geometry_overhangs)
 37. [Geometry-Aware Outer Wall Profiles: Straight, Convex & Concave (`enable_outer_wall_geometry`)](#37-geometry-aware-outer-wall-profiles-straight-convex--concave-enable_outer_wall_geometry)
+38. [Per-Plate Bed Temperature Schedule, Z-Compensation Overrides & Physical Plate Presets](#38-per-plate-bed-temperature-schedule-z-compensation-overrides--physical-plate-presets)
+39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
+40. [Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation-xyz-overrides--per-object-others-toggle--dimensional-shrinkage-calibration-studio)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -731,6 +734,27 @@ Enables mid-print **Parts Skip** (`skip_objects` over MQTT) on **Bambu Lab A1 / 
   - Fixed null-pointer dereference (`m_file_sys->SendExistedFile()`) when extracted files already exist locally on first open, added an empty-vector guard in `on_dpi_changed()`, replaced short-`dev_id` / colliding LAN `job_id == "0"` temp paths with collision-free `sanitize_cache_key()`, and clarified the disabled-Apply tooltip when a print file lacks object labeling.
 - Key files: `src/libslic3r/Utils/PartSkipArchive.hpp`, `src/slic3r/GUI/PartSkipDialog.{hpp,cpp}`, `src/slic3r/GUI/StatusPanel.cpp`, `src/slic3r/GUI/DeviceManager.cpp`, `src/slic3r/GUI/Jobs/PrintJob.cpp`, `src/slic3r/GUI/Jobs/SendJob.cpp`, `docs/HLSD/a1-part-skip.md`.
 - Tests: `tests/libslic3r/test_bambu_networking.cpp` (`[PartSkip][BambuNetworking]`).
+
+---
+
+## 40. Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio
+
+Adds per-filament **post-annealing X/Y/Z shrinkage overrides**, a slice-time **`Annealed shrinkage`** toggle under **Global / Per-Plate / Per-Object `Others → Special mode`** (allowing mixed annealed and un-annealed parts on the same build plate), and a native **Dimensional Shrinkage Calibration Studio** integrating the 10-point CaliFlower XY & Skew guide with dual `100 mm` / `50 mm` Z-calibration towers (100% inert and byte-identical when disabled):
+- **Filament Settings (`Filament → Basic information`, `comAdvanced`, range `50–150%`, default `100%`):**
+  - `Annealed shrinkage (X)` (`filament_annealed_shrinkage_compensation_x`, `coPercents`)
+  - `Annealed shrinkage (Y)` (`filament_annealed_shrinkage_compensation_y`, `coPercents`)
+  - `Annealed shrinkage (Z)` (`filament_annealed_shrinkage_compensation_z`, `coPercents` — supports values `> 100%` for post-annealing Z expansion)
+- **Process / Plate / Per-Object Toggle (`Others → Special mode`, `comAdvanced`, default `false`):**
+  - `Annealed shrinkage` (`use_annealed_shrinkage`, `coBool` on `PrintObjectConfig`).
+  - Available globally in Process settings, per-plate via Plate Overrides, and per-object in Object Settings so annealed and un-annealed objects can coexist on the same plate and slice independently in one pass.
+  - `Print::update_shrinkage_compensation()` precomputes both standard (`m_shrinkage_compensation`) and annealed (`m_annealed_shrinkage_compensation`) vectors (checking multi-filament uniformity independently for each mode). `Print::shrinkage_compensation_for_object(const PrintObjectConfig&)` resolves each object's X/Y/Z transform across instance scaling (`PrintApply.cpp`), layer slicing (`PrintObject::update_slicing_parameters`), height-range modifiers (`LayerRanges`), and height validation (`Print::validate`).
+  - When enabled for an object, annealed X/Y/Z values completely replace `filament_shrink` and `filament_shrinkage_compensation_{x,y,z}` (treating `100%` as a literal physical value) while continuing to multiply with `printer_shrinkage_compensation_{x,y}`.
+- **Dimensional Shrinkage Calibration Studio (`Calibration → Dimensional Shrinkage (X / Y / Z & Skew)`):**
+  - Native `WebViewHostDialog` (`ShrinkageCalibrationDialog.{hpp,cpp}`, `resources/web/dialog/ShrinkageCalibration/index.html`) featuring the interactive 17-polyline CaliFlower DXF vector diagram (`#1–#10`) plus an interactive dual Z-Tower elevation diagram (`#11 Z Tower 100 mm`, `#12 Z Tower 50 mm`).
+  - **One-Click `Generate Calibration Plate` (`Plater::calib_shrinkage_plate`):** Places bundled `resources/calib/shrinkage/CaliFlower.stl` (`110×110×5 mm`) + procedurally generated `Z_Tower_100mm` (`10×10×100 mm`) and `Z_Tower_50mm` (`10×10×50 mm`) flat-top towers with mid-Z side-embossed labels, optional `6 mm` outer brim, and `enable_arc_fitting = false`.
+  - Computes **Two-Point Z Slope shrinkage %** `(z100 - z50) / (t100 - t50)` (eliminating constant first-layer squish) + First-Layer Z Bias (mm), XY Shrinkage, XY Skew angle, and Wall Offset → Contour/Hole compensation, with 1-click native Apply buttons for **Standard Filament (X/Y/Z)**, **Annealed Filament (X/Y/Z)**, **Printer Mechanical (X/Y)**, and **Process Contour & Hole Compensation** (plus collapsible legacy Python XY Skew post-processing script).
+- Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.{hpp,cpp}`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/ShrinkageCalibrationDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `resources/calib/shrinkage/CaliFlower.stl`, `resources/web/dialog/ShrinkageCalibration/index.html`, `docs/HLSD/annealed-shrinkage-calibration.md`.
+- Tests: `tests/fff_print/test_annealed_shrinkage.cpp` (`[AnnealedShrinkage]`).
 
 ---
 

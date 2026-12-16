@@ -139,6 +139,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/StartSequenceStudioDialog.hpp
     GUI/TopSurfaceOptimizerDialog.cpp
     GUI/TopSurfaceOptimizerDialog.hpp
+    GUI/ShrinkageCalibrationDialog.cpp
+    GUI/ShrinkageCalibrationDialog.hpp
     GUI/ColorPickerDialog.cpp
     GUI/ColorPickerDialog.hpp
     GUI/ActionRegistry.cpp

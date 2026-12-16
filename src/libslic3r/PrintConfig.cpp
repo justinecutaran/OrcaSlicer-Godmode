@@ -4109,6 +4109,48 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercents{ 100 });
 
+    def = this->add("filament_annealed_shrinkage_compensation_x", coPercents);
+    def->label = L("Annealed shrinkage (X)");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Post-annealing X-axis shrinkage percentage (for example 99.10% if 100mm measures 99.10mm after annealing). "
+        "When 'Annealed shrinkage' is enabled under Others -> Special mode (globally, per-plate, or per-object), this overrides the standard filament X shrinkage while still multiplying with printer X shrinkage.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercents{ 100 });
+
+    def = this->add("filament_annealed_shrinkage_compensation_y", coPercents);
+    def->label = L("Annealed shrinkage (Y)");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Post-annealing Y-axis shrinkage percentage (for example 99.20% if 100mm measures 99.20mm after annealing). "
+        "When 'Annealed shrinkage' is enabled under Others -> Special mode (globally, per-plate, or per-object), this overrides the standard filament Y shrinkage while still multiplying with printer Y shrinkage.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercents{ 100 });
+
+    def = this->add("filament_annealed_shrinkage_compensation_z", coPercents);
+    def->label = L("Annealed shrinkage (Z)");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Post-annealing Z-axis shrinkage percentage (values above 100% compensate for Z expansion during annealing, e.g., 101.2% if 100mm grows to 101.2mm). "
+        "When 'Annealed shrinkage' is enabled under Others -> Special mode (globally, per-plate, or per-object), this overrides the standard filament Z shrinkage.");
+    def->sidetext = "%";
+    def->ratio_over = "";
+    def->min = 50;
+    def->max = 150;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercents{ 100 });
+
+    def = this->add("use_annealed_shrinkage", coBool);
+    def->label = L("Annealed shrinkage");
+    def->tooltip = L("Override the active filament's standard X/Y/Z shrinkage compensation with its annealed X/Y/Z shrinkage values when slicing this object (or plate/process). Allows mixing annealed and un-annealed parts on the same build plate.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("printer_shrinkage_compensation_x", coPercent);
     def->label = L("X-axis shrinkage compensation");
     // xgettext:no-c-format, no-boost-format

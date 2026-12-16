@@ -1468,7 +1468,8 @@ public:
     // Returns if all used filaments have same shrinkage compensations.
     bool has_same_shrinkage_compensations() const { return m_same_shrinkage_compensations; }
     // Returns scaling for each axis representing shrinkage compensations in each axis.
-    Vec3d shrinkage_compensation() const { return m_shrinkage_compensation; }
+    Vec3d shrinkage_compensation() const { return m_default_object_config.use_annealed_shrinkage.value ? m_annealed_shrinkage_compensation : m_shrinkage_compensation; }
+    Vec3d shrinkage_compensation_for_object(const PrintObjectConfig &cfg) const { return cfg.use_annealed_shrinkage.value ? m_annealed_shrinkage_compensation : m_shrinkage_compensation; }
 
     std::tuple<float, float> object_skirt_offset(double margin_height = 0) const;
 
@@ -1577,6 +1578,8 @@ private:
     PrintRegionPtrs                         m_print_regions;
     bool                                    m_same_shrinkage_compensations { false };
     Vec3d                                   m_shrinkage_compensation { Vec3d::Ones() };
+    bool                                    m_same_annealed_shrinkage_compensations { false };
+    Vec3d                                   m_annealed_shrinkage_compensation { Vec3d::Ones() };
     
     //SoftFever
     bool m_isBBLPrinter = false;

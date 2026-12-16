@@ -1294,27 +1294,45 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
 {
     const double machine_x = 100.0 / m_config.printer_shrinkage_compensation_x.value;
     const double machine_y = 100.0 / m_config.printer_shrinkage_compensation_y.value;
-    const auto set_compensation = [this, machine_x, machine_y](unsigned int extruder) {
+    const auto compute_standard = [this, machine_x, machine_y](unsigned int extruder) -> Vec3d {
         // 100% from the user is the equivalent to 0 in orca.
         const double xy_compensation = 100.0 / m_config.filament_shrink.get_at(extruder);
         const double x_compensation  = machine_x * xy_compensation * (100.0 / m_config.filament_shrinkage_compensation_x.get_at(extruder));
         const double y_compensation  = machine_y * xy_compensation * (100.0 / m_config.filament_shrinkage_compensation_y.get_at(extruder));
         const double z_compensation  = 100.0 / m_config.filament_shrinkage_compensation_z.get_at(extruder);
-        m_shrinkage_compensation = { x_compensation, y_compensation, z_compensation };
+        return { x_compensation, y_compensation, z_compensation };
     };
-    const auto same_shrinkage = [this](unsigned int a, unsigned int b) {
+    const auto compute_annealed = [this, machine_x, machine_y](unsigned int extruder) -> Vec3d {
+        // Post-annealing override replaces standard filament X/Y/Z shrinkage while preserving
+        // printer-level mechanical X/Y compensation. 100% is treated as a literal physical value.
+        const double x_compensation = machine_x * (100.0 / m_config.filament_annealed_shrinkage_compensation_x.get_at(extruder));
+        const double y_compensation = machine_y * (100.0 / m_config.filament_annealed_shrinkage_compensation_y.get_at(extruder));
+        const double z_compensation = 100.0 / m_config.filament_annealed_shrinkage_compensation_z.get_at(extruder);
+        return { x_compensation, y_compensation, z_compensation };
+    };
+    const auto same_standard = [this](unsigned int a, unsigned int b) {
         return m_config.filament_shrink.get_at(a) == m_config.filament_shrink.get_at(b) &&
                m_config.filament_shrinkage_compensation_x.get_at(a) == m_config.filament_shrinkage_compensation_x.get_at(b) &&
                m_config.filament_shrinkage_compensation_y.get_at(a) == m_config.filament_shrinkage_compensation_y.get_at(b) &&
                m_config.filament_shrinkage_compensation_z.get_at(a) == m_config.filament_shrinkage_compensation_z.get_at(b);
     };
+    const auto same_annealed = [this](unsigned int a, unsigned int b) {
+        return m_config.filament_annealed_shrinkage_compensation_x.get_at(a) == m_config.filament_annealed_shrinkage_compensation_x.get_at(b) &&
+               m_config.filament_annealed_shrinkage_compensation_y.get_at(a) == m_config.filament_annealed_shrinkage_compensation_y.get_at(b) &&
+               m_config.filament_annealed_shrinkage_compensation_z.get_at(a) == m_config.filament_annealed_shrinkage_compensation_z.get_at(b);
+    };
     // Usually all filaments share the same shrinkage, then it does not matter which of them print.
-    bool uniform = true;
-    for (unsigned int extruder = 1; extruder < num_extruders && uniform; ++ extruder)
-        uniform = same_shrinkage(0, extruder);
-    if (uniform) {
+    bool uniform_std = true;
+    bool uniform_ann = true;
+    for (unsigned int extruder = 1; extruder < num_extruders && (uniform_std || uniform_ann); ++ extruder) {
+        if (uniform_std) uniform_std = same_standard(0, extruder);
+        if (uniform_ann) uniform_ann = same_annealed(0, extruder);
+    }
+    if (uniform_std && uniform_ann) {
         m_same_shrinkage_compensations = true;
-        set_compensation(0);
+        m_same_annealed_shrinkage_compensations = true;
+        m_shrinkage_compensation = compute_standard(0);
+        m_annealed_shrinkage_compensation = compute_annealed(0);
         return;
     }
 
@@ -1358,11 +1376,14 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
     this->append_wipe_tower_extruder(extruders);
     expand_and_sort();
 
-    m_same_shrinkage_compensations = ! extruders.empty() &&
-        std::all_of(extruders.begin(), extruders.end(), [&](unsigned int extruder) { return same_shrinkage(extruders.front(), extruder); });
-    m_shrinkage_compensation = { machine_x, machine_y, 1.0 };
-    if (m_same_shrinkage_compensations)
-        set_compensation(extruders.front());
+    m_same_shrinkage_compensations = uniform_std || (! extruders.empty() &&
+        std::all_of(extruders.begin(), extruders.end(), [&](unsigned int extruder) { return same_standard(extruders.front(), extruder); }));
+    m_same_annealed_shrinkage_compensations = uniform_ann || (! extruders.empty() &&
+        std::all_of(extruders.begin(), extruders.end(), [&](unsigned int extruder) { return same_annealed(extruders.front(), extruder); }));
+
+    const unsigned int first_ext = extruders.empty() ? 0 : extruders.front();
+    m_shrinkage_compensation = m_same_shrinkage_compensations ? compute_standard(first_ext) : Vec3d(machine_x, machine_y, 1.0);
+    m_annealed_shrinkage_compensation = m_same_annealed_shrinkage_compensations ? compute_annealed(first_ext) : Vec3d(machine_x, machine_y, 1.0);
 }
 
 Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_config, bool extruder_applied)
@@ -2061,7 +2082,8 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             // Belt printers: force each instance into its own PrintObject so each
             // gets independent layer Z values (its bed position is folded into them).
             bool belt_force_separate = m_config.belt_printer.value;
-            model_object_status.print_instances = print_objects_from_model_object(*model_object, this->shrinkage_compensation(), belt_force_separate);
+            const PrintObjectConfig obj_shrink_cfg = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index);
+            model_object_status.print_instances = print_objects_from_model_object(*model_object, this->shrinkage_compensation_for_object(obj_shrink_cfg), belt_force_separate);
             std::vector<const PrintObjectStatus*> old;
             old.reserve(print_object_status_db.count(*model_object));
             for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(*model_object))
@@ -2296,7 +2318,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             print_object_regions = generate_print_object_regions(
                 print_object_regions,
                 print_object.model_object()->volumes,
-                LayerRanges(print_object.model_object()->layer_config_ranges, m_config.belt_printer.value ? 1. : this->shrinkage_compensation().z()),
+                LayerRanges(print_object.model_object()->layer_config_ranges, m_config.belt_printer.value ? 1. : this->shrinkage_compensation_for_object(print_object.config()).z()),
                 m_default_region_config,
                 model_object_status.print_instances.front().trafo,
                 num_extruders ,

@@ -1494,6 +1494,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               support_ironing_spacing))
     ((ConfigOptionFloat,               xy_hole_compensation))
     ((ConfigOptionFloat,               xy_contour_compensation))
+    ((ConfigOptionBool,                use_annealed_shrinkage))
     ((ConfigOptionBool,                flush_into_objects))
     // BBS
     ((ConfigOptionBool,                flush_into_infill))
@@ -2436,6 +2437,9 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionPercents,            filament_shrinkage_compensation_x))
     ((ConfigOptionPercents,            filament_shrinkage_compensation_y))
     ((ConfigOptionPercents,            filament_shrinkage_compensation_z))
+    ((ConfigOptionPercents,            filament_annealed_shrinkage_compensation_x))
+    ((ConfigOptionPercents,            filament_annealed_shrinkage_compensation_y))
+    ((ConfigOptionPercents,            filament_annealed_shrinkage_compensation_z))
     ((ConfigOptionPercent,             printer_shrinkage_compensation_x))
     ((ConfigOptionPercent,             printer_shrinkage_compensation_y))
     ((ConfigOptionBool,                gcode_label_objects))

@@ -3738,6 +3738,7 @@ void TabPrint::build()
 
         optgroup = page->new_optgroup(L("Special mode"), L"param_special");
         optgroup->append_single_option_line("slicing_mode", "others_settings_special_mode#slicing-mode");
+        optgroup->append_single_option_line("use_annealed_shrinkage", "others_settings_special_mode#annealed-shrinkage");
         optgroup->append_single_option_line("print_sequence", "others_settings_special_mode#print-sequence");
         optgroup->append_single_option_line("print_order", "others_settings_special_mode#intra-layer-order");
         optgroup->append_single_option_line("spiral_mode", "others_settings_special_mode#spiral-vase");
@@ -6039,6 +6040,9 @@ void TabFilament::build()
         optgroup->append_single_option_line("filament_shrinkage_compensation_x", "material_basic_information#shrinkage-x");
         optgroup->append_single_option_line("filament_shrinkage_compensation_y", "material_basic_information#shrinkage-y");
         optgroup->append_single_option_line("filament_shrinkage_compensation_z", "material_basic_information#shrinkage-z");
+        optgroup->append_single_option_line("filament_annealed_shrinkage_compensation_x", "material_basic_information#annealed-shrinkage-x");
+        optgroup->append_single_option_line("filament_annealed_shrinkage_compensation_y", "material_basic_information#annealed-shrinkage-y");
+        optgroup->append_single_option_line("filament_annealed_shrinkage_compensation_z", "material_basic_information#annealed-shrinkage-z");
         //BBS
         optgroup->append_single_option_line("temperature_vitrification", "material_basic_information#softening-temperature");
         optgroup->append_single_option_line("idle_temperature", "material_basic_information#idle-temperature");

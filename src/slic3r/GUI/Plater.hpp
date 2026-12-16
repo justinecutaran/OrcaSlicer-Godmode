@@ -414,6 +414,7 @@ public:
     void calib_flowrate(bool is_linear, int pass, InfillPattern pattern = ipArchimedeanChords);
     void calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tiles, double tile_size, double tile_height, bool new_proj = true);
     bool calib_bayesian_batch(const BoBatchPlateRequest& req, std::string* error_out = nullptr);
+    bool calib_shrinkage_plate(double scale_pct, bool include_z_towers, bool add_tower_brim, bool reset_shrinkage_to_100, bool new_proj = true, std::string* error_out = nullptr);
     void calib_temp(const Calib_Params& params);
     void calib_max_vol_speed(const Calib_Params& params);
     void calib_retraction(const Calib_Params& params);

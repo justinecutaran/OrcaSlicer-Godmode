@@ -1,0 +1,1261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dimensional Shrinkage Calibration Studio (X / Y / Z &amp; Skew)</title>
+<style>
+  :root {
+    --bg: #0f1216;
+    --panel: #171c23;
+    --panel-2: #1e252f;
+    --border: #2a3340;
+    --text: #e6edf3;
+    --muted: #8b98a8;
+    --accent: #38bdf8;
+    --purple: #a855f7;
+    --purple-bg: rgba(168, 85, 247, 0.16);
+    --green: #22c55e;
+    --green-bg: rgba(34, 197, 94, 0.14);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.16);
+    --red: #ef4444;
+    --red-bg: rgba(239, 68, 68, 0.18);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  body.light {
+    --bg: #f4f6f9;
+    --panel: #ffffff;
+    --panel-2: #f1f5f9;
+    --border: #d5dde7;
+    --text: #111827;
+    --muted: #5b6778;
+    --accent: #0284c7;
+    --green: #16a34a;
+    --green-bg: rgba(22, 163, 74, 0.12);
+    --amber: #d97706;
+    --amber-bg: rgba(217, 119, 6, 0.14);
+    --red: #dc2626;
+    --red-bg: rgba(220, 38, 38, 0.14);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.45;
+  }
+  .wrap { max-width: 1460px; margin: 0 auto; padding: 14px 18px 36px; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.24rem; letter-spacing: -0.02em; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 0.82rem; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 11px; font-size: 0.8rem; font-weight: 600;
+    cursor: pointer; transition: all 0.15s ease;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #07131c; border-color: var(--accent); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.anneal-btn { background: var(--purple); color: #fff; border-color: var(--purple); }
+  button.anneal-btn:hover { filter: brightness(1.1); }
+  button.green-btn { background: var(--green); color: #041d0d; border-color: var(--green); }
+  button.green-btn:hover { filter: brightness(1.08); }
+
+  .mode-bar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 14px;
+  }
+  .seg-group {
+    display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 9px; padding: 3px; gap: 3px;
+  }
+  .seg-btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 5px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: 700;
+  }
+  .seg-btn.active { background: var(--accent); color: #07131c; }
+  .seg-btn.active.anneal { background: var(--purple); color: #fff; }
+  .preset-chips { display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.76rem; color: var(--muted); align-items: center; }
+  .pchip {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px;
+    padding: 3px 10px; font-family: var(--mono); color: var(--text);
+  }
+
+  .grid-main {
+    display: grid; grid-template-columns: minmax(360px, 470px) 1fr;
+    gap: 16px; align-items: start;
+  }
+  @media (max-width: 1020px) { .grid-main { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 13px; padding: 14px; margin-bottom: 14px;
+  }
+  .card-head {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 8px; margin-bottom: 10px; flex-wrap: wrap;
+  }
+  .card-head h2 {
+    margin: 0; font-size: 0.86rem; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--muted);
+  }
+
+  /* Plate Generator Card */
+  .plate-card {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.09), rgba(168, 85, 247, 0.07));
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .plate-opts {
+    display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+    font-size: 0.8rem; margin-bottom: 10px;
+  }
+  .plate-opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+  /* DXF + Z-Tower SVG Stages */
+  .diagram-stage {
+    background: #11151b; border: 1px solid var(--border);
+    border-radius: 11px; overflow: hidden; aspect-ratio: 1 / 1; width: 100%; user-select: none;
+  }
+  .diagram-stage svg { width: 100%; height: 100%; display: block; }
+  .z-stage {
+    margin-top: 10px; background: #11151b; border: 1px solid var(--border);
+    border-radius: 11px; overflow: hidden; width: 100%; height: 148px; user-select: none;
+  }
+  .z-stage svg { width: 100%; height: 100%; display: block; }
+  .badge-g { cursor: pointer; }
+  .badge-g.active circle.bg {
+    stroke: #ffffff; stroke-width: 7;
+    filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.95));
+  }
+  .badge-g.dim { opacity: 0.28; }
+
+  .guide-banner {
+    margin-top: 9px; padding: 8px 11px; border-radius: 9px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 0.8rem; display: flex; justify-content: space-between;
+    align-items: center; gap: 8px; min-height: 42px;
+  }
+  .guide-pill {
+    font-family: var(--mono); font-size: 0.7rem; font-weight: 700;
+    padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+  }
+  .pill-outer { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.4); }
+  .pill-inner { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.4); }
+  .pill-diag  { background: rgba(245, 158, 11, 0.18); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.4); }
+  .pill-ztower { background: rgba(168, 85, 247, 0.22); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.45); }
+
+  .legend-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 0.73rem; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+
+  /* Table */
+  .scale-bar { display: flex; align-items: center; gap: 7px; font-size: 0.8rem; color: var(--muted); }
+  .scale-bar input, .cfg-input {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 4px 7px; font-family: var(--mono); font-size: 0.8rem;
+  }
+  .scale-bar input { width: 68px; text-align: right; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.81rem; }
+  th {
+    text-align: left; color: var(--muted); font-size: 0.7rem; text-transform: uppercase;
+    letter-spacing: 0.04em; padding: 6px 4px; border-bottom: 1px solid var(--border);
+  }
+  th.num, td.num { text-align: right; }
+  tbody tr { border-bottom: 1px solid rgba(128, 145, 168, 0.18); }
+  tbody tr:hover, tbody tr.row-active { background: rgba(56, 189, 248, 0.1); }
+  tbody tr.z-sep td { border-top: 2px solid rgba(168, 85, 247, 0.45); }
+  td { padding: 4px 4px; vertical-align: middle; }
+
+  .num-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 23px; height: 23px; border-radius: 50%;
+    font-family: var(--mono); font-weight: 700; font-size: 0.72rem; cursor: pointer;
+  }
+  .chip-outer  { background: #0284c7; color: #fff; }
+  .chip-inner  { background: #16a34a; color: #fff; }
+  .chip-diag   { background: #d97706; color: #fff; }
+  .chip-ztower { background: #9333ea; color: #fff; }
+
+  input.reading {
+    width: 76px; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: 4px 5px;
+    font-family: var(--mono); font-size: 0.8rem; text-align: right;
+  }
+  input.reading:focus { outline: none; border-color: var(--accent); }
+  input.reading.st-ok   { background: var(--green-bg); border-color: rgba(34, 197, 94, 0.45); }
+  input.reading.st-warn { background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.65); }
+  input.reading.st-bad  { background: var(--red-bg);   border-color: rgba(239, 68, 68, 0.75); }
+  .avg-cell { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+
+  .tol-legend { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; font-size: 0.72rem; align-items: center; justify-content: space-between; }
+  .tol-tag { padding: 2px 7px; border-radius: 6px; font-weight: 600; }
+  .tol-ok { background: var(--green-bg); color: #86efac; }
+  .tol-warn { background: var(--amber-bg); color: #fcd34d; }
+  .tol-bad { background: var(--red-bg); color: #fca5a5; }
+  body.light .tol-ok { color: #166534; }
+  body.light .tol-warn { color: #92400e; }
+  body.light .tol-bad { color: #991b1b; }
+
+  /* Results & Native Apply */
+  .results-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .results-grid { grid-template-columns: repeat(2, 1fr); } }
+  .stat-box { background: var(--panel-2); border: 1px solid var(--border); border-radius: 11px; padding: 10px 11px; }
+  .stat-box h3 { margin: 0 0 6px; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .kv-row { display: flex; justify-content: space-between; padding: 2px 0; font-size: 0.79rem; gap: 6px; }
+  .kv-val { font-family: var(--mono); font-weight: 700; }
+
+  .orca-card {
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.11), rgba(34, 197, 94, 0.06));
+    border: 1px solid rgba(56, 189, 248, 0.42); border-radius: 13px; padding: 14px; margin-bottom: 14px;
+  }
+  .offset-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px; margin-bottom: 12px;
+  }
+  .mini-metric {
+    background: rgba(15, 18, 22, 0.55); border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 9px; padding: 8px 10px;
+  }
+  body.light .mini-metric { background: rgba(255, 255, 255, 0.85); border-color: var(--border); }
+  .mini-metric .lbl { font-size: 0.69rem; color: var(--muted); }
+  .mini-metric .val { font-family: var(--mono); font-size: 1.02rem; font-weight: 800; color: var(--text); margin-top: 2px; }
+  .mini-metric .sub { font-size: 0.68rem; color: var(--accent); margin-top: 1px; }
+
+  .apply-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px; margin-top: 10px;
+  }
+  .apply-grid button { padding: 9px 11px; text-align: center; }
+
+  .cfg-subgrid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+    gap: 8px; margin-bottom: 8px;
+  }
+  .field label { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 2px; }
+  .field input { width: 100%; }
+
+  details.adv-box {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 14px;
+  }
+  details.adv-box summary {
+    cursor: pointer; font-weight: 700; font-size: 0.82rem; color: var(--muted);
+  }
+  .gcode-box {
+    margin-top: 8px; background: #0b0e12; border: 1px solid var(--border); border-radius: 8px;
+    padding: 9px 10px; font-family: var(--mono); font-size: 0.73rem;
+    color: #a5f3fc; word-break: break-all; max-height: 105px; overflow-y: auto;
+  }
+  .path-err { color: #fca5a5; font-size: 0.73rem; margin-top: 3px; display: none; }
+
+  .status-bar {
+    margin-top: 10px; padding: 8px 12px; border-radius: 9px;
+    background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 0.8rem; color: var(--muted);
+  }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; background: #10b981; color: #052e16;
+    font-weight: 700; font-size: 0.82rem; padding: 8px 14px; border-radius: 9px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); opacity: 0; transform: translateY(10px);
+    pointer-events: none; transition: all 0.2s ease; z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Dimensional Shrinkage Calibration Studio</h1>
+      <p>CaliFlower 10-Point XY &amp; Skew + Dual Z-Towers (100 mm &amp; 50 mm) · Direct Filament, Annealed &amp; Printer Apply</p>
+    </div>
+    <div class="toolbar">
+      <button onclick="loadRun1Sample()">Sample Run 1</button>
+      <button onclick="resetNominal()">Reset 100/50</button>
+      <button onclick="clearAll()">Clear</button>
+    </div>
+  </header>
+
+  <!-- TARGET MODE + ACTIVE PRESET SNAPSHOT -->
+  <div class="mode-bar">
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <span style="font-size:0.78rem; font-weight:700; color:var(--muted);">CALIBRATING FOR:</span>
+      <div class="seg-group">
+        <button id="modeStdBtn" class="seg-btn active" onclick="setTargetMode('standard')">As-Printed (Standard)</button>
+        <button id="modeAnnBtn" class="seg-btn" onclick="setTargetMode('annealed')">Post-Annealing Override</button>
+      </div>
+    </div>
+    <div class="preset-chips">
+      <span>Filament: <strong class="pchip" id="chipFilament">—</strong></span>
+      <span>Printer: <strong class="pchip" id="chipPrinter">—</strong></span>
+      <button onclick="requestRefreshPresets()" title="Reload current shrinkage values from active presets">Sync Presets</button>
+    </div>
+  </div>
+
+  <div class="grid-main">
+    <!-- LEFT COLUMN: PLATE GENERATOR + EXACT CALIFLOWER DXF + Z TOWERS -->
+    <div>
+      <div class="card plate-card">
+        <div class="card-head">
+          <h2 style="color:var(--accent);">1. Generate Calibration Plate</h2>
+          <button class="primary" onclick="generateCalibrationPlate()">Generate Calibration Plate</button>
+        </div>
+        <div class="plate-opts">
+          <label><input type="checkbox" id="optIncludeZ" checked /> Include 100 mm &amp; 50 mm Z-Towers (10×10 mm)</label>
+          <label><input type="checkbox" id="optTowerBrim" checked /> 6 mm Brim on Z-Towers</label>
+          <label><input type="checkbox" id="optReset100" /> Reset filament shrinkage to 100%</label>
+          <label><input type="checkbox" id="optClearPlate" checked /> New plate</label>
+        </div>
+        <div style="font-size:0.76rem; color:var(--muted);">
+          Places bundled <code>CaliFlower.stl</code> (110×110×5 mm) + two flat-top Z towers (<code>100 mm</code> &amp; <code>50 mm</code>) with Arc Fitting disabled so straight XY segments and two-point Z slope stay mathematically clean.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>CaliFlower XY &amp; Skew Guide (#1–#10)</h2>
+          <span style="font-size:0.72rem; color:var(--muted); font-family:var(--mono);">17 DXF Polylines</span>
+        </div>
+
+        <div class="diagram-stage">
+          <svg id="modelSvg" viewBox="-45 -45 1035 1035" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <pattern id="gFine" width="40" height="40" patternUnits="userSpaceOnUse">
+                <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1a212c" stroke-width="1.5" />
+              </pattern>
+              <pattern id="gMajor" width="200" height="200" patternUnits="userSpaceOnUse">
+                <rect width="200" height="200" fill="url(#gFine)" />
+                <path d="M 200 0 L 0 0 0 200" fill="none" stroke="#252f3f" stroke-width="2.5" />
+              </pattern>
+              <linearGradient id="dxfBodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#969081" />
+                <stop offset="100%" stop-color="#726d61" />
+              </linearGradient>
+              <filter id="drop" x="-5%" y="-5%" width="110%" height="110%">
+                <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity="0.55" />
+              </filter>
+            </defs>
+
+            <rect x="-45" y="-45" width="1035" height="1035" fill="url(#gMajor)" />
+            <line x1="-45" y1="467" x2="990" y2="467" stroke="rgba(239,68,68,0.5)" stroke-width="3" />
+            <line x1="473" y1="-45" x2="473" y2="990" stroke="rgba(34,197,94,0.5)" stroke-width="3" />
+            <text x="945" y="454" fill="#ef4444" font-size="28" font-family="monospace" font-weight="800">+X</text>
+            <text x="486" y="-8" fill="#22c55e" font-size="28" font-family="monospace" font-weight="800">+Y</text>
+
+            <g transform="translate(0, 934) scale(1, -1)" filter="url(#drop)">
+              <path id="dxfPath" fill="url(#dxfBodyGrad)" fill-rule="evenodd" stroke="#181c22" stroke-width="5" stroke-linejoin="round" />
+            </g>
+
+            <g id="activeOverlay" style="pointer-events:none;"></g>
+            <g id="badgesLayer"></g>
+          </svg>
+        </div>
+
+        <!-- Z-TOWERS INTERACTIVE ELEVATION DIAGRAM (#11 & #12) -->
+        <div class="z-stage">
+          <svg id="zTowerSvg" viewBox="0 0 460 148" xmlns="http://www.w3.org/2000/svg">
+            <rect width="460" height="148" fill="#11151b" />
+            <!-- Build plate line -->
+            <line x1="20" y1="128" x2="440" y2="128" stroke="#334155" stroke-width="2" />
+            <text x="24" y="142" fill="#64748b" font-size="10" font-family="monospace">BUILD PLATE (Z = 0.00 mm) · TWO-POINT Z SLOPE CANCELS FIRST-LAYER SQUISH</text>
+
+            <!-- #11 Z Tower 100mm -->
+            <g class="badge-g" data-id="11" onmouseenter="setActive(11)" onmouseleave="setActive(null)" onclick="focusRow(10)">
+              <rect x="96" y="20" width="38" height="108" rx="2" fill="url(#dxfBodyGrad)" stroke="#1e293b" stroke-width="2" />
+              <text x="115" y="79" text-anchor="middle" fill="#111827" font-size="12" font-family="monospace" font-weight="800">100</text>
+              <line x1="74" y1="20" x2="74" y2="128" stroke="#a855f7" stroke-width="2" stroke-dasharray="4 3" />
+              <line x1="66" y1="20" x2="94" y2="20" stroke="#a855f7" stroke-width="2" />
+              <line x1="66" y1="128" x2="94" y2="128" stroke="#a855f7" stroke-width="2" />
+              <circle class="bg" cx="56" cy="74" r="14" fill="#9333ea" stroke="#0f1216" stroke-width="2.5" />
+              <text x="56" y="79" text-anchor="middle" fill="#fff" font-size="12" font-family="monospace" font-weight="800">11</text>
+              <text x="142" y="42" fill="#cbd5e1" font-size="11" font-family="monospace" font-weight="700">Z Tower 100 mm</text>
+              <text x="142" y="57" fill="#94a3b8" font-size="10" font-family="sans-serif">10×10×100 mm</text>
+            </g>
+
+            <!-- #12 Z Tower 50mm -->
+            <g class="badge-g" data-id="12" onmouseenter="setActive(12)" onmouseleave="setActive(null)" onclick="focusRow(11)">
+              <rect x="296" y="74" width="38" height="54" rx="2" fill="url(#dxfBodyGrad)" stroke="#1e293b" stroke-width="2" />
+              <text x="315" y="106" text-anchor="middle" fill="#111827" font-size="12" font-family="monospace" font-weight="800">50</text>
+              <line x1="274" y1="74" x2="274" y2="128" stroke="#a855f7" stroke-width="2" stroke-dasharray="4 3" />
+              <line x1="266" y1="74" x2="294" y2="74" stroke="#a855f7" stroke-width="2" />
+              <line x1="266" y1="128" x2="294" y2="128" stroke="#a855f7" stroke-width="2" />
+              <circle class="bg" cx="256" cy="101" r="14" fill="#9333ea" stroke="#0f1216" stroke-width="2.5" />
+              <text x="256" y="106" text-anchor="middle" fill="#fff" font-size="12" font-family="monospace" font-weight="800">12</text>
+              <text x="342" y="88" fill="#cbd5e1" font-size="11" font-family="monospace" font-weight="700">Z Tower 50 mm</text>
+              <text x="342" y="103" fill="#94a3b8" font-size="10" font-family="sans-serif">10×10×50 mm</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="guide-banner">
+          <span id="guideText" style="color:var(--muted);">Hover or click any number (#1–#12) to highlight its caliper jaws.</span>
+          <span id="guidePill" class="guide-pill pill-outer" style="display:none"></span>
+        </div>
+
+        <div class="legend-row">
+          <span><span class="dot" style="background:#0284c7"></span>Outer (#1, #2, #5, #6)</span>
+          <span><span class="dot" style="background:#16a34a"></span>Inner (#3, #4, #7, #8)</span>
+          <span><span class="dot" style="background:#d97706"></span>Diag (#9, #10)</span>
+          <span><span class="dot" style="background:#9333ea"></span>Z Height (#11, #12)</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- RIGHT COLUMN: 12-POINT TABLE + RESULTS + NATIVE APPLY + LEGACY SCRIPT -->
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>2. Measurements (#1–#10 CaliFlower + #11–#12 Z-Towers)</h2>
+          <div class="scale-bar">
+            <label for="scalePct">Print Scale (%):</label>
+            <input type="number" id="scalePct" value="100" step="5" min="50" max="200" />
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Feature</th>
+                <th class="num">Target</th>
+                <th class="num">Reading 1</th>
+                <th class="num">Reading 2</th>
+                <th class="num">Reading 3</th>
+                <th class="num">Average</th>
+              </tr>
+            </thead>
+            <tbody id="measureBody"></tbody>
+          </table>
+        </div>
+        <div class="tol-legend">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <span class="tol-tag tol-ok">Green: &lt;1 mm</span>
+            <span class="tol-tag tol-warn">Amber: 1–5 mm</span>
+            <span class="tol-tag tol-bad">Red: &gt;5 mm</span>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:var(--muted);">
+            <input type="checkbox" id="zSlopeMode" checked />
+            <span>Two-Point Z Slope (ignores 1st-layer squish)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 4-COLUMN RESULTS SUMMARY -->
+      <div class="results-grid">
+        <div class="stat-box">
+          <h3>XY Size Error</h3>
+          <div class="kv-row"><span>X Error</span><span class="kv-val" id="resXErr">0.000%</span></div>
+          <div class="kv-row"><span>X Shrinkage</span><span class="kv-val" id="resXShrink">100.000%</span></div>
+          <div class="kv-row" style="margin-top:4px; border-top:1px solid var(--border); padding-top:4px;">
+            <span>Y Error</span><span class="kv-val" id="resYErr">0.000%</span>
+          </div>
+          <div class="kv-row"><span>Y Shrinkage</span><span class="kv-val" id="resYShrink">100.000%</span></div>
+        </div>
+
+        <div class="stat-box">
+          <h3>Z Compensation</h3>
+          <div class="kv-row"><span>Z Error</span><span class="kv-val" id="resZErr">0.000%</span></div>
+          <div class="kv-row"><span>Z Shrinkage</span><span class="kv-val" id="resZShrink">100.000%</span></div>
+          <div class="kv-row" style="margin-top:4px; border-top:1px solid var(--border); padding-top:4px;">
+            <span>1st-Layer Bias</span><span class="kv-val" id="resZBias">0.000 mm</span>
+          </div>
+          <div class="kv-row"><span>Method</span><span class="kv-val" id="resZMethod" style="color:var(--purple);">2-Pt Slope</span></div>
+        </div>
+
+        <div class="stat-box">
+          <h3>XY Axis Skew</h3>
+          <div class="kv-row"><span>Measured Angle</span><span class="kv-val" id="resAngle">90.000°</span></div>
+          <div class="kv-row"><span>Skew (Angle−90)</span><span class="kv-val" id="resSkew">0.000°</span></div>
+          <div class="kv-row" style="margin-top:4px; border-top:1px solid var(--border); padding-top:4px;">
+            <span>X vs Y Split</span><span class="kv-val" id="outSplit">0.000%</span>
+          </div>
+          <div class="kv-row"><span>Verdict</span><span class="kv-val" id="resSkewVerdict" style="color:var(--green);">OK</span></div>
+        </div>
+
+        <div class="stat-box">
+          <h3>Wall Offsets</h3>
+          <div class="kv-row"><span>Inner Error</span><span class="kv-val" id="resInErr">0.000%</span></div>
+          <div class="kv-row"><span>Outer Error</span><span class="kv-val" id="resOutErr">0.000%</span></div>
+          <div class="kv-row" style="margin-top:4px; border-top:1px solid var(--border); padding-top:4px;">
+            <span>Avg Wall Offset</span><span class="kv-val" id="resWall">0.000 mm</span>
+          </div>
+          <div class="kv-row"><span>Contour / Hole</span><span class="kv-val" id="resWallPair">0 / 0</span></div>
+        </div>
+      </div>
+
+      <!-- DIRECT ORCASLICER APPLY CARD -->
+      <div class="orca-card">
+        <div class="card-head" style="margin-bottom:8px;">
+          <h2 style="color:var(--accent);">3. Apply Directly to OrcaSlicer Presets</h2>
+          <button onclick="setPrevShrinkageTo100()" title="Set Existing Shrinkage X/Y/Z to 100% if this test was printed raw">Set Existing to 100% (Raw Print)</button>
+        </div>
+
+        <div class="cfg-subgrid">
+          <div class="field">
+            <label for="prevShrinkX">Shrinkage X used to print (%)</label>
+            <input class="cfg-input" id="prevShrinkX" type="number" step="0.001" value="100.000" />
+          </div>
+          <div class="field">
+            <label for="prevShrinkY">Shrinkage Y used to print (%)</label>
+            <input class="cfg-input" id="prevShrinkY" type="number" step="0.001" value="100.000" />
+          </div>
+          <div class="field">
+            <label for="prevShrinkZ">Shrinkage Z used to print (%)</label>
+            <input class="cfg-input" id="prevShrinkZ" type="number" step="0.001" value="100.000" />
+          </div>
+          <div class="field">
+            <label for="prevContour">Current Contour Comp. (mm)</label>
+            <input class="cfg-input" id="prevContour" type="number" step="0.005" value="0.000" />
+          </div>
+          <div class="field">
+            <label for="prevHole">Current Hole Comp. (mm)</label>
+            <input class="cfg-input" id="prevHole" type="number" step="0.005" value="0.000" />
+          </div>
+        </div>
+
+        <div class="offset-grid">
+          <div class="mini-metric">
+            <div class="lbl">New Shrinkage X</div>
+            <div class="val" id="outShrinkX">100.000%</div>
+            <div class="sub" id="outScaleX">Scale ×1.00000</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">New Shrinkage Y</div>
+            <div class="val" id="outShrinkY">100.000%</div>
+            <div class="sub" id="outScaleY">Scale ×1.00000</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">New Shrinkage Z</div>
+            <div class="val" id="outShrinkZ">100.000%</div>
+            <div class="sub" id="outScaleZ">Scale ×1.00000</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">X-Y Contour Comp.</div>
+            <div class="val" id="outContour">+0.000 mm</div>
+            <div class="sub">Quality → Precision</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">X-Y Hole Comp.</div>
+            <div class="val" id="outHole">+0.000 mm</div>
+            <div class="sub">Quality → Precision</div>
+          </div>
+        </div>
+
+        <div class="apply-grid">
+          <button class="primary" onclick="applyFilamentShrinkage(false)">Apply Standard Shrinkage (X/Y/Z) → Filament</button>
+          <button class="anneal-btn" onclick="applyFilamentShrinkage(true)">Apply Annealed Shrinkage (X/Y/Z) → Filament</button>
+          <button class="green-btn" onclick="applyPrinterShrinkage()">Apply Mechanical (X/Y) → Printer</button>
+          <button onclick="applyWallComp()">Apply Contour &amp; Hole Comp. → Process</button>
+        </div>
+
+        <div class="status-bar" id="statusBar">Ready. Measure printed parts and click any Apply button to write directly into active presets.</div>
+      </div>
+
+      <!-- COLLAPSIBLE ADVANCED XY SKEW SCRIPT -->
+      <details class="adv-box">
+        <summary>Advanced: Optional Python XY Skew Post-Processing One-Liner (Only if Skew &gt; ±0.10°)</summary>
+        <div style="margin-top:10px;">
+          <div class="cfg-subgrid">
+            <div class="field" style="grid-column: span 2;">
+              <label for="pyPath">Python Executable Path (no spaces)</label>
+              <input class="cfg-input" id="pyPath" type="text" value="python" />
+              <div class="path-err" id="pathErr">Warning: Spaces in python.exe path can trigger Orca Error code: 2 on Windows.</div>
+            </div>
+            <div class="field">
+              <label for="bedCX">Bed Center X</label>
+              <input class="cfg-input" id="bedCX" type="number" step="1" value="128" />
+            </div>
+            <div class="field">
+              <label for="bedCY">Bed Center Y</label>
+              <input class="cfg-input" id="bedCY" type="number" step="1" value="128" />
+            </div>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:0.8rem;">
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" id="useSkew" />
+              <span>Include XY Skew (<strong id="skewPreview">0.000°</strong>)</span>
+            </label>
+            <button onclick="copyGcode()">Copy Embedded Script</button>
+          </div>
+          <div class="gcode-box" id="gcodeOut"></div>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">Done!</div>
+
+<script>
+// Exact CaliFlower DXF Polylines [x, y, bulge] (Y-up, 926x926 space)
+const DXF_LOOPS = [
+  [
+    [410.5,910.1,.035],[404.3,907.6,.033],[399.4,903.8,.046],[395.1,896.7,.053],[394,885.6,0],[394,876,0],
+    [441.3,875.6,-.016],[450.6,874.7,-.33],[451.5,873.5,-.399],[450.2,872.1,-.007],[417.6,871.4,0],[251.5,870.5,0],
+    [243.7,866,.006],[186.2,809.3,.046],[178,799,.131],[175.4,791.4,.098],[176.6,782.6,.074],[183.9,771.8,.017],
+    [189.1,766.1,.2],[191.9,765,.192],[193,765.4,0],[266,836.5,-.192],[267.2,837,-.093],[268.5,836.5,-.104],
+    [269,835.2,-.199],[267.8,832.4,0],[111.2,675.9,-.075],[105,671.4,-.078],[97.2,669.7,-.012],[52,668.5,.034],
+    [44.1,667.8,.089],[35.3,662.8,.142],[31.9,656.2,.037],[30.1,619.6,0],[30,402.4,0],[32.3,398,.038],
+    [37.1,391.9,.029],[42.5,388.3,.069],[47.9,387.1,.007],[64,387,0],[64,438.8,-.016],[64.7,443.4,-.193],
+    [65.5,445,-.045],[67,445.7,-.129],[68.5,445,-.215],[69.4,443.1,0],[70.6,282.2,.064],[72.5,275.3,.04],
+    [78.2,268.5,.06],[83.2,265.6,.014],[104,262.2,-.062],[107.7,260.1,0],[259.2,108.4,-.02],[267.9,98.3,-.627],
+    [266.8,96,-.194],[266,96.3,0],[192,169.5,0],[181.5,158.6,.037],[175.8,148.7,.089],[175,144.6,.096],
+    [176.2,138.3,.074],[179.7,132.3,.025],[244.5,66.9,.077],[247.5,64.9,.097],[252.2,63.7,.008],[288.2,63.1,0],
+    [449.1,62.4,-.217],[451,61.5,-.065],[451.8,59.2,-.089],[450.5,57.6,-.017],[438.5,57,0],[393.8,57,0],
+    [394.4,40.3,.041],[395.8,34.7,.032],[399,30.1,.022],[404.9,25.3,0],[409.3,23,0],[625.7,23.1,.009],
+    [662.2,24.9,.142],[668.8,28.3,.075],[672.1,32.4,.089],[674.5,44.9,.003],[675.8,89.1,-.021],[677.3,97.5,-.092],
+    [681.6,103.8,0],[837.8,260.6,-.199],[841.2,262,-.092],[842.5,261.5,-.104],[843,260.2,-.192],[842.5,259,0],
+    [771.4,186,.192],[771,184.9,.194],[771.8,182.9,.01],[782.2,173.1,.056],[789.8,169,.053],[797.9,168.5,.043],
+    [806.3,171.6,.027],[871.6,236.1,.054],[876.5,243.5,0],[877,344.5,0],[878.1,444.2,-.4],[879.5,445.5,-.329],
+    [880.7,444.6,-.053],[882,416.5,0],[882.5,387.5,0],[896.7,387.1,.031],[904.8,388.9,.052],[911.6,394.3,.037],
+    [915.7,400.8,.068],[916.5,406.1,0],[916.5,649.9,.068],[915.7,655.2,.08],[911.7,661.7,.036],[905.1,666.9,.033],
+    [896.1,669.5,-.053],[882.9,674.7,-.098],[876.5,687.4,0],[874.8,694.5,0],[807.4,761,.073],[800.8,764.3,.05],
+    [792.9,764.7,.037],[784.4,761.6,.019],[772.1,750.8,.199],[771,748.1,.192],[771.4,747,0],[842.7,674.1,-.194],
+    [843,673.3,-.08],[842.3,671.8,-.068],[841.9,671.4,-.348],[839.9,671.7,0],[682.8,828.6,-.072],[677.7,835.5,-.068],
+    [675.7,843.2,-.014],[674.2,898.5,.135],[669.9,903.5,.135],[662.4,908.2,.059],[650.7,910.2,.013],[627.1,910.9,0],
+    [412.9,910.4,.058]
+  ],
+  [
+    [621.5,866.1,-.056],[628.1,861.2,-.051],[632,854.2,-.067],[633,847,0],[633,731,-.067],[630.5,720.3,-.049],
+    [625.3,714.1,-.05],[617.9,710.8,-.017],[595.4,710,0],[494,710,0],[494.5,824.2,-.118],[496.3,827.2,-.063],
+    [503.3,828,0],[534.8,828.6,.051],[541.1,830.5,.05],[547.6,835.6,.051],[551.2,841.8,.049],[552.4,853,0],
+    [552.5,862.5,0],[499.2,863.3,-.038],[495.9,863.8,-.35],[495,864.8,-.033],[495.7,867.3,-.196],[496.3,867.6,0],
+    [609,867.7,-.014],[617.4,867.2,-.086]
+  ],
+  [
+    [442,825.5,-.041],[447.1,820.9,-.027],[451.5,814.8,0],[451.5,710.5,0],[418.2,709.6,.018],[408.5,708.5,.058],
+    [400,703.5,.095],[394.6,692.7,.034],[394,684,0],[394,675,0],[446.1,674.7,-.017],[450.5,674.4,-.278],
+    [451.6,673.5,-.091],[451.7,672,-.054],[451,670.4,-.212],[449.1,669.5,0],[336.9,669.7,-.014],[328.8,670.2,-.1],
+    [321.7,673.3,-.047],[315.6,680.5,-.094],[313.8,692.1,-.007],[313.5,812.1,-.065],[315.7,817.4,-.039],
+    [322,824,-.058],[329.5,827.2,-.017],[431.6,827.3,-.021],[438.3,826.7,-.102]
+  ],
+  [
+    [270,766.1,-.123],[271,762.1,0],[270.9,690.7,-.066],[268.5,680.3,-.039],[262.8,673.5,-.056],[256.6,670.2,-.017],
+    [179.6,669.2,-.043],[174.4,670.6,-.067],[172.8,672.6,-.282],[173.1,675.2,-.019],[264.8,767.2,-.191],
+    [266.7,768,-.077],[268.6,767.4,-.057]
+  ],
+  [
+    [728.2,722.3,0],[773.2,676.2,-.191],[774,674.3,-.089],[772.5,671.2,-.054],[769.4,669.6,-.033],[738.3,669.5,-.02],
+    [726.3,671.8,-.065],[719.6,677.9,-.058],[716,687.5,.006],[713.9,697,.067],[707,705.3,.06],[696,709.5,-.033],
+    [684.4,712.9,-.079],[677.6,720.5,-.056],[675.6,732.4,0],[676.3,764.3,-.155],[677.8,767,-.19],[680.4,768,-.191],
+    [682.1,767.3,0]
+  ],
+  [
+    [661.5,665.1,-.041],[667.5,661,-.052],[671.5,654.8,-.089],[673,616.5,0],[672.4,490.8,-.216],[671.6,489.1,-.066],
+    [670.2,488.5,-.121],[668.6,489.5,-.163],[667.7,491.4,-.021],[667,519.2,0],[667,547.3,0],[652,546.3,.035],
+    [643.1,543.3,.032],[637.3,538,.036],[633.8,529.2,.022],[632.6,494.3,-.014],[631.5,489,-.17],[630,488.5,0],
+    [517.9,488.7,-.014],[509.8,489.2,-.1],[502.7,492.3,-.047],[496.6,499.5,-.092],[494.4,524.2,0],[494.5,622.9,-.119],
+    [496.3,626.1,-.07],[503.1,627,0],[534.8,627.8,.053],[544.1,631.3,.072],[550.4,638.8,.059],[552.8,651.6,0],
+    [553.3,661,0],[497.8,661.4,-.086],[495.6,662.4,-.098],[495.1,665.2,-.148],[495.7,666.3,-.197],[496.3,666.6,0],
+    [646.4,666.7,-.01],[657,666.2,-.093]
+  ],
+  [
+    [221,624,-.034],[225,621,-.035],[230.5,612.5,0],[230.5,503.9,-.064],[228.4,498.9,-.032],[222.7,492.3,-.055],
+    [216.3,489.2,-.013],[123.2,488.2,-.01],[115.8,488.6,-.182],[112.7,491.1,-.032],[112,510.6,.006],[111.1,531.1,.073],
+    [106.7,539.8,.057],[99,544.9,.055],[87.5,546.5,0],[78.5,546.5,0],[78,499.4,-.032],[76,489.4,-.342],
+    [73.9,489.1,-.254],[72.7,490.9,-.013],[72,549.3,0],[72.6,609,-.06],[75,616.4,-.037],[83.2,624.8,-.124],
+    [88.9,626.5,0],[216.5,626.5,0]
+  ],
+  [
+    [437.4,626,-.049],[444.3,622.8,-.064],[452,610.6,0],[451.4,505.9,-.061],[449.5,499.3,-.039],[443.8,492.5,-.056],
+    [437.2,489.2,-.01],[325.8,488.2,-.007],[316.8,488.6,-.186],[313.7,491.2,-.03],[313,511.1,.005],[312.2,531.4,.082],
+    [307.6,539.8,.059],[300.1,544.9,.055],[288.5,546.5,0],[279.5,546.5,0],[279,499.4,-.032],[277,489.4,-.337],
+    [274.9,489.1,-.254],[273.6,491,-.014],[273.5,596.7,-.021],[275.9,615.9,-.096],[285.6,624.7,-.057],[310.1,626.8,0],
+    [434.4,626.4,-.053]
+  ],
+  [
+    [863.5,624.8,-.041],[868.5,620.9,-.037],[872.4,615.3,-.102],[874,550.5,0],[874,488.9,0],[869.5,489.5,0],
+    [868.5,546.5,0],[852.9,546,.054],[843.9,542.9,.061],[837.4,535.7,.082],[835,511.2,-.003],[834.4,491.3,-.131],
+    [831.8,488.6,-.013],[736.4,488.7,-.029],[726.3,490.8,-.039],[720.6,495.4,-.037],[716.5,501.4,0],[716.1,595.8,-.022],
+    [718.4,616.1,-.109],[727.5,624.7,-.061],[750.1,626.8,0],[860.1,625.8,-.111]
+  ],
+  [
+    [229.8,444.8,-.173],[231,424.1,.005],[231.6,403.2,.052],[233.6,397.6,.032],[241.1,390,.077],[246.1,387.6,.01],
+    [256,387,0],[265,387,0],[265.7,440,-.029],[267.3,445.4,-.041],[268.9,446,-.155],[270,445,-.143],[271,441.6,0],
+    [270.9,327.7,-.067],[268.5,317.3,-.039],[262.8,310.5,-.056],[256.1,307.2,-.009],[126.2,306.5,0],[118,313,-.021],
+    [112.5,321.5,0],[112.5,430.5,0],[117.6,438.7,-.052],[125.7,444.6,-.084],[133.1,445.9,0],[226.6,446.1,-.199]
+  ],
+  [
+    [441.5,443.9,-.041],[446.2,440.1,-.049],[451.1,428.6,-.026],[452,376.3,0],[451.4,323.9,-.061],[447,313.7,-.039],
+    [440.6,308.2,-.106],[429.3,306.8,-.007],[336,306.8,-.017],[325,308.4,-.023],[315.6,317.5,-.089],[313.5,340.2,0],
+    [313.5,429.5,0],[318.3,438.2,-.015],[325.5,443.9,-.055],[346.4,445.8,0],[438.2,444.8,-.107]
+  ],
+  [
+    [622.5,443.9,-.041],[627.2,440.1,-.049],[632.2,428.2,-.019],[633,356.3,0],[631.9,280.5,-.083],[626.6,272.3,-.047],
+    [618.3,267.1,-.06],[554.9,266.2,0],[495.5,266.5,0],[495.5,271.5,0],[552.5,272.5,0],[552.4,287.1,.075],
+    [546.5,300,.082],[538,305.1,.037],[517.1,306,-.002],[500.4,306.3,-.031],[495.5,307.6,-.186],[494.5,309.8,-.008],
+    [494.5,429.5,0],[499.6,438.6,-.014],[506.7,444,-.051],[527.8,445.8,0],[619.2,444.8,-.107]
+  ],
+  [
+    [680.8,416.2,0],[681,387,0],[690,387,.033],[704.5,389.3,.089],[713.3,398,.069],[715.6,410.2,0],[716.5,445.5,0],
+    [813,445.7,-.027],[825.4,442.4,-.073],[834,429.6,0],[833.7,330.1,-.016],[832.1,318.5,-.059],[826.9,311.6,-.039],
+    [820.2,307.3,-.065],[754,306.5,0],[690.8,307.2,-.102],[681.4,312.2,-.049],[676.3,321.6,-.022],[675.1,422.8,-.014],
+    [676.5,444.3,-.403],[678.8,445.8,-.313],[680.3,440.8,-.013]
+  ],
+  [
+    [261.9,260.7,-.035],[267.2,255.2,-.028],[271,247.5,0],[270.7,174.8,-.015],[269.3,166.8,-.043],[266.1,165,-.198],
+    [263.9,165.9,0],[172.9,256.4,-.2],[172,258.6,-.093],[175.2,264.1,0],[257.6,263.5,0]
+  ],
+  [
+    [451.4,262.4,-.296],[450.9,260,-.161],[448.2,258.7,-.034],[421.9,258,0],[394,258,0],[394.2,242.3,.056],
+    [396.6,234.6,.045],[404,227.1,.094],[415.4,224.2,.007],[445.2,223.7,-.01],[450.8,222.8,-.198],[452,220,0],
+    [452,127.6,-.067],[447,112.7,-.039],[440.6,107.2,-.106],[429.3,105.8,-.007],[328.9,105.9,-.065],[320.8,109.9,-.041],
+    [313.5,120.5,0],[313.5,184.5,0],[314.2,245.6,-.08],[319.9,258.4,-.112],[333,263.2,-.018],[441.3,263.7,-.007],
+    [450,263.4,-.296]
+  ],
+  [
+    [772.4,262.4,-.058],[774,258.7,-.198],[772.7,255.5,0],[684.1,166.3,-.199],[680.9,165,-.068],[677.4,166.4,-.199],
+    [675.8,173.3,-.011],[675.5,234.2,-.011],[677.7,252.5,-.02],[682.3,258.8,-.099],[693.2,263.2,-.023],
+    [770.5,263.3,-.176]
+  ],
+  [
+    [623,221,-.033],[628.7,215.8,-.024],[633,207.6,0],[632.4,83,-.063],[628.5,72.7,-.045],[623,67.6,-.106],
+    [611.7,65.8,-.007],[495.5,65.5,0],[495.5,70.5,0],[552.5,71.5,0],[552.2,87,.051],[547.7,97.6,.062],
+    [538.4,103.8,.05],[516.3,105,-.002],[498.8,105.3,-.066],[495,107,-.118],[494.2,120.5,0],[494.7,202.6,-.028],
+    [496.7,212.6,-.044],[504.7,221.4,-.094],[513.1,223.5,0],[618.5,223.5,0]
+  ]
+];
+
+function buildDxfPath(loops) {
+  return loops.map(pts => {
+    let d = `M ${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 0; i < pts.length; i++) {
+      const [x1, y1, b = 0] = pts[i];
+      const [x2, y2] = pts[(i + 1) % pts.length];
+      if (Math.abs(b) < 1e-4) {
+        d += ` L ${x2} ${y2}`;
+      } else {
+        const chord = Math.hypot(x2 - x1, y2 - y1);
+        if (chord < 1e-4) continue;
+        const theta = 4 * Math.atan(Math.abs(b));
+        const r = chord / (2 * Math.sin(theta / 2));
+        const largeArc = Math.abs(b) > 1 ? 1 : 0;
+        const sweep = b > 0 ? 1 : 0;
+        d += ` A ${r.toFixed(2)} ${r.toFixed(2)} 0 ${largeArc} ${sweep} ${x2} ${y2}`;
+      }
+    }
+    return d + ' Z';
+  }).join(' ');
+}
+
+const toSvg = ([x, y]) => [x, 934 - y];
+
+const FEATURES = [
+  { id: 1,  name: 'X Outer 100', base: 100, type: 'outer',
+    desc: 'OUTSIDE jaws on far-left & far-right downward hooks (below red X-axis).',
+    pts: [[4, 416], [944, 416]], span: [[67, 416], [880, 416]] },
+  { id: 2,  name: 'X Outer 50',  base: 50,  type: 'outer',
+    desc: 'Drop OUTSIDE jaw tips into lower outer bays against the outer faces of the middle 50 mm ribs.',
+    pts: [[212, 372], [734, 372]], span: [[268, 416], [678, 416]] },
+  { id: 3,  name: 'X Inner 100', base: 100, type: 'inner',
+    desc: 'INSIDE jaws in the far-left & far-right upward hooks (above red X-axis).',
+    pts: [[148, 566], [798, 566]], span: [[75, 518], [871, 518]] },
+  { id: 4,  name: 'X Inner 50',  base: 50,  type: 'inner',
+    desc: 'INSIDE jaws in the upper center-left & center-right upward hooks (above red X-axis).',
+    pts: [[362, 558], [608, 536]], span: [[276, 518], [670, 518]] },
+  { id: 5,  name: 'Y Outer 100', base: 100, type: 'outer',
+    desc: 'OUTSIDE jaws on top & bottom leftward hooks (left of green Y-axis).',
+    pts: [[423, 938], [423, -6]], span: [[423, 873.5], [423, 60]] },
+  { id: 6,  name: 'Y Outer 50',  base: 50,  type: 'outer',
+    desc: 'Drop OUTSIDE jaw tips into top-left & bottom-left bays against the middle 50 mm ribs.',
+    pts: [[380, 748], [380, 184]], span: [[423, 672], [423, 261]] },
+  { id: 7,  name: 'Y Inner 100', base: 100, type: 'inner',
+    desc: 'INSIDE jaws in the far-top & far-bottom rightward hooks (right of green Y-axis).',
+    pts: [[568, 792], [568, 142]], span: [[524, 865], [524, 68.5]] },
+  { id: 8,  name: 'Y Inner 50',  base: 50,  type: 'inner',
+    desc: 'INSIDE jaws in the middle-top & middle-bottom rightward hooks (right of green Y-axis).',
+    pts: [[550, 622], [566, 354]], span: [[524, 664], [524, 269.5]] },
+  { id: 9,  name: 'Diag +45° (BL–TR)', base: 100, type: 'diag',
+    desc: 'OUTSIDE jaws across the Bottom-Left to Top-Right 45° diagonal hooks.',
+    pts: [[164, 80], [872, 764]], span: [[229, 132], [807, 710]] },
+  { id: 10, name: 'Diag −45° (TL–BR)', base: 100, type: 'diag',
+    desc: 'OUTSIDE jaws across the Top-Left to Bottom-Right 45° diagonal hooks.',
+    pts: [[164, 852], [872, 168]], span: [[230, 801], [807, 222.5]] },
+  { id: 11, name: 'Z Tower 100', base: 100, type: 'ztower',
+    desc: 'OUTSIDE jaws flat from bottom (Z=0) to top of the 10×10×100 mm Z-Tower (avoid brim lip).',
+    pts: [], span: null },
+  { id: 12, name: 'Z Tower 50',  base: 50,  type: 'ztower',
+    desc: 'OUTSIDE jaws flat from bottom (Z=0) to top of the 10×10×50 mm Z-Tower (cancels 1st-layer squish with #11).',
+    pts: [], span: null }
+];
+
+const COLOR_MAP = { outer: '#0284c7', inner: '#16a34a', diag: '#d97706', ztower: '#9333ea' };
+const STORAGE_KEY = 'orca_shrinkage_studio_v1';
+
+const appState = {
+  targetMode: 'standard',
+  presets: null,
+  computed: {
+    newShrinkX: 100, newShrinkY: 100, newShrinkZ: 100,
+    printerX: 100, printerY: 100,
+    contour: 0, hole: 0,
+    hasXY: true, hasZ: true
+  }
+};
+
+function sendToHost(payload) {
+  const msg = JSON.stringify(payload);
+  if (window.wx && typeof window.wx.postMessage === 'function') {
+    window.wx.postMessage(msg);
+  } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+    window.chrome.webview.postMessage(msg);
+  } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wx) {
+    window.webkit.messageHandlers.wx.postMessage(msg);
+  }
+}
+
+function showToast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function setStatus(text) {
+  document.getElementById('statusBar').textContent = text;
+}
+
+function focusRow(rowIdx) {
+  setActive(FEATURES[rowIdx].id);
+  const el = document.querySelector(`input.reading[data-row="${rowIdx}"][data-col="0"]`);
+  if (el) { el.focus(); el.select(); }
+}
+
+function buildUI() {
+  document.getElementById('dxfPath').setAttribute('d', buildDxfPath(DXF_LOOPS));
+  const tbody = document.getElementById('measureBody');
+  const badges = document.getElementById('badgesLayer');
+  tbody.innerHTML = '';
+  badges.innerHTML = '';
+
+  FEATURES.forEach((f, idx) => {
+    const tr = document.createElement('tr');
+    tr.dataset.id = f.id;
+    if (f.id === 11) tr.classList.add('z-sep');
+    tr.addEventListener('mouseenter', () => setActive(f.id));
+    tr.addEventListener('mouseleave', () => setActive(null));
+    tr.innerHTML = `
+      <td><span class="num-chip chip-${f.type}" onclick="setActive(${f.id})">${f.id}</span></td>
+      <td><strong>${f.name}</strong></td>
+      <td class="num avg-cell" id="targ-${f.id}" style="color:var(--muted)">${f.base.toFixed(2)}</td>
+      <td class="num"><input class="reading" type="number" step="0.01" data-row="${idx}" data-col="0" value="${f.base.toFixed(2)}" /></td>
+      <td class="num"><input class="reading" type="number" step="0.01" data-row="${idx}" data-col="1" value="${f.base.toFixed(2)}" /></td>
+      <td class="num"><input class="reading" type="number" step="0.01" data-row="${idx}" data-col="2" value="${f.base.toFixed(2)}" /></td>
+      <td class="num avg-cell" id="avg-${f.id}">${f.base.toFixed(2)}</td>
+    `;
+    tbody.appendChild(tr);
+
+    f.pts.forEach(p => {
+      const [sx, sy] = toSvg(p);
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.setAttribute('class', 'badge-g');
+      g.dataset.id = f.id;
+      g.innerHTML = `
+        <circle class="bg" cx="${sx}" cy="${sy}" r="28" fill="${COLOR_MAP[f.type]}" stroke="#0f1216" stroke-width="5" />
+        <text x="${sx}" y="${sy + 10}" text-anchor="middle" fill="#fff" font-size="29" font-family="monospace" font-weight="800">${f.id}</text>
+      `;
+      g.addEventListener('mouseenter', () => setActive(f.id));
+      g.addEventListener('mouseleave', () => setActive(null));
+      g.addEventListener('click', () => focusRow(idx));
+      badges.appendChild(g);
+    });
+  });
+
+  document.querySelectorAll('input.reading').forEach(inp => {
+    inp.addEventListener('focus', () => { inp.select(); setActive(FEATURES[+inp.dataset.row].id); });
+    inp.addEventListener('input', () => { saveState(); recalc(); });
+  });
+  ['scalePct', 'prevShrinkX', 'prevShrinkY', 'prevShrinkZ', 'prevContour', 'prevHole', 'zSlopeMode', 'pyPath', 'bedCX', 'bedCY', 'useSkew'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('input', () => { saveState(); recalc(); });
+    el.addEventListener('change', () => { saveState(); recalc(); });
+  });
+}
+
+function setActive(id) {
+  document.querySelectorAll('#measureBody tr').forEach(tr => tr.classList.toggle('row-active', id !== null && +tr.dataset.id === id));
+  document.querySelectorAll('.badge-g').forEach(g => {
+    const match = +g.dataset.id === id;
+    g.classList.toggle('active', id !== null && match);
+    g.classList.toggle('dim', id !== null && !match);
+  });
+  const ov = document.getElementById('activeOverlay');
+  const txt = document.getElementById('guideText');
+  const pill = document.getElementById('guidePill');
+  if (id === null) {
+    ov.innerHTML = '';
+    txt.innerHTML = '<span style="color:var(--muted);">Hover or click any number (#1–#12) to highlight its caliper jaws.</span>';
+    pill.style.display = 'none';
+    return;
+  }
+  const f = FEATURES.find(x => x.id === id);
+  if (f.span) {
+    const [x1, y1] = toSvg(f.span[0]);
+    const [x2, y2] = toSvg(f.span[1]);
+    const col = COLOR_MAP[f.type];
+    ov.innerHTML = `
+      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="8" stroke-dasharray="18 12" />
+      <circle cx="${x1}" cy="${y1}" r="13" fill="#fff" stroke="${col}" stroke-width="6" />
+      <circle cx="${x2}" cy="${y2}" r="13" fill="#fff" stroke="${col}" stroke-width="6" />
+    `;
+  } else {
+    ov.innerHTML = '';
+  }
+  txt.innerHTML = `<strong>#${f.id} ${f.name}:</strong> ${f.desc}`;
+  pill.style.display = 'inline-block';
+  pill.className = 'guide-pill ' + (f.type === 'inner' ? 'pill-inner' : f.type === 'diag' ? 'pill-diag' : f.type === 'ztower' ? 'pill-ztower' : 'pill-outer');
+  pill.textContent = f.type === 'inner' ? 'INSIDE JAWS' : (f.type === 'ztower' ? 'Z HEIGHT JAWS' : 'OUTSIDE JAWS');
+}
+
+function applyPresetSnapshot(p, fillInputs) {
+  if (!p) return;
+  appState.presets = p;
+  document.getElementById('chipFilament').textContent = p.filamentName || 'Active Filament';
+  document.getElementById('chipPrinter').textContent  = p.printerName  || 'Active Printer';
+  if (typeof p.bedCenterX === 'number') document.getElementById('bedCX').value = p.bedCenterX;
+  if (typeof p.bedCenterY === 'number') document.getElementById('bedCY').value = p.bedCenterY;
+  if (fillInputs) {
+    const isAnn = appState.targetMode === 'annealed';
+    document.getElementById('prevShrinkX').value = (isAnn ? p.annX : p.stdX).toFixed(3);
+    document.getElementById('prevShrinkY').value = (isAnn ? p.annY : p.stdY).toFixed(3);
+    document.getElementById('prevShrinkZ').value = (isAnn ? p.annZ : p.stdZ).toFixed(3);
+    document.getElementById('prevContour').value = (p.contourComp || 0).toFixed(3);
+    document.getElementById('prevHole').value    = (p.holeComp || 0).toFixed(3);
+    recalc();
+  }
+}
+
+function setTargetMode(mode) {
+  appState.targetMode = mode === 'annealed' ? 'annealed' : 'standard';
+  document.getElementById('modeStdBtn').className = 'seg-btn' + (appState.targetMode === 'standard' ? ' active' : '');
+  document.getElementById('modeAnnBtn').className = 'seg-btn' + (appState.targetMode === 'annealed' ? ' active anneal' : '');
+  if (appState.presets) applyPresetSnapshot(appState.presets, true);
+  saveState();
+}
+
+function setPrevShrinkageTo100() {
+  document.getElementById('prevShrinkX').value = '100.000';
+  document.getElementById('prevShrinkY').value = '100.000';
+  document.getElementById('prevShrinkZ').value = '100.000';
+  saveState();
+  recalc();
+  showToast('Existing shrinkage set to 100% (raw print)');
+}
+
+function recalc() {
+  const scale = (parseFloat(document.getElementById('scalePct').value) || 100) / 100;
+  const avgs = [], targs = [];
+
+  FEATURES.forEach((f, idx) => {
+    const t = f.base * scale;
+    targs.push(t);
+    document.getElementById(`targ-${f.id}`).textContent = t.toFixed(2);
+    const vals = [];
+    document.querySelectorAll(`input.reading[data-row="${idx}"]`).forEach(inp => {
+      inp.classList.remove('st-ok', 'st-warn', 'st-bad');
+      const v = parseFloat(inp.value);
+      if (!isNaN(v)) {
+        vals.push(v);
+        const diff = Math.abs(v - t);
+        inp.classList.add(diff > 5 ? 'st-bad' : diff > 1 ? 'st-warn' : 'st-ok');
+      }
+    });
+    const avgEl = document.getElementById(`avg-${f.id}`);
+    if (vals.length) {
+      const a = vals.reduce((s, v) => s + v, 0) / vals.length;
+      avgs.push(a); avgEl.textContent = a.toFixed(2);
+    } else {
+      avgs.push(NaN); avgEl.textContent = '—';
+    }
+  });
+
+  const fmt = (v, d = 3, s = '') => `${v >= 0 ? '+' : ''}${v.toFixed(d)}${s}`;
+  const prevX = parseFloat(document.getElementById('prevShrinkX').value) || 100.0;
+  const prevY = parseFloat(document.getElementById('prevShrinkY').value) || 100.0;
+  const prevZ = parseFloat(document.getElementById('prevShrinkZ').value) || 100.0;
+  const prevContour = parseFloat(document.getElementById('prevContour').value) || 0.0;
+  const prevHole    = parseFloat(document.getElementById('prevHole').value) || 0.0;
+
+  // XY + Skew (rows 0..9)
+  const hasXY = avgs.slice(0, 8).every(v => !isNaN(v));
+  const hasDiag = !isNaN(avgs[8]) && !isNaN(avgs[9]);
+  appState.computed.hasXY = hasXY;
+
+  let xRatio = 1.0, yRatio = 1.0, skew = 0.0;
+  if (hasXY) {
+    xRatio = (avgs[0]+avgs[1]+avgs[2]+avgs[3]) / (targs[0]+targs[1]+targs[2]+targs[3]);
+    yRatio = (avgs[4]+avgs[5]+avgs[6]+avgs[7]) / (targs[4]+targs[5]+targs[6]+targs[7]);
+    const xErr = (xRatio - 1) * 100, yErr = (yRatio - 1) * 100;
+    const split = Math.abs(xErr - yErr);
+    const inErr = ((avgs[2]+avgs[3]+avgs[6]+avgs[7]) / (targs[2]+targs[3]+targs[6]+targs[7]) - 1) * 100;
+    const outErr = ((avgs[0]+avgs[1]+avgs[4]+avgs[5]) / (targs[0]+targs[1]+targs[4]+targs[5]) - 1) * 100;
+    const wallOffset = ((avgs[0]-avgs[2]) + (avgs[1]-avgs[3]) + (avgs[4]-avgs[6]) + (avgs[5]-avgs[7])) / 16;
+
+    const newSX = prevX * xRatio;
+    const newSY = prevY * yRatio;
+    const newContour = prevContour - wallOffset;
+    const newHole    = prevHole + wallOffset;
+
+    const curPrnX = appState.presets ? appState.presets.printerX : 100.0;
+    const curPrnY = appState.presets ? appState.presets.printerY : 100.0;
+    appState.computed.newShrinkX = newSX;
+    appState.computed.newShrinkY = newSY;
+    appState.computed.printerX   = curPrnX * xRatio;
+    appState.computed.printerY   = curPrnY * yRatio;
+    appState.computed.contour    = newContour;
+    appState.computed.hole       = newHole;
+
+    document.getElementById('resXErr').textContent = fmt(xErr, 3, '%');
+    document.getElementById('resYErr').textContent = fmt(yErr, 3, '%');
+    document.getElementById('resXShrink').textContent = `${newSX.toFixed(3)}%`;
+    document.getElementById('resYShrink').textContent = `${newSY.toFixed(3)}%`;
+    document.getElementById('outShrinkX').textContent = `${newSX.toFixed(3)}%`;
+    document.getElementById('outShrinkY').textContent = `${newSY.toFixed(3)}%`;
+    document.getElementById('outScaleX').textContent  = `Scale ×${(100 / newSX).toFixed(5)}`;
+    document.getElementById('outScaleY').textContent  = `Scale ×${(100 / newSY).toFixed(5)}`;
+
+    document.getElementById('resInErr').textContent  = fmt(inErr, 3, '%');
+    document.getElementById('resOutErr').textContent = fmt(outErr, 3, '%');
+    document.getElementById('resWall').textContent   = fmt(wallOffset, 3, ' mm');
+    document.getElementById('resWallPair').textContent = `${fmt(newContour, 3)} / ${fmt(newHole, 3)}`;
+    document.getElementById('outContour').textContent = fmt(newContour, 3, ' mm');
+    document.getElementById('outHole').textContent    = fmt(newHole, 3, ' mm');
+    document.getElementById('outSplit').textContent   = `${split.toFixed(3)}%`;
+  }
+
+  if (hasDiag) {
+    const d1 = avgs[8], d2 = avgs[9];
+    const cosT = Math.max(-1, Math.min(1, (d1*d1 - d2*d2) / (d1*d1 + d2*d2)));
+    const angle = Math.acos(cosT) * (180 / Math.PI);
+    skew = angle - 90;
+    document.getElementById('resAngle').textContent = `${angle.toFixed(3)}°`;
+    document.getElementById('resSkew').textContent  = fmt(skew, 3, '°');
+    document.getElementById('skewPreview').textContent = fmt(skew, 3, '°');
+    const sv = document.getElementById('resSkewVerdict');
+    sv.textContent = Math.abs(skew) <= 0.10 ? 'OK (≤0.10°)' : 'Noticeable';
+    sv.style.color = Math.abs(skew) <= 0.10 ? 'var(--green)' : 'var(--amber)';
+  }
+
+  // Z Compensation (rows 10 & 11: 100mm & 50mm Z towers)
+  const z100 = avgs[10], z50 = avgs[11];
+  const t100 = targs[10], t50 = targs[11];
+  const useSlope = document.getElementById('zSlopeMode').checked;
+  let zRatio = 1.0, zBias = 0.0, zMethod = 'Not Measured', hasZ = false;
+
+  if (!isNaN(z100) && !isNaN(z50) && (t100 - t50) > 1e-6) {
+    hasZ = true;
+    if (useSlope) {
+      zRatio = (z100 - z50) / (t100 - t50);
+      zBias  = z50 - zRatio * t50;
+      zMethod = '2-Pt Slope';
+    } else {
+      zRatio = (z100 + z50) / (t100 + t50);
+      zBias  = ((z100 - t100) + (z50 - t50)) / 2;
+      zMethod = 'Direct Ratio';
+    }
+  } else if (!isNaN(z100)) {
+    hasZ = true;
+    zRatio = z100 / t100;
+    zBias  = 0.0;
+    zMethod = '100mm Only';
+  } else if (!isNaN(z50)) {
+    hasZ = true;
+    zRatio = z50 / t50;
+    zBias  = 0.0;
+    zMethod = '50mm Only';
+  }
+
+  appState.computed.hasZ = hasZ;
+  const newSZ = hasZ ? (prevZ * zRatio) : prevZ;
+  appState.computed.newShrinkZ = newSZ;
+
+  document.getElementById('resZErr').textContent    = hasZ ? fmt((zRatio - 1) * 100, 3, '%') : '—';
+  document.getElementById('resZShrink').textContent = `${newSZ.toFixed(3)}%`;
+  document.getElementById('resZBias').textContent   = hasZ ? fmt(zBias, 3, ' mm') : '—';
+  document.getElementById('resZMethod').textContent = zMethod;
+  document.getElementById('outShrinkZ').textContent = `${newSZ.toFixed(3)}%`;
+  document.getElementById('outScaleZ').textContent  = `Scale ×${(100 / newSZ).toFixed(5)}`;
+
+  // Legacy Python XY Skew script preview
+  const py = document.getElementById('pyPath').value.trim() || 'python';
+  document.getElementById('pathErr').style.display = py.includes(' ') ? 'block' : 'none';
+  const cx = parseFloat(document.getElementById('bedCX').value) || 128;
+  const cy = parseFloat(document.getElementById('bedCY').value) || 128;
+  const skArg = document.getElementById('useSkew').checked ? skew.toFixed(3) : '0';
+  const finalSX = 100.0 / appState.computed.newShrinkX;
+  const finalSY = 100.0 / appState.computed.newShrinkY;
+  const inline = `${py} -c exec('import~sys,math@sx,sy,sk,p=float(sys.argv[1]),float(sys.argv[2]),math.tan(math.radians(float(sys.argv[3]))),sys.argv[-1]@on,ab,cx,cy,o=0,1,${cx}.0,${cy}.0,[]@for~ln~in~open(p,errors=\\'ignore\\'):@~r=ln.rstrip()@~c,sp,cm=r.partition(chr(59))@~if~sp~and~(cm.startswith(\\'~CHANGE_LAYER\\')~or~cm.startswith(\\'LAYER_CHANGE\\')):on=1@~elif~on~and~sp~and~(cm.startswith(\\'~EXECUTABLE_BLOCK_END\\')~or~cm.startswith(\\'~filament~end~gcode\\')~or~cm.startswith(\\'~machine_end_gcode\\')):on=0@~t=c.split()@~if~t:@~~if~t[0]==\\'G91\\':ab=0@~~elif~t[0]==\\'G90\\':ab=1@~~elif~ab~and~t[0]~in~(\\'G0\\',\\'G1\\',\\'G00\\',\\'G01\\'):@~~~ix,iy=-1,-1@~~~for~i~in~range(1,len(t)):@~~~~w=t[i]@~~~~if~w[:1]==\\'X\\'~and~w[1:]:cx,ix=float(w[1:]),i@~~~~elif~w[:1]==\\'Y\\'~and~w[1:]:cy,iy=float(w[1:]),i@~~~if~on~and~(ix+iy+2)~and~int(cx)~in~range(5,251)~and~int(cy)~in~range(5,251):@~~~~nx=\\'X\\'+format(${cx}+(cx-${cx})*sx+(cy-${cy})*sk,\\'.4f\\')@~~~~ny=\\'Y\\'+format(${cy}+(cy-${cy})*sy,\\'.4f\\')@~~~~if~iy+1:t[iy]=ny@~~~~if~ix+1:t[ix]=nx@~~~~elif~sk:t.insert(1,nx)@~~~~r=\\'~\\'.join(t)+sp+cm@~o.append(r)@open(p,\\'w\\',encoding=\\'utf-8\\').write(chr(10).join(o)+chr(10))'.replace('~',chr(32)).replace('@',chr(10))) ${finalSX.toFixed(5)} ${finalSY.toFixed(5)} ${skArg};`;
+  document.getElementById('gcodeOut').textContent = inline;
+}
+
+function generateCalibrationPlate() {
+  const scalePct = parseFloat(document.getElementById('scalePct').value) || 100;
+  setStatus('Generating calibration plate...');
+  sendToHost({
+    command: 'generate_plate',
+    scalePct,
+    includeZTowers: document.getElementById('optIncludeZ').checked,
+    addTowerBrim:   document.getElementById('optTowerBrim').checked,
+    resetShrinkage: document.getElementById('optReset100').checked,
+    clearPlate:     document.getElementById('optClearPlate').checked
+  });
+}
+
+function applyFilamentShrinkage(annealed) {
+  sendToHost({
+    command: annealed ? 'apply_annealed_shrinkage' : 'apply_standard_shrinkage',
+    x: appState.computed.newShrinkX,
+    y: appState.computed.newShrinkY,
+    z: appState.computed.newShrinkZ
+  });
+}
+
+function applyPrinterShrinkage() {
+  sendToHost({
+    command: 'apply_printer_shrinkage',
+    x: appState.computed.printerX,
+    y: appState.computed.printerY
+  });
+}
+
+function applyWallComp() {
+  sendToHost({
+    command: 'apply_wall_compensation',
+    contour: appState.computed.contour,
+    hole: appState.computed.hole
+  });
+}
+
+function requestRefreshPresets() {
+  sendToHost({ command: 'refresh_presets' });
+}
+
+function copyGcode() {
+  navigator.clipboard.writeText(document.getElementById('gcodeOut').textContent).then(() => {
+    showToast('Copied embedded Python script!');
+  });
+}
+
+function setRows(arr) {
+  document.getElementById('scalePct').value = 100;
+  arr.forEach((v, idx) => {
+    document.querySelectorAll(`input.reading[data-row="${idx}"]`).forEach(inp => inp.value = v.toFixed(2));
+  });
+  saveState();
+  recalc();
+}
+
+function loadRun1Sample() {
+  setRows([99.62, 49.84, 99.86, 50.10, 99.76, 49.92, 99.94, 50.20, 99.70, 99.62, 100.85, 50.35]);
+  setStatus('Loaded sample Run 1 data (including Z expansion +0.85 mm / +0.35 mm).');
+}
+
+function resetNominal() {
+  setRows([100, 50, 100, 50, 100, 50, 100, 50, 100, 100, 100, 50]);
+  setStatus('Reset all 12 rows to nominal 100 / 50 mm.');
+}
+
+function clearAll() {
+  document.querySelectorAll('input.reading').forEach(inp => inp.value = '');
+  saveState();
+  recalc();
+  setStatus('Cleared measurement inputs.');
+}
+
+function collectSession() {
+  return {
+    version: 1,
+    targetMode: appState.targetMode,
+    scalePct: document.getElementById('scalePct').value,
+    zSlopeMode: document.getElementById('zSlopeMode').checked,
+    pyPath: document.getElementById('pyPath').value,
+    useSkew: document.getElementById('useSkew').checked,
+    readings: FEATURES.map((_, idx) => [0, 1, 2].map(c => {
+      const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
+      return el ? el.value : '';
+    }))
+  };
+}
+
+function restoreSession(d) {
+  if (!d || typeof d !== 'object') return false;
+  if (d.targetMode) {
+    appState.targetMode = d.targetMode === 'annealed' ? 'annealed' : 'standard';
+    document.getElementById('modeStdBtn').className = 'seg-btn' + (appState.targetMode === 'standard' ? ' active' : '');
+    document.getElementById('modeAnnBtn').className = 'seg-btn' + (appState.targetMode === 'annealed' ? ' active anneal' : '');
+  }
+  if (d.scalePct !== undefined) document.getElementById('scalePct').value = d.scalePct;
+  if (d.zSlopeMode !== undefined) document.getElementById('zSlopeMode').checked = !!d.zSlopeMode;
+  if (d.pyPath !== undefined) document.getElementById('pyPath').value = d.pyPath;
+  if (d.useSkew !== undefined) document.getElementById('useSkew').checked = !!d.useSkew;
+  if (Array.isArray(d.readings)) {
+    d.readings.forEach((row, idx) => {
+      if (!Array.isArray(row)) return;
+      row.forEach((v, c) => {
+        const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
+        if (el) el.value = v;
+      });
+    });
+  }
+  return true;
+}
+
+let saveTimer = null;
+function saveState() {
+  const session = collectSession();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(session)); } catch (e) {}
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    sendToHost({ command: 'save_session', session });
+  }, 250);
+}
+
+window.HandleShrinkageCalib = function (msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.cmd === 'init') {
+    if (msg.darkMode === false) document.body.classList.add('light');
+    else document.body.classList.remove('light');
+
+    const restored = restoreSession(msg.session);
+    if (msg.presets) applyPresetSnapshot(msg.presets, true);
+    if (!restored) recalc();
+    return;
+  }
+  if (msg.cmd === 'presets' && msg.presets) {
+    applyPresetSnapshot(msg.presets, true);
+    showToast('Synced with active presets');
+    return;
+  }
+  if (msg.cmd === 'plate_result') {
+    if (msg.presets) applyPresetSnapshot(msg.presets, true);
+    setStatus(msg.message || '');
+    showToast(msg.ok ? 'Calibration plate generated!' : 'Plate generation failed');
+    return;
+  }
+  if (msg.cmd === 'notify') {
+    if (msg.presets) applyPresetSnapshot(msg.presets, true);
+    setStatus(msg.message || '');
+    showToast(msg.message || 'Applied!');
+  }
+};
+
+buildUI();
+try {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw) restoreSession(JSON.parse(raw));
+} catch (e) {}
+recalc();
+sendToHost({ command: 'ready' });
+</script>
+</body>
+</html>

@@ -1584,6 +1584,7 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "support_bottom_z_distance"
             || opt_key == "xy_hole_compensation"
             || opt_key == "xy_contour_compensation"
+            || opt_key == "use_annealed_shrinkage"
             //BBS: [Arthur] the following params affect bottomBridge surface type detection
             || opt_key == "support_type"
             || opt_key == "bridge_no_support"
@@ -4730,7 +4731,7 @@ void PrintObject::update_slicing_parameters()
           coordf_t object_height = this->model_object()->max_z();
           BeltTransformPipeline::BeltFloorParams belt_floor;
           const auto &pcfg = this->print_config();
-          const Vec3d shrinkage_compensation = this->print()->shrinkage_compensation();
+          const Vec3d shrinkage_compensation = this->print()->shrinkage_compensation_for_object(this->config());
           if (pcfg.belt_printer.value) {
               // The box of the mesh in the frame it is sliced in: XY centred and Z as
               // placed on the bed (trafo_centered()).  raw_bounding_box() has the
