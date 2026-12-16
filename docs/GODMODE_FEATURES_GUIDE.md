@@ -4,6 +4,7 @@
 **Maintainer:** Justine Cutaran ([@justinecutaran](https://github.com/justinecutaran))  
 **PDF Edition:** [`docs/OrcaSlicer_Godmode_Features_Guide.pdf`](OrcaSlicer_Godmode_Features_Guide.pdf)  
 **Technical Change Index:** [`CUSTOM_FEATURES.md`](../CUSTOM_FEATURES.md)  
+**Filament Calibration Guide:** [`docs/FILAMENT_CALIBRATION_GUIDE.md`](FILAMENT_CALIBRATION_GUIDE.md)  
 **Bayesian Calibration Beginner Guide:** [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md)
 
 ---
@@ -150,7 +151,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
 | **Printer** | `X-axis shrinkage compensation` | `printer_shrinkage_compensation_x` | `100%` | `50 – 150%` |
 | **Printer** | `Y-axis shrinkage compensation` | `printer_shrinkage_compensation_y` | `100%` | `50 – 150%` |
 
-**Formula:** If a `100.00 mm` calibration bar measures `99.81 mm` on X, set X compensation to `100 / 99.81 * 100 = 100.19%` (or enter the measured shrinkage ratio consistent with stock `Shrinkage (XY)`). Multiplies cleanly with existing `filament_shrink` and `filament_shrinkage_compensation_z` across walls, infill, and supports.
+**Formula:** Enter **`measured / nominal × 100%`** (consistent with stock `Shrinkage (XY)`). For example, if a `100.00 mm` calibration bar measures `99.81 mm` on X, set `Shrinkage (X)` to **`99.81%`** (internally OrcaSlicer applies `100.0 / 99.81 = 1.0019×`, scaling X up by `+0.19%`). Multiplies cleanly with existing `filament_shrink` and `filament_shrinkage_compensation_z` across walls, infill, and supports.
 
 ---
 
