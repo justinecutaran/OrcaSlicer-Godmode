@@ -7,20 +7,21 @@
 ## Table of Contents
 
 1. [Before You Start (Prep Checklist)](#1-before-you-start-prep-checklist)
-2. [Phase 1 — Core Extrusion Calibration (5 Steps in Order)](#2-phase-1--core-extrusion-calibration-5-steps-in-order)
+2. [Step 0 — First-Layer Z-Offset Calibration (Per Build Plate)](#2-step-0--first-layer-z-offset-calibration-per-build-plate)
+3. [Phase 1 — Core Extrusion Calibration (5 Steps in Order)](#3-phase-1--core-extrusion-calibration-5-steps-in-order)
    - [Step 1: Nozzle Temperature (Temp Tower)](#step-1-nozzle-temperature-temp-tower)
    - [Step 2: Max Volumetric Speed (MVS)](#step-2-max-volumetric-speed-mvs)
    - [Step 3: Pressure Advance (PA Pattern)](#step-3-pressure-advance-pa-pattern)
    - [Step 4: Flow Ratio (YOLO Pass)](#step-4-flow-ratio-yolo-pass)
    - [Step 5: Retraction Distance](#step-5-retraction-distance)
-3. [Phase 2 — OrcaSlicer Godmode Follow-Up Calibrations](#3-phase-2--orcaslicer-godmode-follow-up-calibrations)
+4. [Phase 2 — OrcaSlicer Godmode Follow-Up Calibrations](#4-phase-2--orcaslicer-godmode-follow-up-calibrations)
    - [Step 6: Separate X & Y (+ Z) Shrinkage Compensation](#step-6-separate-x--y--z-shrinkage-compensation)
    - [Step 7: Multi-Length Bridges (Universal Bayesian Studio + 3 Length Tiers)](#step-7-multi-length-bridges-universal-bayesian-studio--3-length-tiers)
    - [Step 8: Top Surface Quality (Universal Bayesian Studio)](#step-8-top-surface-quality-universal-bayesian-studio)
    - [Step 9: Profiled Multi-Layer & Hole-Separated Elephant's Foot](#step-9-profiled-multi-layer--hole-separated-elephants-foot)
    - [Step 10: Optional Situational Tuning (Curved Overhangs / Threads & Per-Plate Thermal Schedules)](#step-10-optional-situational-tuning-curved-overhangs--threads--per-plate-thermal-schedules)
-4. [Material Starting Ranges (Including Bambu PET-CF)](#4-material-starting-ranges-including-bambu-pet-cf)
-5. [Bambu Lab A1 Safety & Firmware Notes](#5-bambu-lab-a1-safety--firmware-notes)
+5. [Material Starting Ranges (Including Bambu PET-CF)](#5-material-starting-ranges-including-bambu-pet-cf)
+6. [Bambu Lab A1 Safety & Firmware Notes](#6-bambu-lab-a1-safety--firmware-notes)
    - [Warning: `M1005` Skew Compensation vs. Slicer Shrinkage Compensation](#warning-m1005-skew-compensation-vs-slicer-shrinkage-compensation)
    - [Why Stock Adaptive Pressure Advance Causes Artifacts on Bambu Printers](#why-stock-adaptive-pressure-advance-causes-artifacts-on-bambu-printers)
 
@@ -36,7 +37,29 @@
 
 ---
 
-## 2. Phase 1 — Core Extrusion Calibration (5 Steps in Order)
+## 2. Step 0 — First-Layer Z-Offset Calibration (Per Build Plate)
+
+Calibrate Z-offset **once per physical build plate** (Textured PEI, Smooth High Temp, CryoGrip, etc.) before judging adhesion or running Flow/PA tests.
+
+### Quick 1-Layer Square Test
+1. **Clean the plate first:** Wash with warm water + plain dish soap (removes oils/residue better than IPA alone). For **Bambu PET-CF on Smooth PEI / High Temp Plate**, apply a thin, even coat of liquid glue / glue stick (improves adhesion *and* prevents PET-CF from bonding permanently to the PEI sheet).
+2. **Verify a clean nozzle tip before homing:** Carbon-fiber and PET filaments love to ooze a tiny hardened nub on the nozzle tip. If the printer probes `G29` with plastic on the nozzle, your entire `Z = 0` gets shifted **up** by `+0.10 to +0.30 mm` regardless of your `G29.1` offset.
+3. **Spawn a 1-layer test patch:** Right-click plate → **Add Primitive → Cube** → unlock uniform scale → set size **`60 × 60 × 0.20 mm`** (match your `Initial layer height`).
+4. **Adjust using Godmode's `Plate Settings → Plate Z-offset compensation` (`plate_z_offset`):**
+   - **Important:** On Bambu printers, `plate_z_offset` **adds onto** any `G29.1 Z...` already inside `machine_start_gcode` (do not double-apply both without accounting for the sum).
+   - Change in small **`0.01–0.02 mm`** steps (`-` moves nozzle **closer** to the bed; `+` moves nozzle **further** away).
+   - Re-slicing after changing `plate_z_offset` is instant (G-code export only).
+
+### Reading Your First-Layer Patch
+| Symptom | Diagnosis | Fix |
+|---|---|---|
+| Round, separated lines with visible gaps between strands; sheet peels apart like noodles when flexed | **Too High (not enough squish)** | Lower Z by `-0.02 mm` steps |
+| Smooth, fused single sheet; lines touch cleanly with zero gaps and zero raised ridges; doesn't split when bent | **Dialed In (Target)** | Save into **Plate Settings → Physical Plate Preset** |
+| Rough/wavy ripples, tiger-striping, translucent thin spots, raised ridges between passes, or nozzle dragging/ripping lines off the bed | **Too Low (over-squished)** | Raise Z by `+0.02 mm` steps *(Note: stiff CF filaments like PET-CF tear/peel easily when over-squished!)* |
+
+---
+
+## 3. Phase 1 — Core Extrusion Calibration (5 Steps in Order)
 
 ### Step 1: Nozzle Temperature (Temp Tower)
 - **Menu:** `Calibration → Temperature`
@@ -63,7 +86,7 @@
   - Turn **off** automatic flow-dynamics/PA calibration before sending to the printer.
 - **What to inspect:** Pick the line with the **sharpest corner** that has **no gaps and no bulging** (interpolating halfway between two lines is fine).
 - **Save:** Fresh project → `Filament Settings → Enable pressure advance` + `Pressure advance` value.
-  - *Bambu Lab note:* Leave **Adaptive Pressure Advance** disabled on stock Bambu firmware (see [Section 5](#why-stock-adaptive-pressure-advance-causes-artifacts-on-bambu-printers)).
+  - *Bambu Lab note:* Leave **Adaptive Pressure Advance** disabled on stock Bambu firmware (see [Section 6](#why-stock-adaptive-pressure-advance-causes-artifacts-on-bambu-printers)).
 
 ### Step 4: Flow Ratio (YOLO Pass)
 - **Menu:** `Calibration → Flow Rate → YOLO (Recommended)` (or `YOLO (Perfectionist)` for finer steps).
@@ -82,7 +105,7 @@
 
 ---
 
-## 3. Phase 2 — OrcaSlicer Godmode Follow-Up Calibrations
+## 4. Phase 2 — OrcaSlicer Godmode Follow-Up Calibrations
 
 Phase 1 nails core extrusion, but leaves dimensional accuracy, multi-length bridging, matte top-surface optimization, and mechanical first-layer tolerances untouched. Run these in order for functional and engineering filaments.
 
@@ -108,7 +131,7 @@ Phase 1 nails core extrusion, but leaves dimensional accuracy, multi-length brid
 - **Template:** `Multi-Length Bridges (Contextual BO)`
 - **Specimen:** `Multi-Span Bridge Coupon` (default spans: `5, 15, 30, 50 mm`, width `6–8 mm`).
 - **Process:**
-  1. Set material-appropriate starting ranges (see [Section 4](#4-material-starting-ranges-including-bambu-pet-cf)).
+  1. Set material-appropriate starting ranges (see [Section 5](#5-material-starting-ranges-including-bambu-pet-cf)).
   2. Set **Initial DoE points** = `6` → click **Generate Initial Batch on Plate**.
   3. Verify in **Preview → Line Type** (teal `Bridge` spans, no supports) and **Preview → Fan Speed / Speed** (coupons vary).
   4. Print, flip coupons upside down with the embossed ID tab on the left, and score each span `1–10`.
@@ -155,7 +178,7 @@ Phase 1 nails core extrusion, but leaves dimensional accuracy, multi-length brid
 
 ---
 
-## 4. Material Starting Ranges (Including Bambu PET-CF)
+## 5. Material Starting Ranges (Including Bambu PET-CF)
 
 ### Recommended Bayesian Bridge Starting Ranges
 | Material | Bridge Speed (`mm/s`) | Bridge Flow | Bridge Density (`%`) | Bridge Fan (`%`) | Notes |
@@ -172,7 +195,7 @@ Phase 1 nails core extrusion, but leaves dimensional accuracy, multi-length brid
 
 ---
 
-## 5. Bambu Lab A1 Safety & Firmware Notes
+## 6. Bambu Lab A1 Safety & Firmware Notes
 
 ### Warning: `M1005` Skew Compensation vs. Slicer Shrinkage Compensation
 - **Slicer shrinkage compensation (`Shrinkage (X)` / `Shrinkage (Y)`) is 100% safe.** It scales coordinates inside OrcaSlicer and never writes to printer EEPROM or affects start/wiper coordinates.
