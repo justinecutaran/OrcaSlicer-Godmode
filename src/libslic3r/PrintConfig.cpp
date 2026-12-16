@@ -3783,6 +3783,23 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloats { 0.0 });
 
+    def = this->add("adaptive_pa_travel_only", coBools);
+    def->label = L("Only change Adaptive PA during travel");
+    def->tooltip = L("Bambu Lab / Marlin safe mode: emit Adaptive Pressure Advance updates (M900) only at non-extruding boundaries "
+                    "(travel moves, retractions, or toolchanges) where extruder flow is zero, preventing mid-wall planner drains and blobs. "
+                    "Also disables mid-feature PA splits ('Enable adaptive pressure advance within features') and uses each upcoming island's true feedrate.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools { false });
+
+    def = this->add("adaptive_pa_min_delta", coFloats);
+    def->label = L("Adaptive PA minimum change threshold");
+    def->tooltip = L("Deadband hysteresis threshold for Adaptive PA updates. Suppresses redundant PA commands when |new_PA - last_PA| is smaller than this value. "
+                    "Leave at 0 for stock behavior, or set to 0.002-0.004 on Bambu Lab / Marlin printers to eliminate M900 spam from minor cooling or width drift.");
+    def->min = 0;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 0.0 });
+
     def = this->add("line_width", coFloatOrPercent);
     def->label = L("Default");
     def->category = L("Quality");
@@ -11973,6 +11990,8 @@ std::set<std::string> filament_options_with_variant = {
     "adaptive_pressure_advance_model",
     "adaptive_pressure_advance_overhangs",
     "adaptive_pressure_advance_bridges",
+    "adaptive_pa_travel_only",
+    "adaptive_pa_min_delta",
     // Orca: cooling fans, multi-tool ramming and recommended nozzle temperature range
     "fan_min_speed",
     "fan_max_speed",

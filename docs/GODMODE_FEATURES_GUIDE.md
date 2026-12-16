@@ -75,6 +75,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
   40. [Annealed Shrinkage Compensation & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation--dimensional-shrinkage-calibration-studio)
   41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset)
+  42. [Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance](#42-bambu-safe-travel-gated--deadband-filtered-adaptive-pressure-advance)
 
 ---
 
@@ -808,6 +809,26 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 - **Marlin / RepRap / Generic:** Applies per-patch direct Z-coordinate shifts (`>= 0.05 mm` floor) so it works on all firmware without live babystepping commands.
 
 *(Full design doc: [`docs/HLSD/z-offset-calibration.md`](HLSD/z-offset-calibration.md))*
+
+---
+
+### 42. Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance
+
+**Problem solved:** Stock Adaptive Pressure Advance was designed for Klipper v0.13+ (which updates PA inside its look-ahead queue without stopping). On **Bambu Lab** (A1 / A1 Mini / P1 / X1) and **Marlin** printers, `M900` flushes the motion planner — causing visible zits, blobs, and pauses if emitted mid-wall — and an upstream `m_current_feedrate` carry-over bug caused slow `15 mm/s` screw / thread bores to inherit the previous `200 mm/s` wall speed whenever `M204` or `M106` sat between `; PA_CHANGE` and `G1 F900`.
+
+#### Settings (`Filament Settings → Flow ratio and Pressure Advance`)
+
+| Setting | Config Key | Default | Recommended (Bambu Lab / Marlin) |
+|---|---|---|---|
+| **Only change Adaptive PA during travel** | `adaptive_pa_travel_only` | `false` | **`true`** — guarantees `M900` is emitted strictly at travel/retract/toolchange boundaries (`v_e == 0`), disables mid-wall overhang PA splits, and reads each island's true feedrate. |
+| **Adaptive PA minimum change threshold** | `adaptive_pa_min_delta` | `0.0` | **`0.002–0.004`** — suppresses redundant `M900` commands caused by minor cooling-buffer or width drift. |
+
+#### Screw & Thread Workflow (Paired with Features #36 & #37)
+1. Enable **Geometry-Aware Outer Wall / Overhang Profiles** (`enable_outer_wall_geometry` / `enable_geometry_overhangs`) to hold concave female threaded holes and convex male screw profiles at a dedicated slow speed & acceleration (e.g., `15 mm/s`, `1500 mm/s²`).
+2. Enable **`Adaptive pressure advance`**, **`Only change Adaptive PA during travel`**, and set **`Adaptive PA minimum change threshold`** to `0.002`–`0.004` in your Filament preset.
+3. Slice: `M900` switches cleanly during travel right before every thread bore, fast outer wall, bridge, or infill island — applying true `15 mm/s @ 1500 mm/s²` PA to every thread and true `200 mm/s` PA to straight walls with **zero mid-wall pauses or blobs**.
+
+*(Full design doc: [`docs/HLSD/adaptive-pa-travel-gating.md`](HLSD/adaptive-pa-travel-gating.md))*
 
 ---
 

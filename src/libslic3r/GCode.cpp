@@ -10924,7 +10924,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     // The PA settings and the PA_CHANGE tags use the filament config index of the filament's extruder variant
     const unsigned int pa_config_index = (unsigned int) get_filament_config_index(m_writer.filament()->id());
     const bool adaptive_pa = m_config.adaptive_pressure_advance.get_at(pa_config_index) && m_config.enable_pressure_advance.get_at(pa_config_index);
-    const bool adaptive_pa_overhangs = adaptive_pa && m_config.adaptive_pressure_advance_overhangs.get_at(pa_config_index);
+    const bool adaptive_pa_travel_only = adaptive_pa && m_config.adaptive_pa_travel_only.get_at(pa_config_index);
+    const bool adaptive_pa_overhangs = adaptive_pa && !adaptive_pa_travel_only && m_config.adaptive_pressure_advance_overhangs.get_at(pa_config_index);
     bool is_pa_calib = m_curr_print->calib_mode() == CalibMode::Calib_PA_Line ||
                        m_curr_print->calib_mode() == CalibMode::Calib_PA_Pattern ||
                        m_curr_print->calib_mode() == CalibMode::Calib_PA_Tower;
@@ -11021,12 +11022,18 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     // This tag simplifies the creation of the gcode post processor while also keeping the feature decoupled from other tags.
     if (evaluate_adaptive_pa) {
         bool isOverhangPerimeter = (path.role() == erOverhangPerimeter);
+        const unsigned int pa_accel_i = (requires_segmented_extrusion && !new_points.empty() && new_points.front().acceleration > 0)
+            ? new_points.front().acceleration
+            : acceleration_i;
+        const double pa_flow_mult = (adaptive_pa_travel_only && requires_segmented_extrusion && !new_points.empty() && new_points.front().flow_multiplier > 0.f)
+            ? double(new_points.front().flow_multiplier)
+            : 1.0;
         if (m_multi_flow_segment_path_average_mm3_per_mm > 0) {
             sprintf(buf, ";%sT%u MM3MM:%g ACCEL:%u BR:%d RC:%d OV:%d\n",
                     GCodeProcessor::reserved_tag(GCodeProcessor::ETags::PA_Change).c_str(),
                     pa_config_index,
-                    m_multi_flow_segment_path_average_mm3_per_mm,
-                    acceleration_i,
+                    m_multi_flow_segment_path_average_mm3_per_mm * pa_flow_mult,
+                    pa_accel_i,
                     ((path.role() == erBridgeInfill) ||(path.role() == erOverhangPerimeter)),
                     role_change,
                     isOverhangPerimeter);
@@ -11038,8 +11045,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             sprintf(buf, ";%sT%u MM3MM:%g ACCEL:%u BR:%d RC:%d OV:%d\n",
                     GCodeProcessor::reserved_tag(GCodeProcessor::ETags::PA_Change).c_str(),
                     pa_config_index,
-                    _mm3_per_mm,
-                    acceleration_i,
+                    _mm3_per_mm * pa_flow_mult,
+                    pa_accel_i,
                     ((path.role() == erBridgeInfill) ||(path.role() == erOverhangPerimeter)),
                     role_change,
                     isOverhangPerimeter);

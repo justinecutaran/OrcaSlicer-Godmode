@@ -6134,6 +6134,8 @@ void TabFilament::build()
         optgroup->append_single_option_line("adaptive_pressure_advance", "material_flow_ratio_and_pressure_advance#enable-adaptive-pressure-advance-beta", 0);
         optgroup->append_single_option_line("adaptive_pressure_advance_overhangs", "material_flow_ratio_and_pressure_advance#enable-adaptive-pressure-advance-for-overhangs-beta", 0);
         optgroup->append_single_option_line("adaptive_pressure_advance_bridges", "material_flow_ratio_and_pressure_advance#pressure-advance-for-bridges", 0);
+        optgroup->append_single_option_line("adaptive_pa_travel_only", "", 0);
+        optgroup->append_single_option_line("adaptive_pa_min_delta", "", 0);
 
         Option option = optgroup->get_option("adaptive_pressure_advance_model", 0);
         option.opt.full_width = true;
@@ -6595,11 +6597,18 @@ void TabFilament::toggle_options()
         // If adaptive PA is not enabled, hide the adaptive PA model section
         toggle_option("adaptive_pressure_advance", pa, 0, pressure_advance_reason);
         toggle_option("adaptive_pressure_advance_overhangs", pa, 0, pressure_advance_reason);
+        toggle_option("adaptive_pa_travel_only", pa, 0, pressure_advance_reason);
         bool has_adaptive_pa = m_config->opt_bool("adaptive_pressure_advance", variant_index);
+        bool travel_only_pa  = has_adaptive_pa && m_config->opt_bool("adaptive_pa_travel_only", variant_index);
         const wxString adaptive_pressure_advance_reason = _L("Enable pressure advance and adaptive pressure advance to use this setting.");
-        toggle_line("adaptive_pressure_advance_overhangs", has_adaptive_pa && pa, 0, adaptive_pressure_advance_reason);
+        const wxString travel_only_overhang_reason = travel_only_pa
+            ? _L("Disabled while 'Only change Adaptive PA during travel' is enabled to prevent mid-wall PA pauses.")
+            : adaptive_pressure_advance_reason;
+        toggle_line("adaptive_pressure_advance_overhangs", has_adaptive_pa && pa && !travel_only_pa, 0, travel_only_overhang_reason);
         toggle_line("adaptive_pressure_advance_model", has_adaptive_pa && pa, 0, adaptive_pressure_advance_reason);
         toggle_line("adaptive_pressure_advance_bridges", has_adaptive_pa && pa, 0, adaptive_pressure_advance_reason);
+        toggle_line("adaptive_pa_travel_only", has_adaptive_pa && pa, 0, adaptive_pressure_advance_reason);
+        toggle_line("adaptive_pa_min_delta", has_adaptive_pa && pa, 0, adaptive_pressure_advance_reason);
 
         bool is_pellet_printer = printer_cfg.opt_bool("pellet_modded_printer");
         toggle_line("pellet_flow_coefficient", is_pellet_printer, -1, _L("Enable the pellet printer option in the printer profile to use this setting."));

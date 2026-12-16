@@ -4,6 +4,7 @@ add_executable(${_TEST_NAME}_tests
 	test_helpers.cpp
 	test_helpers.hpp
 	test_adaptive_pressure_advance.cpp
+	test_adaptive_pa_travel_gating.cpp
 	test_annealed_shrinkage.cpp
 	test_bed_type_z_offset.cpp
 	test_calib_z_offset.cpp

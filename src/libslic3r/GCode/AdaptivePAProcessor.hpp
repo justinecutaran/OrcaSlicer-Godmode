@@ -88,6 +88,8 @@ private:
     double m_modal_feedrate; ///< Feedrate the last move with an F word set, travels and wipes included: what an extrusion without its own G1 F runs at.
     int m_last_config_index; ///< Filament config index of the last PA_CHANGE tag.
     bool m_enabled{false}; ///< Whether any filament config index has both PA and adaptive PA on, the only ones that emit PA_CHANGE tags.
+    bool m_is_extruding{false}; ///< True while actively extruding an unbroken XY path; reset on travel/retract/toolchange/layer change.
+    double m_last_e{0.0}; ///< Last seen E coordinate (used for absolute E delta classification).
 
     std::regex m_pa_change_pattern; ///< Regular expression to detect PA_CHANGE pattern.
     std::regex m_g1_f_pattern; ///< Regular expression to detect G1 F pattern.

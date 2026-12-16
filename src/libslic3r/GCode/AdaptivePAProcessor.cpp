@@ -78,6 +78,118 @@ static double feedrate_word(const std::string &line)
     return std::stod(line.substr(pos + 2)) / 60.0;
 }
 
+namespace {
+
+enum class MotionKind {
+    Other,
+    NonExtrudingBoundary,
+    ExtrudingMove
+};
+
+// Parse a single numeric G-code parameter word (e.g. 'E') inside [0, code_end), returning true if found.
+bool parse_gcode_word(const std::string &line, std::size_t code_end, char letter, double &out_val)
+{
+    for (std::size_t i = 0; i < code_end; ++i) {
+        if (line[i] == letter && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+            const char *start = line.c_str() + i + 1;
+            char *end = nullptr;
+            const double v = std::strtod(start, &end);
+            if (end != start) {
+                out_val = v;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool has_gcode_axis_word(const std::string &line, std::size_t code_end, char letter)
+{
+    for (std::size_t i = 0; i < code_end; ++i) {
+        if (line[i] == letter && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+            if (i + 1 < code_end) {
+                const unsigned char c = static_cast<unsigned char>(line[i + 1]);
+                if (std::isdigit(c) || c == '-' || c == '+' || c == '.')
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Classify a G-code line for travel-boundary gating (ignoring comments after ';').
+MotionKind classify_motion_line(const std::string &line, bool use_relative_e, bool in_wipe, double &last_e)
+{
+    const std::size_t comment_pos = line.find(';');
+    const std::size_t code_end = (comment_pos == std::string::npos) ? line.size() : comment_pos;
+    if (code_end == 0)
+        return MotionKind::Other;
+
+    // Trim leading whitespace
+    std::size_t start = 0;
+    while (start < code_end && (line[start] == ' ' || line[start] == '\t'))
+        ++start;
+    if (start >= code_end)
+        return MotionKind::Other;
+
+    // Toolchange T<digit>
+    if (line[start] == 'T' && start + 1 < code_end && std::isdigit(static_cast<unsigned char>(line[start + 1])))
+        return MotionKind::NonExtrudingBoundary;
+
+    if (line[start] != 'G' || start + 1 >= code_end)
+        return MotionKind::Other;
+
+    // G92 E<val> resets extruder position tracking
+    if (start + 2 < code_end && line[start + 1] == '9' && line[start + 2] == '2' &&
+        (start + 3 == code_end || line[start + 3] == ' ' || line[start + 3] == '\t')) {
+        double e_val = 0.0;
+        if (parse_gcode_word(line, code_end, 'E', e_val))
+            last_e = e_val;
+        return MotionKind::Other;
+    }
+
+    // Firmware retract (G10)
+    if (start + 2 < code_end && line[start + 1] == '1' && line[start + 2] == '0' &&
+        (start + 3 == code_end || line[start + 3] == ' ' || line[start + 3] == '\t'))
+        return MotionKind::NonExtrudingBoundary;
+
+    // Firmware unretract (G11) stays at current boundary state (does not begin XY extrusion)
+    if (start + 2 < code_end && line[start + 1] == '1' && line[start + 2] == '1' &&
+        (start + 3 == code_end || line[start + 3] == ' ' || line[start + 3] == '\t'))
+        return MotionKind::Other;
+
+    // Motion moves: G0, G1, G2, G3
+    const char cmd = line[start + 1];
+    if ((cmd != '0' && cmd != '1' && cmd != '2' && cmd != '3') ||
+        start + 2 >= code_end || (line[start + 2] != ' ' && line[start + 2] != '\t'))
+        return MotionKind::Other;
+
+    const bool has_xy = has_gcode_axis_word(line, code_end, 'X') ||
+                        has_gcode_axis_word(line, code_end, 'Y') ||
+                        has_gcode_axis_word(line, code_end, 'I') ||
+                        has_gcode_axis_word(line, code_end, 'J');
+    const bool has_z = has_gcode_axis_word(line, code_end, 'Z');
+
+    double e_val = 0.0;
+    const bool has_e = parse_gcode_word(line, code_end, 'E', e_val);
+    if (has_e) {
+        const double de = use_relative_e ? e_val : (e_val - last_e);
+        last_e = use_relative_e ? 0.0 : e_val;
+        if (de < -EPSILON)
+            return MotionKind::NonExtrudingBoundary; // Retraction or retract-wipe
+        if (de > EPSILON && has_xy && !in_wipe)
+            return MotionKind::ExtrudingMove;        // Real XY extrusion bead
+        return MotionKind::Other;                    // Stationary deretract (G1 E+0.8) or zero-E wipe
+    }
+
+    if (has_xy || has_z)
+        return MotionKind::NonExtrudingBoundary;     // Travel or Z-hop / layer Z step
+
+    return MotionKind::Other;                        // Bare feedrate change (e.g. G1 F12000)
+}
+
+} // namespace
+
 /**
  * @brief Processes a layer of G-code and applies adaptive pressure advance.
  *
@@ -101,6 +213,8 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
     unsigned int accel_value = 0;
     std::string pa_change_line;
     bool wipe_command = false;
+    const bool use_relative_e = m_config.use_relative_e_distances.value;
+    const bool spiral_mode    = m_config.spiral_mode.value;
 
     // Iterate through each line of the layer G-code
     while (std::getline(stream, line)) {
@@ -108,6 +222,10 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
         // If a wipe start command is found, ignore all speed changes till the wipe end part is found
         if (line.find("WIPE_START") != std::string::npos) {
             wipe_command = true;
+            m_is_extruding = false;
+        }
+        if (!spiral_mode && line.rfind(";LAYER_CHANGE", 0) == 0) {
+            m_is_extruding = false;
         }
                 
         // Update current feed rate (this is preceding an extrude or wipe command only). Ignore any speed changes that are emitted during a wipe move.
@@ -148,6 +266,13 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                 int isBridge = std::stoi(m_match[4].str());
                 int roleChange = std::stoi(m_match[5].str());
                 int isOverhang = std::stoi(m_match[6].str());
+
+                const bool travel_only = m_config.adaptive_pa_travel_only.get_at(config_index);
+                if (travel_only && m_is_extruding) {
+                    if (m_config.gcode_comments)
+                        output << "; APA: Suppressed mid-extrusion PA_CHANGE (travel-only mode)\n";
+                    continue;
+                }
                 
                 // Check if the filament config index has changed
                 bool config_index_changed = (config_index != m_last_config_index);
@@ -161,6 +286,8 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                 std::string next_line;
                 double temp_feed_rate = 0;
                 double modal_feedrate = m_modal_feedrate;
+                double first_pre_extrude_feedrate = 0.0;
+                double lookahead_last_e = m_last_e;
                 bool extrude_move_found = false;
                 int line_counter = 0;
                 
@@ -175,6 +302,51 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                     if (!extrude_move_found)
                         if (const double feedrate = feedrate_word(next_line); feedrate > 0)
                             modal_feedrate = feedrate;
+
+                    if (travel_only) {
+                        if (next_line.find("WIPE") != std::string::npos)
+                            break;
+                        if (next_line.find("; PA_CHANGE") == 0) {
+                            std::size_t rc_pos = next_line.rfind("RC:");
+                            if (rc_pos != std::string::npos && std::stoi(next_line.substr(rc_pos + 3)) == 1)
+                                break;
+                        }
+                        if (next_line.find("G1 F") == 0) {
+                            std::size_t pos = next_line.find('F');
+                            if (pos != std::string::npos) {
+                                double feedrate = std::stod(next_line.substr(pos + 1)) / 60.0;
+                                if (!extrude_move_found && first_pre_extrude_feedrate <= 0.0)
+                                    first_pre_extrude_feedrate = feedrate;
+                                if (temp_feed_rate < feedrate)
+                                    temp_feed_rate = feedrate;
+                                if (m_next_feedrate < EPSILON)
+                                    m_next_feedrate = feedrate;
+                            }
+                            continue;
+                        }
+                        const MotionKind mk = classify_motion_line(next_line, use_relative_e, false, lookahead_last_e);
+                        if (mk == MotionKind::ExtrudingMove) {
+                            if (!extrude_move_found) {
+                                extrude_move_found = true;
+                                if (temp_feed_rate == 0 && modal_feedrate > 0) {
+                                    temp_feed_rate             = modal_feedrate;
+                                    m_next_feedrate            = modal_feedrate;
+                                    first_pre_extrude_feedrate = modal_feedrate;
+                                }
+                            }
+                            if (const double inline_f = feedrate_word(next_line); inline_f > 0) {
+                                if (temp_feed_rate < inline_f)
+                                    temp_feed_rate = inline_f;
+                                if (m_next_feedrate < EPSILON)
+                                    m_next_feedrate = inline_f;
+                            }
+                            continue;
+                        }
+                        if (mk == MotionKind::NonExtrudingBoundary && extrude_move_found)
+                            break;
+                        continue;
+                    }
+
                     // Found an extrude move, set extrude move found flag and move to the next line
                     if ((!extrude_move_found) && next_line.find("G1 ") == 0 &&
                         next_line.find('X') != std::string::npos &&
@@ -250,6 +422,8 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                 // If we found a new maximum feedrate after the PA change command, use it
                 if (temp_feed_rate > 0) {
                     m_max_next_feedrate = temp_feed_rate;
+                    if (travel_only && first_pre_extrude_feedrate > 0.0)
+                        m_current_feedrate = first_pre_extrude_feedrate;
                 } else // If we didnt find a new feedrate at all after the PA change command, use the current feedrate.
                     m_max_next_feedrate = m_current_feedrate;
                 
@@ -279,7 +453,15 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                     if(m_config.gcode_comments) output << "; APA: Interpolator setup failed, using default pressure advance\n";
                 } else { // Model setup succeeded
                     // Proceed to identify the print speed to use to calculate the adaptive PA value
-                    if(isOverhang > 0){  // If we are in an overhang area, use the minimum between current print speed
+                    if (travel_only && temp_feed_rate > 0) {
+                        // Travel-only mode: use the upcoming island's true feedrate directly without
+                        // carrying over the previous unrelated feature's m_current_feedrate (e.g. a 200 mm/s wall
+                        // bleeding into a 15 mm/s screw / thread bore when M204/M106 sits before G1 F900).
+                        if (isOverhang > 0)
+                            adaptive_PA_speed = (m_next_feedrate > EPSILON) ? m_next_feedrate : m_max_next_feedrate;
+                        else
+                            adaptive_PA_speed = m_max_next_feedrate;
+                    } else if(isOverhang > 0){  // If we are in an overhang area, use the minimum between current print speed
                                         // and any speed immediately after
                                         // In most cases the current speed is the minimum one;
                                         // however if slowdown for layer cooling is enabled, the overhang
@@ -316,12 +498,22 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode) {
                     output << "; APA Flow rate: " << std::to_string(mm3mm_value * m_max_next_feedrate) << "\n";
                     output << "; APA Prev PA: " << std::to_string(m_last_predicted_pa) << " New PA: " << std::to_string(predicted_pa) << "\n"; 
                 }
-                if (config_index_changed || std::fabs(predicted_pa - m_last_predicted_pa) > EPSILON) {
+                const double min_delta = m_config.adaptive_pa_min_delta.get_at(m_last_config_index);
+                const bool should_emit_pa = config_index_changed ||
+                    (min_delta > EPSILON
+                        ? (std::fabs(predicted_pa - m_last_predicted_pa) >= std::max(EPSILON, min_delta))
+                        : (std::fabs(predicted_pa - m_last_predicted_pa) > EPSILON));
+                if (should_emit_pa) {
                     output << m_gcodegen.writer().set_pressure_advance(predicted_pa); // Use m_writer to set pressure advance
                     m_last_predicted_pa = predicted_pa; // Update the last predicted PA value
                 }
             }
         }else {
+            const MotionKind motion = classify_motion_line(line, use_relative_e, wipe_command, m_last_e);
+            if (motion == MotionKind::ExtrudingMove)
+                m_is_extruding = true;
+            else if (motion == MotionKind::NonExtrudingBoundary)
+                m_is_extruding = false;
             // Output the current line as this isn't a PA change tag
             output << line << '\n';
         }

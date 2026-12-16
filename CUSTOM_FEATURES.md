@@ -54,6 +54,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 39. [Live Object Skipping (`skip_objects`) on Bambu Lab A1 & LAN Mode](#39-live-object-skipping-skip_objects-on-bambu-lab-a1--lan-mode)
 40. [Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation-xyz-overrides--per-object-others-toggle--dimensional-shrinkage-calibration-studio)
 41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset (Multi-Patch)`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset-multi-patch)
+42. [Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance (`adaptive_pa_travel_only`, `adaptive_pa_min_delta`)](#42-bambu-safe-travel-gated--deadband-filtered-adaptive-pressure-advance-adaptive_pa_travel_only-adaptive_pa_min_delta)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -780,6 +781,21 @@ Adds a built-in single-plate **Multi-Patch Z-Offset Calibration Test** (`CalibMo
   - **One-click Apply** writes the winning patch delta straight into the active **Persistent Bed Type Profile** (Feature #38) or **Active Plate (`plate_z_offset`)**.
 - Key files: `src/libslic3r/calib.{hpp,cpp}`, `src/libslic3r/GCode.{hpp,cpp}`, `src/slic3r/GUI/CalibZOffsetDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/CMakeLists.txt`, `docs/HLSD/z-offset-calibration.md`.
 - Tests: `tests/fff_print/test_calib_z_offset.cpp` (`[CalibZOffset]`).
+
+---
+
+## 42. Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance (`adaptive_pa_travel_only`, `adaptive_pa_min_delta`)
+
+Adds a **Bambu Lab / Marlin-safe Travel-Gated Adaptive Pressure Advance** mode plus a **Deadband Hysteresis Threshold**, eliminating mid-wall `M900` planner drains/blobs and fixing the upstream `m_current_feedrate` fast-wall carry-over bug on slow screw / female thread loops (100% byte-identical to stock OrcaSlicer when left at defaults `false` / `0.0`):
+- **Filament Settings (`Filament → Flow ratio and Pressure Advance`, `comAdvanced`, gated on `enable_pressure_advance && adaptive_pressure_advance`):**
+  - `Only change Adaptive PA during travel` (`adaptive_pa_travel_only`, `coBools`, default `false`) — defers/suppresses any `M900` update during continuous XY extrusion, emitting PA changes strictly at non-extruding boundaries (travel moves, retractions, wipes, toolchanges, or layer changes) and automatically disabling mid-feature `adaptive_pressure_advance_overhangs` splits.
+  - `Adaptive PA minimum change threshold` (`adaptive_pa_min_delta`, `coFloats`, default `0.0`, range `0.0–2.0`) — deadband filter suppressing redundant `M900` commands whenever `|predicted_pa - last_pa| < adaptive_pa_min_delta` (always emitting on filament/extruder changes).
+- **Slicer & Post-Processor Pipeline (`AdaptivePAProcessor.{hpp,cpp}`, `GCode.cpp`):**
+  - Tracks exact extruding vs. non-extruding G-code state across relative and absolute E modes (`G0/G1/G2/G3`, `G10`, `G11`, `G92`, `T<n>`, `WIPE_START`, `;LAYER_CHANGE`).
+  - Fixes upstream `AdaptivePAProcessor::process_layer()` `m_current_feedrate` carry-over when `M204` / `M106` / comments sit between `; PA_CHANGE` and `G1 F...` (so slow `15 mm/s` concave female thread bores or male screws receive true `15 mm/s` PA instead of inheriting a previous `200 mm/s` wall speed).
+  - Propagates Features #36/#37 geometry-overridden `new_points.front().acceleration` (and flow multiplier under travel-only mode) into the `; PA_CHANGE` `ACCEL:` / `MM3MM:` tag so slow threaded bores receive both accurate speed and accurate acceleration PA.
+- Key files: `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/AdaptivePAProcessor.{hpp,cpp}`, `src/slic3r/GUI/Tab.cpp`, `docs/HLSD/adaptive-pa-travel-gating.md`.
+- Tests: `tests/fff_print/test_adaptive_pa_travel_gating.cpp` (`[AdaptivePATravelGating][AdaptivePressureAdvance]`).
 
 ---
 
