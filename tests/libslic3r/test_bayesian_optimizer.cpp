@@ -337,3 +337,125 @@ TEST_CASE("ConfigParamBridge: apply_bo_value_to_config round-trips all option ty
     REQUIRE(catalog.is_array());
     CHECK(catalog.size() > 50);
 }
+
+TEST_CASE("BayesianOptimizer: Contextual EI uses per-context incumbent so harder contexts are not ignored", "[BayesianOptimizer]")
+{
+    // Easy context (span = 5 mm) scores 10.0 everywhere (already saturated).
+    // Hard context (span = 50 mm) peaks at 5.0 around speed = 70 mm/s, and is poor (1.5) at low speeds.
+    // With a global best_y = 10.0, EI at span = 50 mm would be ~0 and BO would ignore speed = 70.
+    // With per-context best_y, BO must actively propose candidates near the hard context's optimum.
+    auto quality = [](double speed, double span) -> double {
+        if (span < 20.0)
+            return 10.0;
+        const double ds = (speed - 70.0) / 10.0;
+        return 1.5 + 3.5 * std::exp(-0.5 * ds * ds);
+    };
+
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",   "Bridge Speed", BoParamType::Continuous, 20.0, 80.0, 1.0, {}, false },
+        { "bridge_span_mm", "Bridge Span",  BoParamType::Continuous, 5.0,  50.0, 0.0, {}, true  }
+    };
+    const std::vector<std::vector<double>> contexts = { { 5.0 }, { 50.0 } };
+
+    // Initial observations mostly in low speed [20, 45] where 50 mm is poor, plus one hint at 60.
+    std::vector<BoObservation> obs;
+    for (double sp : { 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 60.0 }) {
+        for (const auto &ctx : contexts)
+            obs.push_back({ { sp, ctx[0] }, quality(sp, ctx[0]) });
+    }
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    REQUIRE(bo.is_fitted());
+
+    auto batch = bo.suggest_batch(3, BoAcquisition::ExpectedImprovement, 0.01, contexts, 42);
+    REQUIRE(batch.size() == 3);
+
+    // At least one suggestion must explore/exploit the high-speed region (> 55 mm/s) for the hard 50 mm context,
+    // and the reported EI must be meaningfully positive (not crushed to ~0 by span=5mm scoring 10.0).
+    bool explored_hard_opt = false;
+    double max_ei = 0.0;
+    for (const auto &s : batch) {
+        if (s.x[0] > 55.0)
+            explored_hard_opt = true;
+        max_ei = std::max(max_ei, s.prediction.ei);
+    }
+    CHECK(explored_hard_opt);
+    CHECK(max_ei > 0.05);
+}
+
+TEST_CASE("BayesianOptimizer: suggest_batch avoids duplicate quantized points under high noise", "[BayesianOptimizer]")
+{
+    std::vector<BoParamSpec> specs = {
+        { "speed",   "Speed",   BoParamType::Integer,    25.0, 75.0,  5.0,  {}, false },
+        { "flow",    "Flow",    BoParamType::Continuous, 0.72, 1.02,  0.02, {}, false },
+        { "density", "Density", BoParamType::Integer,    85.0, 115.0, 5.0,  {}, false }
+    };
+
+    // Noisy conflicting observations to push sigma_n high (which previously caused Kriging Believer
+    // to repeat the exact same quantized point multiple times in a single batch).
+    std::vector<BoObservation> obs = {
+        { { 45.0, 0.72, 110.0 }, 8.5 },
+        { { 45.0, 0.72, 110.0 }, 4.0 },
+        { { 45.0, 0.72, 110.0 }, 7.0 },
+        { { 30.0, 0.90, 95.0  }, 5.0 },
+        { { 30.0, 0.90, 95.0  }, 3.0 },
+        { { 65.0, 0.80, 100.0 }, 6.0 },
+        { { 65.0, 0.80, 100.0 }, 3.5 },
+        { { 55.0, 0.96, 90.0  }, 4.5 },
+        { { 70.0, 1.00, 115.0 }, 3.0 }
+    };
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    REQUIRE(bo.is_fitted());
+
+    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.01, {}, 1337);
+    REQUIRE(batch.size() == 6);
+
+    for (size_t i = 0; i < batch.size(); ++i) {
+        for (size_t j = i + 1; j < batch.size(); ++j) {
+            const bool same =
+                std::abs(batch[i].x[0] - batch[j].x[0]) < 1e-9 &&
+                std::abs(batch[i].x[1] - batch[j].x[1]) < 1e-9 &&
+                std::abs(batch[i].x[2] - batch[j].x[2]) < 1e-9;
+            CHECK_FALSE(same);
+        }
+    }
+}
+
+TEST_CASE("BayesianOptimizer: out-of-bounds historical observations do not collide on boundary walls", "[BayesianOptimizer]")
+{
+    // New bounds are [25, 75], while historical points at 10 and 20 lie outside the lower bound.
+    // Unclamped normalization preserves their distinct distances instead of collapsing both onto x=25.
+    std::vector<BoParamSpec> specs = {
+        { "speed", "Speed", BoParamType::Continuous, 25.0, 75.0, 1.0, {}, false }
+    };
+
+    std::vector<BoObservation> obs = {
+        { { 10.0 }, 1.0 },
+        { { 20.0 }, 5.0 },
+        { { 25.0 }, 6.5 },
+        { { 40.0 }, 9.0 },
+        { { 55.0 }, 7.0 },
+        { { 70.0 }, 4.0 }
+    };
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    REQUIRE(bo.is_fitted());
+
+    // Prediction at x=25 should closely reflect the true observation at 25 (6.5),
+    // not get dragged down to ~4 by clamped 10.0 and 20.0 observations.
+    const BoPrediction p25 = bo.predict({ 25.0 });
+    CHECK(p25.mean > 5.8);
+    CHECK(p25.mean < 7.2);
+
+    // Suggestions must still stay strictly within the current [25, 75] bounds.
+    auto batch = bo.suggest_batch(3, BoAcquisition::ExpectedImprovement, 0.01, {}, 99);
+    REQUIRE(batch.size() == 3);
+    for (const auto &s : batch) {
+        CHECK(s.x[0] >= 25.0 - 1e-9);
+        CHECK(s.x[0] <= 75.0 + 1e-9);
+    }
+}

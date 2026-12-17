@@ -172,7 +172,10 @@ double normalize_single(const BoParamSpec &spec, double raw)
     const double span = hi - lo;
     if (span <= 1e-12)
         return 0.5;
-    return std::clamp((raw - lo) / span, 0.0, 1.0);
+    // Do NOT clamp out-of-bounds historical observations onto [0, 1] walls:
+    // clamping collapses distinct out-of-range observations onto identical boundary
+    // coordinates with conflicting scores and inflates sigma_n.
+    return (raw - lo) / span;
 }
 
 double denormalize_single(const BoParamSpec &spec, double u)
@@ -668,9 +671,27 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
     Eigen::VectorXd kb_y_norm = m_train_y_norm;
     Eigen::LLT<Eigen::MatrixXd> kb_llt = m_llt;
     Eigen::VectorXd kb_alpha = m_alpha;
-    double kb_best_y_norm = m_best_y_norm;
 
-    auto kb_predict_u = [&](const std::vector<double> &u) -> BoPrediction {
+    auto is_in_bounds_tune = [&](const std::vector<double> &u) -> bool {
+        for (size_t d : m_tune_indices) {
+            if (m_specs[d].type == BoParamType::Categorical)
+                continue;
+            if (u[d] < -1e-9 || u[d] > 1.0 + 1e-9)
+                return false;
+        }
+        return true;
+    };
+
+    // Global incumbent inside current tunable bounds (falls back to m_best_y_norm if none in-bounds).
+    double kb_best_y_norm = -std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < m_train_u.size(); ++i) {
+        if (is_in_bounds_tune(m_train_u[i]))
+            kb_best_y_norm = std::max(kb_best_y_norm, m_train_y_norm(static_cast<Eigen::Index>(i)));
+    }
+    if (!std::isfinite(kb_best_y_norm))
+        kb_best_y_norm = m_best_y_norm;
+
+    auto kb_predict_u = [&](const std::vector<double> &u, double best_y_norm) -> BoPrediction {
         const size_t n = kb_u.size();
         Eigen::VectorXd k_star(static_cast<Eigen::Index>(n));
         for (size_t i = 0; i < n; ++i)
@@ -687,13 +708,68 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         const double xi   = (acq == BoAcquisition::ExpectedImprovement) ? std::max(0.0, beta_or_xi) : 0.01;
         const double beta = (acq == BoAcquisition::UCB) ? std::max(0.0, beta_or_xi) : 2.0;
         if (std_norm > 1e-9) {
-            const double imp = mu_norm - kb_best_y_norm - xi;
+            const double imp = mu_norm - best_y_norm - xi;
             const double z   = imp / std_norm;
             p.ei = std::max(0.0, m_y_std * (imp * normal_cdf(z) + std_norm * normal_pdf(z)));
         }
         p.ucb = p.mean + beta * p.std;
         return p;
     };
+
+    // Per-context incumbent baselines for contextual EI so easy contexts (e.g. 5 mm bridge scoring 10)
+    // do not crush Expected Improvement on harder contexts (e.g. 50 mm bridge maxing around 5).
+    std::vector<double> kb_best_y_norm_ctx;
+    std::vector<double> init_best_y_norm_ctx;
+    if (use_contexts) {
+        kb_best_y_norm_ctx.resize(fixed_contexts.size(), -std::numeric_limits<double>::infinity());
+        for (size_t c = 0; c < fixed_contexts.size(); ++c) {
+            std::vector<double> target_cu(m_context_indices.size(), 0.5);
+            for (size_t k = 0; k < m_context_indices.size(); ++k) {
+                const size_t d = m_context_indices[k];
+                const double raw_c = (k < fixed_contexts[c].size())
+                    ? fixed_contexts[c][k]
+                    : 0.5 * (m_specs[d].min_val + m_specs[d].max_val);
+                target_cu[k] = normalize_single(m_specs[d], raw_c);
+            }
+
+            double best_in_bounds = -std::numeric_limits<double>::infinity();
+            double best_any       = -std::numeric_limits<double>::infinity();
+            for (size_t i = 0; i < m_train_u.size(); ++i) {
+                bool match = true;
+                for (size_t k = 0; k < m_context_indices.size(); ++k) {
+                    const size_t d = m_context_indices[k];
+                    if (dim_diff_sq(m_specs[d], m_train_u[i][d], target_cu[k]) > 1e-6) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match)
+                    continue;
+                const double yn = m_train_y_norm(static_cast<Eigen::Index>(i));
+                best_any = std::max(best_any, yn);
+                if (is_in_bounds_tune(m_train_u[i]))
+                    best_in_bounds = std::max(best_in_bounds, yn);
+            }
+
+            if (std::isfinite(best_in_bounds)) {
+                kb_best_y_norm_ctx[c] = best_in_bounds;
+            } else if (std::isfinite(best_any)) {
+                kb_best_y_norm_ctx[c] = best_any;
+            } else {
+                // Unobserved context: fall back to max posterior mean over observed tunable points at this context.
+                double max_mu = -std::numeric_limits<double>::infinity();
+                for (size_t i = 0; i < m_train_u.size(); ++i) {
+                    std::vector<double> u_eval = m_train_u[i];
+                    for (size_t k = 0; k < m_context_indices.size(); ++k)
+                        u_eval[m_context_indices[k]] = target_cu[k];
+                    const BoPrediction p = kb_predict_u(u_eval, 0.0);
+                    max_mu = std::max(max_mu, (p.mean - m_y_mean) / m_y_std);
+                }
+                kb_best_y_norm_ctx[c] = std::isfinite(max_mu) ? max_mu : 0.0;
+            }
+        }
+        init_best_y_norm_ctx = kb_best_y_norm_ctx;
+    }
 
     auto kb_refit_cholesky = [&]() {
         const size_t n = kb_u.size();
@@ -737,19 +813,44 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
 
     auto score_u_tune = [&](const std::vector<double> &u_tune) -> double {
         if (!use_contexts) {
-            const BoPrediction p = kb_predict_u(assemble_u(u_tune, nullptr));
+            const BoPrediction p = kb_predict_u(assemble_u(u_tune, nullptr), kb_best_y_norm);
             return (acq == BoAcquisition::ExpectedImprovement) ? p.ei : p.ucb;
         }
         double sum_acq = 0.0;
         double max_acq = -std::numeric_limits<double>::infinity();
-        for (const auto &ctx : fixed_contexts) {
-            const BoPrediction p = kb_predict_u(assemble_u(u_tune, &ctx));
+        for (size_t c = 0; c < fixed_contexts.size(); ++c) {
+            const BoPrediction p = kb_predict_u(assemble_u(u_tune, &fixed_contexts[c]), kb_best_y_norm_ctx[c]);
             const double a = (acq == BoAcquisition::ExpectedImprovement) ? p.ei : p.ucb;
             sum_acq += a;
             max_acq = std::max(max_acq, a);
         }
         const double avg_acq = sum_acq / static_cast<double>(fixed_contexts.size());
         return 0.7 * avg_acq + 0.3 * max_acq;
+    };
+
+    auto quantize_u_tune = [&](const std::vector<double> &u_tune) -> std::vector<double> {
+        std::vector<double> q(D_tune, 0.0);
+        for (size_t k = 0; k < D_tune; ++k)
+            q[k] = denormalize_single(m_specs[m_tune_indices[k]], u_tune[k]);
+        return q;
+    };
+
+    std::vector<std::vector<double>> chosen_tune;
+    chosen_tune.reserve(batch_size);
+
+    auto is_duplicate_tune = [&](const std::vector<double> &q_tune) -> bool {
+        for (const auto &prev : chosen_tune) {
+            bool same = true;
+            for (size_t k = 0; k < D_tune; ++k) {
+                if (std::abs(prev[k] - q_tune[k]) > 1e-9) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same)
+                return true;
+        }
+        return false;
     };
 
     std::vector<BoSuggestion> suggestions;
@@ -763,9 +864,19 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         auto cands = generate_sobol_unit(D_tune, kNumCandidates, seed + 7919ULL * (b + 1));
 
         std::vector<std::pair<double, size_t>> ranked;
+        std::vector<std::pair<double, size_t>> fallback_ranked;
         ranked.reserve(cands.size());
-        for (size_t i = 0; i < cands.size(); ++i)
-            ranked.emplace_back(score_u_tune(cands[i]), i);
+        fallback_ranked.reserve(cands.size());
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const double sc = score_u_tune(cands[i]);
+            if (is_duplicate_tune(quantize_u_tune(cands[i])))
+                fallback_ranked.emplace_back(sc, i);
+            else
+                ranked.emplace_back(sc, i);
+        }
+        const bool enforce_unique = !ranked.empty();
+        if (!enforce_unique)
+            ranked = std::move(fallback_ranked);
 
         const size_t n_top = std::min(kTopRefine, ranked.size());
         std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(n_top), ranked.end(),
@@ -795,6 +906,8 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                             double best_cat_u = orig;
                             for (size_t c = 0; c < n_cat; ++c) {
                                 cur[k] = (static_cast<double>(c) + 0.5) / static_cast<double>(n_cat);
+                                if (enforce_unique && is_duplicate_tune(quantize_u_tune(cur)))
+                                    continue;
                                 const double sc = score_u_tune(cur);
                                 if (sc > cur_score + 1e-12) {
                                     cur_score  = sc;
@@ -810,6 +923,10 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                                 if (std::abs(cand_v - orig) < 1e-12)
                                     continue;
                                 cur[k] = cand_v;
+                                if (enforce_unique && is_duplicate_tune(quantize_u_tune(cur))) {
+                                    cur[k] = orig;
+                                    continue;
+                                }
                                 const double sc = score_u_tune(cur);
                                 if (sc > cur_score + 1e-12) {
                                     cur_score = sc;
@@ -824,7 +941,7 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                 }
             }
 
-            if (cur_score > best_score) {
+            if (cur_score > best_score && (!enforce_unique || !is_duplicate_tune(quantize_u_tune(cur)))) {
                 best_score  = cur_score;
                 best_u_tune = std::move(cur);
             }
@@ -832,10 +949,13 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
 
         // Denormalize & quantize chosen tunable point.
         std::vector<double> x_best(m_specs.size(), 0.0);
+        std::vector<double> q_chosen(D_tune, 0.0);
         for (size_t k = 0; k < D_tune; ++k) {
             const size_t d = m_tune_indices[k];
             x_best[d] = denormalize_single(m_specs[d], best_u_tune[k]);
+            q_chosen[k] = x_best[d];
         }
+        chosen_tune.push_back(std::move(q_chosen));
         for (size_t k = 0; k < m_context_indices.size(); ++k) {
             const size_t d = m_context_indices[k];
             if (use_contexts && k < fixed_contexts.front().size())
@@ -846,22 +966,29 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
 
         // Report prediction from the TRUE (unfantasized) posterior at x_best.
         BoPrediction true_pred;
+        const double xi_report = (acq == BoAcquisition::ExpectedImprovement) ? std::max(0.0, beta_or_xi) : 0.01;
+        const double beta_report = (acq == BoAcquisition::UCB) ? std::max(0.0, beta_or_xi) : 2.0;
         if (!use_contexts) {
-            true_pred = predict(x_best,
-                                (acq == BoAcquisition::ExpectedImprovement) ? beta_or_xi : 0.01,
-                                (acq == BoAcquisition::UCB) ? beta_or_xi : 2.0);
+            true_pred = predict(x_best, xi_report, beta_report);
         } else {
             double mean_acc = 0.0, std_acc = 0.0, ei_acc = 0.0, ucb_acc = 0.0;
-            for (const auto &ctx : fixed_contexts) {
+            for (size_t c = 0; c < fixed_contexts.size(); ++c) {
+                const auto &ctx = fixed_contexts[c];
                 std::vector<double> x_ctx = x_best;
                 for (size_t k = 0; k < m_context_indices.size() && k < ctx.size(); ++k)
                     x_ctx[m_context_indices[k]] = ctx[k];
-                const BoPrediction pc = predict(x_ctx,
-                                                (acq == BoAcquisition::ExpectedImprovement) ? beta_or_xi : 0.01,
-                                                (acq == BoAcquisition::UCB) ? beta_or_xi : 2.0);
+                const BoPrediction pc = predict(x_ctx, xi_report, beta_report);
+                double ei_ctx = 0.0;
+                const double std_norm = pc.std / m_y_std;
+                if (std_norm > 1e-9) {
+                    const double mu_norm = (pc.mean - m_y_mean) / m_y_std;
+                    const double imp = mu_norm - init_best_y_norm_ctx[c] - xi_report;
+                    const double z   = imp / std_norm;
+                    ei_ctx = std::max(0.0, m_y_std * (imp * normal_cdf(z) + std_norm * normal_pdf(z)));
+                }
                 mean_acc += pc.mean;
                 std_acc  += pc.std;
-                ei_acc   += pc.ei;
+                ei_acc   += ei_ctx;
                 ucb_acc  += pc.ucb;
             }
             const double inv_m = 1.0 / static_cast<double>(fixed_contexts.size());
@@ -877,7 +1004,7 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         if (b + 1 < batch_size) {
             if (!use_contexts) {
                 const std::vector<double> u_fant = normalize_point(x_best);
-                const BoPrediction fp = kb_predict_u(u_fant);
+                const BoPrediction fp = kb_predict_u(u_fant, kb_best_y_norm);
                 const double y_f_norm = (fp.mean - m_y_mean) / m_y_std;
                 kb_u.push_back(u_fant);
                 kb_y_norm.conservativeResize(kb_y_norm.size() + 1);
@@ -891,11 +1018,11 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                     for (size_t k = 0; k < m_context_indices.size() && k < fixed_contexts[c].size(); ++k)
                         x_ctx[m_context_indices[k]] = fixed_contexts[c][k];
                     const std::vector<double> u_fant = normalize_point(x_ctx);
-                    const BoPrediction fp = kb_predict_u(u_fant);
+                    const BoPrediction fp = kb_predict_u(u_fant, kb_best_y_norm_ctx[c]);
                     const double y_f_norm = (fp.mean - m_y_mean) / m_y_std;
                     kb_u.push_back(u_fant);
                     kb_y_norm(old_n + static_cast<Eigen::Index>(c)) = y_f_norm;
-                    kb_best_y_norm = std::max(kb_best_y_norm, y_f_norm);
+                    kb_best_y_norm_ctx[c] = std::max(kb_best_y_norm_ctx[c], y_f_norm);
                 }
             }
             kb_refit_cholesky();
