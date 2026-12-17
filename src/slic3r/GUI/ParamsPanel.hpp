@@ -115,6 +115,11 @@ class ParamsPanel : public wxPanel
         //wxStaticLine* m_staticline_middle{ nullptr };
         //wxBoxSizer* m_right_sizer { nullptr };
         wxScrolledWindow* m_page_view { nullptr };
+        wxScrolledWindow* m_topic_panel { nullptr };
+        wxPanel*          m_page_scrollbar { nullptr };
+        wxPanel*          m_topic_scrollbar { nullptr };
+        wxBoxSizer*       m_topic_sizer { nullptr };
+        wxBoxSizer*       m_page_row { nullptr };
         wxBoxSizer* m_page_sizer { nullptr };
 
         ScalableButton*		m_setting_btn { nullptr };
@@ -189,6 +194,9 @@ class ParamsPanel : public wxPanel
         wxPanel* filament_panel() { return m_tab_filament; }
 
         wxScrolledWindow* get_paged_view() { return m_page_view;}
+        wxScrolledWindow* topic_panel() { return m_topic_panel; }
+        void        show_topic_column(bool show);
+        void        clear_topic_column();
         wxPanel*    get_current_tab() { return m_current_tab; }
 
 };

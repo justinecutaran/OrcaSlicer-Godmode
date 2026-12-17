@@ -24,6 +24,7 @@
 #include <string>
 #include <utility>
 #include <cassert>
+#include "slic3r/GUI/Widgets/Button.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
 #include "slic3r/GUI/Widgets/TextInput.hpp"
 #include <memory>
@@ -570,7 +571,17 @@ void Tab::create_preset_tab()
 
     m_tabctrl->Bind(wxEVT_KEY_DOWN, &Tab::OnKeyDown, this);
 
-    m_main_sizer->Add(m_tabctrl, 0, wxEXPAND | wxALL, 0 );
+    m_tab_row = new wxBoxSizer(wxHORIZONTAL);
+    m_tab_row->Add(m_tabctrl, 1, wxEXPAND | wxALL, 0);
+    if (supports_topic_nav()) {
+        m_tab_row_spacer = m_tab_row->AddStretchSpacer(1);
+        m_tab_row_spacer->Show(false);
+        add_scaled_button(panel, &m_nav_layout_btn, "split_objects");
+        m_nav_layout_btn->SetToolTip(_L("Switch process navigation"));
+        m_nav_layout_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { toggle_topic_nav(); });
+        m_tab_row->Add(m_nav_layout_btn, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(4));
+    }
+    m_main_sizer->Add(m_tab_row, 0, wxEXPAND | wxALL, 0);
 
     // The copy button, in a box whose tooltip shows while the button is disabled.
     auto create_extruder_sync = [this, panel]() {
@@ -3208,11 +3219,11 @@ void TabPrint::build()
         optgroup->append_single_option_line("min_external_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
         optgroup->append_single_option_line("min_internal_bridge_sliver_width", "quality_settings_bridging#filter-out-small-internal-bridges");
         optgroup->append_single_option_line("counterbore_hole_bridging", "quality_settings_bridging#bridge-counterbore-hole");
+        optgroup->append_single_option_line("bridge_fan_prespin_ms", "quality_settings_bridging");
         optgroup->append_single_option_line("enable_length_tiered_bridges", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_apply_to_internal", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_short_max_len", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_medium_max_len", "quality_settings_bridging");
-        optgroup->append_single_option_line("bridge_fan_prespin_ms", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_short_speed", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_short_flow", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_short_density", "quality_settings_bridging");
@@ -6867,7 +6878,7 @@ void TabPrinter::build_fff()
         optgroup->append_single_option_line("z_offset", "printer_basic_information_printable_space#z-offset");
         {
             Line line(L("Bed plate Z-offset profiles"), L("Configure persistent Z-offset and thermal profiles per physical Bed Type (and custom aftermarket plates) for this printer."));
-            line.append_widget([this](wxWindow *parent) { return create_bed_type_profiles_widget(parent); });
+            line.widget = [this](wxWindow *parent) { return create_bed_type_profiles_widget(parent); };
             optgroup->append_line(std::move(line));
         }
         optgroup->append_single_option_line("printer_shrinkage_compensation_x", "printer_basic_information_printable_space#x-axis-shrinkage");
@@ -8112,6 +8123,10 @@ void TabPrinter::toggle_options()
     //}
     if (m_active_page->title() == L("Basic information")) {
         const auto &printer_cfg = m_preset_bundle->printers.get_edited_preset().config;
+        auto safe_opt_bool = [](const DynamicPrintConfig &cfg, const char *key, bool fallback = false) {
+            const auto *opt = cfg.option<ConfigOptionBool>(key);
+            return opt ? opt->value : fallback;
+        };
 
         // SoftFever: hide BBL specific settings
         for (auto el : {"scan_first_layer", "bbl_calib_mark_logo", "bbl_use_printhost"})
@@ -8121,12 +8136,13 @@ void TabPrinter::toggle_options()
         for (auto el : {"use_firmware_retraction", "use_relative_e_distances", "support_multi_bed_types", "pellet_modded_printer", "bed_mesh_max", "bed_mesh_min", "bed_mesh_probe_distance", "adaptive_bed_mesh_margin", "thumbnails"})
           toggle_line(el, !is_BBL_printer, -1, _L("This setting is unavailable for Bambu Lab printers."));
 
-        bool gcf_is_marlin_firmware = m_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor")->value == GCodeFlavor::gcfMarlinFirmware;
+        const auto *gcf_opt = m_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+        bool gcf_is_marlin_firmware = gcf_opt && gcf_opt->value == GCodeFlavor::gcfMarlinFirmware;
         toggle_line("enable_power_loss_recovery", is_BBL_printer || gcf_is_marlin_firmware, -1,
             _L("Power loss recovery requires a Bambu Lab printer or the Marlin firmware G-code flavor."));
 
         // Belt printer: show belt-specific settings only when belt_printer is enabled.
-        bool is_belt = m_config->opt_bool("belt_printer");
+        bool is_belt = safe_opt_bool(*m_config, "belt_printer");
         const wxString belt_plate_tilt_reason = _L("Build plate tilt is derived from the belt tilt on belt printers.");
         // update_fff() derives build_plate_tilt_{x,y} from the belt tilt on a belt
         // printer, so an edit here would be overwritten; keep them read-only there.
@@ -8149,7 +8165,8 @@ void TabPrinter::toggle_options()
 
         // Rotation is the only mesh-side belt transform.  Gray out its angle when no
         // rotation axis is selected.
-        auto rot_axis = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation")->value;
+        const auto *rot_opt = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation");
+        const auto rot_axis = rot_opt ? rot_opt->value : BeltRotationAxis::None;
         toggle_option("belt_slice_rotation_angle",  is_belt && rot_axis != BeltRotationAxis::None, -1,
             _L("Enable belt printer mode and select a belt rotation axis to edit its angle."));
 
@@ -8158,18 +8175,19 @@ void TabPrinter::toggle_options()
         toggle_line("belt_frame_tilt_decouple", is_belt && expert_or_above, -1,
             _L("Enable belt printer mode and select Expert or Developer settings visibility to use this setting."));
         toggle_line("belt_frame_tilt_angle",
-                    is_belt && expert_or_above && m_config->opt_bool("belt_frame_tilt_decouple"), -1,
+                    is_belt && expert_or_above && safe_opt_bool(*m_config, "belt_frame_tilt_decouple"), -1,
             _L("Enable belt printer mode, select Expert or Developer settings visibility, and decouple the machine frame tilt to edit its angle."));
 
 
         toggle_line("belt_support_floor_offset", is_belt, -1, belt_printer_reason);
-        const bool support_parallel_printheads = printer_cfg.opt_bool("support_parallel_printheads");
+        const bool support_parallel_printheads = safe_opt_bool(printer_cfg, "support_parallel_printheads");
         toggle_line("parallel_printheads_count", support_parallel_printheads, -1, _L("Enable support for parallel printheads to edit their count."));
 
         const size_t exclusion_extruder_count = m_preset_bundle->get_printer_extruder_count();
         // UI visibility follows the selected mode even before any volumes are
         // entered. The runtime resolver still ignores empty configurations.
-        const BedExcludeVolumeMode exclusion_mode = m_config->opt_enum<BedExcludeVolumeMode>("bed_exclude_volume_mode");
+        const auto *excl_opt = m_config->option<ConfigOptionEnum<BedExcludeVolumeMode>>("bed_exclude_volume_mode");
+        const BedExcludeVolumeMode exclusion_mode = excl_opt ? excl_opt->value : BedExcludeVolumeMode::Shared;
         // Legacy areas and collision volumes are additive. Keep the established
         // material keep-out editable while the opt-in motion constraints exist.
         toggle_option("bed_exclude_area", true);
@@ -8178,12 +8196,13 @@ void TabPrinter::toggle_options()
         toggle_line("bed_exclude_volumes", exclusion_extruder_count <= 1 || exclusion_mode != BedExcludeVolumeMode::PerExtruder, -1,
             _L("Select a shared collision volume mode or use a single-extruder printer to edit this setting."));
 
-        toggle_line("fan_direction", m_config->opt_bool("auxiliary_fan"), -1, _L("Enable the auxiliary fan to edit its direction."));
+        toggle_line("fan_direction", safe_opt_bool(*m_config, "auxiliary_fan"), -1, _L("Enable the auxiliary fan to edit its direction."));
 
         // The cooling filter and air filtration are alternative accessories: show only the one the printer supports.
-        toggle_line("support_air_filtration", !m_config->opt_bool("support_cooling_filter"), -1,
+        const bool has_cooling_filter = safe_opt_bool(*m_config, "support_cooling_filter");
+        toggle_line("support_air_filtration", !has_cooling_filter, -1,
             _L("Air filtration and the cooling filter are alternative accessories; disable cooling filter support to use air filtration."));
-        toggle_line("cooling_filter_enabled", m_config->opt_bool("support_cooling_filter"), -1,
+        toggle_line("cooling_filter_enabled", has_cooling_filter, -1,
             _L("Enable cooling filter support in the printer profile to use this setting."));
     }
 
@@ -8564,13 +8583,18 @@ void TabPrinter::update_fff()
     // tilt only on a genuine in-place belt-off toggle, and only if the value is still what
     // belt-sync last wrote. Preset switches reset the tracking in on_preset_loaded(), so they
     // never trip the reset.
-    if (m_config->opt_bool("belt_printer")) {
-        auto rot_axis = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation")->value;
-        const auto tilt = BeltTransformPipeline::physical_tilt(
-            rot_axis, m_config->opt_float("belt_slice_rotation_angle"));
-        if (m_config->opt_float("build_plate_tilt_x") != tilt.tilt_x_deg)
+    const auto *belt_opt = m_config->option<ConfigOptionBool>("belt_printer");
+    const bool  is_belt  = belt_opt && belt_opt->value;
+    if (is_belt) {
+        const auto *rot_opt   = m_config->option<ConfigOptionEnum<BeltRotationAxis>>("belt_slice_rotation");
+        const auto *angle_opt = m_config->option<ConfigOptionFloat>("belt_slice_rotation_angle");
+        const auto  rot_axis  = rot_opt ? rot_opt->value : BeltRotationAxis::None;
+        const auto  tilt      = BeltTransformPipeline::physical_tilt(rot_axis, angle_opt ? angle_opt->value : 0.);
+        const auto *tx_opt    = m_config->option<ConfigOptionFloat>("build_plate_tilt_x");
+        const auto *ty_opt    = m_config->option<ConfigOptionFloat>("build_plate_tilt_y");
+        if (!tx_opt || tx_opt->value != tilt.tilt_x_deg)
             m_config->set_key_value("build_plate_tilt_x", new ConfigOptionFloat(tilt.tilt_x_deg));
-        if (m_config->opt_float("build_plate_tilt_y") != tilt.tilt_y_deg)
+        if (!ty_opt || ty_opt->value != tilt.tilt_y_deg)
             m_config->set_key_value("build_plate_tilt_y", new ConfigOptionFloat(tilt.tilt_y_deg));
         // Remember exactly what belt-sync wrote, so an in-place belt-off toggle can distinguish
         // a still-belt-derived tilt (safe to clear) from a since-edited manual one (keep).
@@ -8580,12 +8604,14 @@ void TabPrinter::update_fff()
         // Genuine in-place belt->off toggle on the same preset (on_preset_loaded() was not called
         // since the last update, so m_was_belt_printer still reflects belt mode). Clear each axis
         // only if it still holds the value belt-sync last wrote; a manual override is preserved.
-        if (m_config->opt_float("build_plate_tilt_x") == m_belt_synced_tilt_x)
+        const auto *tx_opt = m_config->option<ConfigOptionFloat>("build_plate_tilt_x");
+        const auto *ty_opt = m_config->option<ConfigOptionFloat>("build_plate_tilt_y");
+        if (tx_opt && tx_opt->value == m_belt_synced_tilt_x)
             m_config->set_key_value("build_plate_tilt_x", new ConfigOptionFloat(0.));
-        if (m_config->opt_float("build_plate_tilt_y") == m_belt_synced_tilt_y)
+        if (ty_opt && ty_opt->value == m_belt_synced_tilt_y)
             m_config->set_key_value("build_plate_tilt_y", new ConfigOptionFloat(0.));
     }
-    m_was_belt_printer = m_config->opt_bool("belt_printer");
+    m_was_belt_printer = is_belt;
 
     toggle_options();
 }
@@ -9313,23 +9339,35 @@ void Tab::set_expanded(bool value)
     if (value) {
         if (m_presets_choice)
             m_main_sizer->Show(m_presets_choice);
-        m_main_sizer->Show(m_tabctrl);
+        if (m_tab_row)
+            m_main_sizer->Show(m_tab_row);
+        else
+            m_main_sizer->Show(m_tabctrl);
     }
     else {
         m_active_page = NULL;
         if (m_presets_choice)
             m_main_sizer->Hide(m_presets_choice);
-        m_main_sizer->Hide(m_tabctrl);
+        if (m_tab_row)
+            m_main_sizer->Hide(m_tab_row);
+        else
+            m_main_sizer->Hide(m_tabctrl);
     }
 }
 
 // BBS: new layout
 void Tab::restore_last_select_item()
 {
+    if (!m_tabctrl)
+        return;
+    const int count = static_cast<int>(m_tabctrl->GetCount());
+    if (count <= 0)
+        return;
     auto item = m_last_select_item;
-    if (item == -1)
+    if (item < 0 || item >= count)
         item = m_tabctrl->GetFirstVisibleItem();
-    m_tabctrl->SelectItem(item);
+    if (item >= 0 && item < count)
+        m_tabctrl->SelectItem(item);
 }
 
 bool Tab::page_build_pending() const
@@ -9354,6 +9392,176 @@ void Tab::update_description_lines()
         update_preset_description_line();
 }
 
+bool Tab::supports_topic_nav() const
+{
+    return m_type == Preset::TYPE_PRINT || m_type == Preset::TYPE_PLATE || m_type == Preset::TYPE_MODEL;
+}
+
+bool Tab::topic_nav_on()
+{
+    return wxGetApp().app_config && wxGetApp().app_config->get("process_topic_nav") == "1";
+}
+
+void Tab::toggle_topic_nav()
+{
+    if (!wxGetApp().app_config)
+        return;
+    wxGetApp().app_config->set("process_topic_nav", topic_nav_on() ? "0" : "1");
+    for (Tab* tab : wxGetApp().tabs_list) {
+        if (tab && tab->supports_topic_nav())
+            tab->sync_topic_nav();
+    }
+}
+
+void Tab::sync_topic_nav()
+{
+    if (!supports_topic_nav() || m_parent == nullptr)
+        return;
+
+    const bool on = topic_nav_on();
+    const bool shown = m_parent->is_active_and_shown_tab(this);
+    if (m_tab_row && m_tabctrl) {
+        m_tab_row->Show(m_tabctrl, !on);
+        if (m_tab_row_spacer)
+            m_tab_row_spacer->Show(on);
+    }
+    if (m_nav_layout_btn) {
+        m_nav_layout_btn->SetToolTip(on ? _L("Show settings by page") : _L("Show settings by feature"));
+    }
+    if (!shown) {
+        if (m_tab_row)
+            m_tab_row->Layout();
+        return;
+    }
+
+    m_parent->show_topic_column(on);
+    if (!on) {
+        m_parent->clear_topic_column();
+        if (m_active_page)
+            m_active_page->update_visibility(m_mode, true);
+        if (m_page_view) {
+            m_page_view->Layout();
+            m_page_view->FitInside();
+        }
+    } else {
+        rebuild_topic_buttons();
+        if (!m_topic_key.empty())
+            select_topic(m_topic_key, false);
+        else
+            apply_topic_filter();
+    }
+    if (m_tab_row)
+        m_tab_row->Layout();
+    Layout();
+}
+
+void Tab::rebuild_topic_buttons()
+{
+    if (!m_parent || !m_parent->topic_panel())
+        return;
+    m_parent->clear_topic_column();
+    wxScrolledWindow* panel = m_parent->topic_panel();
+    wxSizer* sizer = panel->GetSizer();
+    if (!sizer)
+        return;
+
+    std::map<wxString, int> title_count;
+    struct Topic { wxString key; wxString page; wxString group; };
+    std::vector<Topic> topics;
+    for (const PageShp& page : m_pages) {
+        if (!page || !page->get_show())
+            continue;
+        if (page->title() == L("Frequent"))
+            continue;
+        for (const ConfigOptionsGroupShp& group : page->m_optgroups) {
+            if (!group || group->title.empty() || !group->is_visible(m_mode))
+                continue;
+            Topic topic;
+            topic.page = page->title();
+            topic.group = group->title;
+            topic.key = page->title() + wxString("\t") + group->title;
+            topics.push_back(topic);
+            title_count[group->title] += 1;
+        }
+    }
+
+    bool key_known = false;
+    for (const Topic& topic : topics)
+        key_known = key_known || topic.key == m_topic_key;
+    if (!key_known && !topics.empty())
+        m_topic_key = topics.front().key;
+
+    const wxColour window_bg = wxGetApp().get_window_default_clr();
+    const wxColour selected_bg(0, 150, 136);
+    for (const Topic& topic : topics) {
+        const bool duplicate = title_count[topic.group] > 1;
+        const wxString label = duplicate ? _(topic.page) + wxString::FromUTF8(" · ") + _(topic.group) : _(topic.group);
+        auto* btn = new Button(panel, label);
+        btn->SetStyle(ButtonStyle::Regular, ButtonType::Compact);
+        btn->SetCenter(false);
+        btn->SetSelected(false);
+        const bool selected = topic.key == m_topic_key;
+        btn->SetBackgroundColor(StateColor(std::make_pair(selected ? selected_bg : window_bg, (int) StateColor::Normal)));
+        btn->SetTextColor(StateColor(std::make_pair(selected ? *wxWHITE : wxGetApp().get_label_clr_default(), (int) StateColor::Normal)));
+        btn->Bind(wxEVT_BUTTON, [this, key = topic.key](wxCommandEvent&) { select_topic(key, true); });
+        sizer->Add(btn, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(2));
+    }
+    panel->Layout();
+    panel->FitInside();
+    panel->Refresh();
+}
+
+void Tab::select_topic(const wxString& key, bool rebuild_buttons)
+{
+    m_topic_key = key;
+    const int split = key.Find('\t');
+    const wxString page_title = split == wxNOT_FOUND ? key : key.Mid(0, split);
+    for (size_t tab_index = 0; tab_index < m_pages.size(); ++tab_index) {
+        const PageShp& page = m_pages[tab_index];
+        if (!page || !page->get_show())
+            continue;
+        if (page->title() == page_title) {
+            if (m_tabctrl && m_tabctrl->GetSelection() != static_cast<int>(tab_index))
+                m_tabctrl->SelectItem(static_cast<int>(tab_index));
+            else
+                apply_topic_filter();
+            break;
+        }
+    }
+    if (rebuild_buttons) {
+        // The click handler is still on the button this rebuild destroys.
+        const wxString key_now = m_topic_key;
+        wxGetApp().CallAfter([this, key_now]() {
+            if (m_topic_key == key_now)
+                rebuild_topic_buttons();
+        });
+    }
+}
+
+void Tab::apply_topic_filter()
+{
+    if (!topic_nav_on() || !m_active_page || !m_parent || !m_parent->is_active_and_shown_tab(this))
+        return;
+    const int split = m_topic_key.Find('\t');
+    if (split == wxNOT_FOUND)
+        return;
+    const wxString page_title = m_topic_key.Mid(0, split);
+    const wxString group_title = m_topic_key.Mid(split + 1);
+    if (m_active_page->title() != page_title)
+        return;
+    for (const ConfigOptionsGroupShp& group : m_active_page->m_optgroups) {
+        if (!group)
+            continue;
+        const bool show = group->title == group_title && group->is_visible(m_mode);
+        group->Show(show);
+    }
+    if (m_page_view) {
+        m_page_view->Layout();
+        m_page_view->FitInside();
+        m_page_view->Scroll(0, 0);
+    }
+}
+
 void Tab::activate_selected_page(std::function<void()> throw_if_canceled)
 {
     if (!m_active_page)
@@ -9373,6 +9581,8 @@ void Tab::activate_selected_page(std::function<void()> throw_if_canceled)
     if (m_active_page && !(m_active_page->title() == "Dependencies"))
         toggle_options();
     m_active_page->update_visibility(m_mode, true); // for taggle line
+    if (supports_topic_nav() && topic_nav_on())
+        apply_topic_filter();
 }
 
 //BBS: GUI refactor
@@ -10339,11 +10549,15 @@ void Tab::set_just_edit(bool just_edit)
 {
     m_just_edit = just_edit;
     if (just_edit) {
-        m_presets_choice->Disable();
-        m_btn_delete_preset->Disable();
+        if (m_presets_choice)
+            m_presets_choice->Disable();
+        if (m_btn_delete_preset)
+            m_btn_delete_preset->Disable();
     } else {
-        m_presets_choice->Enable();
-        m_btn_delete_preset->Enable();
+        if (m_presets_choice)
+            m_presets_choice->Enable();
+        if (m_btn_delete_preset)
+            m_btn_delete_preset->Enable();
     }
 }
 
@@ -11019,8 +11233,11 @@ void Page::update_visibility(ConfigOptionMode mode, bool update_contolls_visibil
     }
 
     m_show = ret_val;
-    if (update_contolls_visibility)
+    if (update_contolls_visibility) {
         m_visibility_applied = true;
+        if (auto* tab = dynamic_cast<Tab*>(m_tab_owner); tab && tab->supports_topic_nav() && tab->topic_nav_on())
+            tab->apply_topic_filter();
+    }
 #ifdef __WXMSW__
     if (!m_show) return;
     // BBS: fix field control position

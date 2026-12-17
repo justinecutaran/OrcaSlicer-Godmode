@@ -183,6 +183,10 @@ protected:
 	//wxBoxSizer*			m_hsizer;
 	//wxBoxSizer*			m_left_sizer;
 	TabCtrl*			m_tabctrl;
+	wxBoxSizer*			m_tab_row { nullptr };
+	wxSizerItem*		m_tab_row_spacer { nullptr };
+	ScalableButton*		m_nav_layout_btn { nullptr };
+	wxString			m_topic_key;
 	wxImageList*		m_icons;
 
 	wxScrolledWindow*	m_page_view {nullptr};
@@ -373,7 +377,16 @@ public:
 
     virtual void    clear_pages();
     virtual void    update_description_lines();
-    virtual void    activate_selected_page(std::function<void()> throw_if_canceled);
+	virtual void    activate_selected_page(std::function<void()> throw_if_canceled);
+
+	// Process settings only: horizontal page tabs, or a feature column (Bridging, Walls, Support, …).
+	bool        supports_topic_nav() const;
+	void        sync_topic_nav();
+	void        apply_topic_filter();
+	void        toggle_topic_nav();
+	static bool topic_nav_on();
+	void        rebuild_topic_buttons();
+	void        select_topic(const wxString& key, bool rebuild_buttons);
 
 	void		OnTreeSelChange(wxCommandEvent& event);
 	void		OnKeyDown(wxKeyEvent& event);

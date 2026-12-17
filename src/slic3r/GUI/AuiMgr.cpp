@@ -73,7 +73,9 @@ wxAuiPaneInfo AuiMgr::sidebar_pane_info()
         .CloseButton(false)
         .TopDockable(false)
         .BottomDockable(false)
-        .BestSize(wxSize(39 * wxGetApp().em_unit(), 90 * wxGetApp().em_unit()));
+        // Wide enough for the process tab row (Frequent / Quality / Strength / …) and a
+        // feature column beside the settings. About 29% of a 1920px window at em == 10.
+        .BestSize(wxSize(56 * wxGetApp().em_unit(), 90 * wxGetApp().em_unit()));
 }
 
 wxAuiFloatingFrame* AuiMgr::CreateFloatingFrame(wxWindow* parent, const wxAuiPaneInfo& pane)

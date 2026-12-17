@@ -27,7 +27,10 @@
 #include <wx/sizer.h>
 #include <wx/panel.h>
 #include "slic3r/GUI/Widgets/CheckBox.hpp"
+#include <wx/dcbuffer.h>
 #include <wx/tglbtn.h>
+#include <algorithm>
+#include <cmath>
 #include <wx/event.h>
 #include <utility>
 #include "slic3r/GUI/wxExtensions.hpp"
@@ -337,6 +340,200 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
     auto page_parent = this;
 #endif
 
+    // Custom themed vertical scrollbar replacing the native Win32 scrollbar on wxScrolledWindow,
+    // which renders as a solid black bar under Windows 11 dark mode.
+    class ThemedVScrollbar : public wxPanel
+    {
+    public:
+        ThemedVScrollbar(wxWindow *parent, wxScrolledWindow *target)
+            : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_NONE)
+            , m_target(target)
+        {
+            SetBackgroundStyle(wxBG_STYLE_PAINT);
+            const int w = FromDIP(10);
+            SetMinSize(wxSize(w, -1));
+            SetMaxSize(wxSize(w, -1));
+
+            Bind(wxEVT_PAINT, &ThemedVScrollbar::on_paint, this);
+            Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent &) {});
+            Bind(wxEVT_LEFT_DOWN, &ThemedVScrollbar::on_left_down, this);
+            Bind(wxEVT_LEFT_UP, &ThemedVScrollbar::on_left_up, this);
+            Bind(wxEVT_MOTION, &ThemedVScrollbar::on_motion, this);
+            Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent &) { m_hovered = true; Refresh(false); });
+            Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent &) { m_hovered = false; Refresh(false); });
+            Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent &) { m_dragging = false; Refresh(false); });
+            Bind(wxEVT_MOUSEWHEEL, &ThemedVScrollbar::on_mouse_wheel, this);
+        }
+
+        void sync_if_changed()
+        {
+            if (!m_target)
+                return;
+            int sx = 0, sy = 0;
+            m_target->GetViewStart(&sx, &sy);
+            const int vh = m_target->GetVirtualSize().GetHeight();
+            const int ch = m_target->GetClientSize().GetHeight();
+            if (sy != m_last_vy || vh != m_last_vh || ch != m_last_ch) {
+                m_last_vy = sy;
+                m_last_vh = vh;
+                m_last_ch = ch;
+                Refresh(false);
+            }
+        }
+
+        void scroll_by_wheel(const wxMouseEvent &evt)
+        {
+            if (!m_target)
+                return;
+            const int delta = evt.GetWheelDelta();
+            if (delta <= 0)
+                return;
+            int step_x = 0, step_y = 0;
+            m_target->GetScrollPixelsPerUnit(&step_x, &step_y);
+            if (step_y <= 0)
+                step_y = FromDIP(20);
+            const int virt_h   = m_target->GetVirtualSize().GetHeight();
+            const int client_h = m_target->GetClientSize().GetHeight();
+            const int max_px   = std::max(0, virt_h - client_h);
+            const int max_u    = (max_px + step_y - 1) / step_y;
+            int sx = 0, sy = 0;
+            m_target->GetViewStart(&sx, &sy);
+            const int lines_per_action = std::max(1, evt.GetLinesPerAction());
+            const int step_units = -static_cast<int>(std::lround(double(evt.GetWheelRotation()) / double(delta) * lines_per_action));
+            const int new_sy = std::clamp(sy + step_units, 0, max_u);
+            if (new_sy != sy) {
+                m_target->Scroll(sx, new_sy);
+                sync_if_changed();
+            }
+        }
+
+    private:
+        struct ThumbMetrics {
+            bool scrollable = false;
+            int  track_h    = 0;
+            int  thumb_y    = 0;
+            int  thumb_h    = 0;
+            int  max_px     = 0;
+            int  step_y     = 20;
+        };
+
+        ThumbMetrics compute_metrics() const
+        {
+            ThumbMetrics m;
+            if (!m_target)
+                return m;
+            m.track_h = GetClientSize().GetHeight();
+            const int client_h = m_target->GetClientSize().GetHeight();
+            const int virt_h   = m_target->GetVirtualSize().GetHeight();
+            int step_x = 0, step_y = 0;
+            m_target->GetScrollPixelsPerUnit(&step_x, &step_y);
+            m.step_y = step_y > 0 ? step_y : FromDIP(20);
+            m.max_px = std::max(0, virt_h - client_h);
+            if (m.track_h <= 0 || client_h <= 0 || m.max_px <= 0 || virt_h <= 0)
+                return m;
+
+            m.scrollable = true;
+            const int min_thumb = std::min(m.track_h, FromDIP(24));
+            m.thumb_h = std::clamp(int(std::lround(double(m.track_h) * double(client_h) / double(virt_h))), min_thumb, m.track_h);
+            int sx = 0, sy = 0;
+            m_target->GetViewStart(&sx, &sy);
+            const int cur_px = std::clamp(sy * m.step_y, 0, m.max_px);
+            const int travel = std::max(0, m.track_h - m.thumb_h);
+            m.thumb_y = travel > 0 ? int(std::lround(double(cur_px) / double(m.max_px) * double(travel))) : 0;
+            return m;
+        }
+
+        void scroll_to_thumb_y(int thumb_y, const ThumbMetrics &m)
+        {
+            if (!m_target || !m.scrollable)
+                return;
+            const int travel = std::max(1, m.track_h - m.thumb_h);
+            const double frac = std::clamp(double(thumb_y) / double(travel), 0.0, 1.0);
+            const int target_px = int(std::lround(frac * double(m.max_px)));
+            const int max_u = (m.max_px + m.step_y - 1) / m.step_y;
+            const int new_sy = std::clamp((target_px + m.step_y / 2) / m.step_y, 0, max_u);
+            int sx = 0, sy = 0;
+            m_target->GetViewStart(&sx, &sy);
+            if (new_sy != sy) {
+                m_target->Scroll(sx, new_sy);
+                sync_if_changed();
+            }
+        }
+
+        void on_paint(wxPaintEvent &)
+        {
+            wxAutoBufferedPaintDC dc(this);
+            const wxSize sz = GetClientSize();
+            const bool dark = wxGetApp().dark_mode();
+            const wxColour track_clr = dark ? wxColour(45, 45, 49) : wxColour(243, 243, 243);
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.SetBrush(wxBrush(track_clr));
+            dc.DrawRectangle(0, 0, sz.GetWidth(), sz.GetHeight());
+
+            const ThumbMetrics m = compute_metrics();
+            if (!m.scrollable)
+                return;
+
+            const wxColour thumb_clr = dark
+                ? (m_dragging ? wxColour(134, 134, 144) : (m_hovered ? wxColour(110, 110, 120) : wxColour(82, 82, 92)))
+                : (m_dragging ? wxColour(126, 126, 132) : (m_hovered ? wxColour(156, 156, 162) : wxColour(192, 192, 198)));
+            const int inset = std::max(1, FromDIP(2));
+            const int pill_w = std::max(2, sz.GetWidth() - 2 * inset);
+            const double radius = 0.5 * double(pill_w);
+            dc.SetBrush(wxBrush(thumb_clr));
+            dc.DrawRoundedRectangle(inset, m.thumb_y + inset, pill_w, std::max(4, m.thumb_h - 2 * inset), radius);
+        }
+
+        void on_left_down(wxMouseEvent &evt)
+        {
+            const ThumbMetrics m = compute_metrics();
+            if (!m.scrollable)
+                return;
+            const int y = evt.GetPosition().y;
+            if (y >= m.thumb_y && y <= m.thumb_y + m.thumb_h) {
+                m_drag_offset = y - m.thumb_y;
+            } else {
+                m_drag_offset = m.thumb_h / 2;
+                scroll_to_thumb_y(y - m_drag_offset, m);
+            }
+            m_dragging = true;
+            if (!HasCapture())
+                CaptureMouse();
+            Refresh(false);
+        }
+
+        void on_left_up(wxMouseEvent &)
+        {
+            if (m_dragging) {
+                m_dragging = false;
+                if (HasCapture())
+                    ReleaseMouse();
+                Refresh(false);
+            }
+        }
+
+        void on_motion(wxMouseEvent &evt)
+        {
+            if (!m_dragging || !evt.LeftIsDown())
+                return;
+            const ThumbMetrics m = compute_metrics();
+            scroll_to_thumb_y(evt.GetPosition().y - m_drag_offset, m);
+        }
+
+        void on_mouse_wheel(wxMouseEvent &evt)
+        {
+            scroll_by_wheel(evt);
+        }
+
+        wxScrolledWindow *m_target { nullptr };
+        bool m_hovered { false };
+        bool m_dragging { false };
+        int  m_drag_offset { 0 };
+        int  m_last_vy { -1 };
+        int  m_last_vh { -1 };
+        int  m_last_ch { -1 };
+    };
+
     // BBS: fix scroll to tip view
     class PageScrolledWindow : public wxScrolledWindow
     {
@@ -346,17 +543,33 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                                wxID_ANY,
                                wxDefaultPosition,
                                wxDefaultSize,
-                               wxVSCROLL            // hide hori-bar will cause hidden field mis-position
-                               | wxTAB_TRAVERSAL    // Allows for traversal via tab key
-                            ) 
+                               wxTAB_TRAVERSAL      // Allows for traversal via tab key
+                            )
         {
-            // ShowScrollBar(GetHandle(), SB_BOTH, FALSE);
+            ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
             Bind(wxEVT_SCROLL_CHANGED, [this](auto &e) {
                 wxWindow *child = dynamic_cast<wxWindow *>(e.GetEventObject());
                 if (child != this)
                     EnsureVisible(child);
             });
+            Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent &e) {
+                if (m_scrollbar)
+                    m_scrollbar->scroll_by_wheel(e);
+                else
+                    e.Skip();
+            });
+            Bind(wxEVT_SIZE, [this](wxSizeEvent &e) {
+                if (m_scrollbar)
+                    m_scrollbar->sync_if_changed();
+                e.Skip();
+            });
+            Bind(wxEVT_PAINT, [this](wxPaintEvent &e) {
+                if (m_scrollbar)
+                    m_scrollbar->sync_if_changed();
+                e.Skip();
+            });
         }
+        void set_scrollbar(ThemedVScrollbar *sb) { m_scrollbar = sb; }
         virtual bool ShouldScrollToChildOnFocus(wxWindow *child)
         {
             EnsureVisible(child);
@@ -405,15 +618,40 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                 startx = (startx * stepx + diff) / stepx;
             }
             Scroll(startx, starty);
+            if (m_scrollbar)
+                m_scrollbar->sync_if_changed();
         }
+    private:
+        ThemedVScrollbar *m_scrollbar { nullptr };
     };
 
-    m_page_view = new PageScrolledWindow(page_parent);
+    auto *page_view = new PageScrolledWindow(page_parent);
+    m_page_view = page_view;
     m_page_view->SetBackgroundColour(*wxWHITE);
     m_page_sizer = new wxBoxSizer(wxVERTICAL);
 
     m_page_view->SetSizer(m_page_sizer);
     m_page_view->SetScrollbars(1, FromDIP(20), 1, 2);
+    auto *page_sb = new ThemedVScrollbar(page_parent, m_page_view);
+    page_view->set_scrollbar(page_sb);
+    m_page_scrollbar = page_sb;
+
+    m_topic_panel = new wxScrolledWindow(page_parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
+    m_topic_panel->ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
+    m_topic_panel->SetScrollRate(0, FromDIP(16));
+    m_topic_panel->SetMinSize(wxSize(FromDIP(168), -1));
+    m_topic_panel->SetMaxSize(wxSize(FromDIP(168), -1));
+    m_topic_panel->SetBackgroundColour(wxGetApp().get_window_default_clr());
+    m_topic_sizer = new wxBoxSizer(wxVERTICAL);
+    m_topic_panel->SetSizer(m_topic_sizer);
+    m_topic_panel->Hide();
+
+    auto *topic_sb = new ThemedVScrollbar(page_parent, m_topic_panel);
+    topic_sb->Hide();
+    m_topic_scrollbar = topic_sb;
+    m_topic_panel->Bind(wxEVT_MOUSEWHEEL, [topic_sb](wxMouseEvent &e) { topic_sb->scroll_by_wheel(e); });
+    m_topic_panel->Bind(wxEVT_SIZE, [topic_sb](wxSizeEvent &e) { topic_sb->sync_if_changed(); e.Skip(); });
+    m_topic_panel->Bind(wxEVT_PAINT, [topic_sb](wxPaintEvent &e) { topic_sb->sync_if_changed(); e.Skip(); });
     //m_page_view->SetScrollRate( 5, 5 );
 
     if (m_mode_region)
@@ -512,11 +750,22 @@ void ParamsPanel::create_layout()
     //m_top_sizer->Add( m_right_sizer, 1, wxEXPAND, 5 );
     // BBS: new layout
     m_left_sizer->AddSpacer(6 * em_unit(this) / 10);
+    m_page_row = new wxBoxSizer(wxHORIZONTAL);
+    if (m_topic_panel)
+        m_page_row->Add(m_topic_panel, 0, wxEXPAND);
+    if (m_topic_scrollbar)
+        m_page_row->Add(m_topic_scrollbar, 0, wxEXPAND | wxRIGHT, FromDIP(4));
 #if __WXOSX__
     m_left_sizer->Add(m_tmp_panel, 1, wxEXPAND | wxALL, 0);
-    m_tmp_panel->GetSizer()->Add( m_page_view, 1, wxEXPAND );
+    m_tmp_panel->GetSizer()->Add(m_page_row, 1, wxEXPAND);
+    m_page_row->Add(m_page_view, 1, wxEXPAND);
+    if (m_page_scrollbar)
+        m_page_row->Add(m_page_scrollbar, 0, wxEXPAND);
 #else
-    m_left_sizer->Add( m_page_view, 1, wxEXPAND );
+    m_page_row->Add(m_page_view, 1, wxEXPAND);
+    if (m_page_scrollbar)
+        m_page_row->Add(m_page_scrollbar, 0, wxEXPAND);
+    m_left_sizer->Add(m_page_row, 1, wxEXPAND);
 #endif
 
     //this->SetSizer( m_top_sizer );
@@ -644,6 +893,10 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
             return;
         if (cur_tab)
             cur_tab->restore_last_select_item();
+        if (cur_tab)
+            cur_tab->sync_topic_nav();
+        else
+            show_topic_column(false);
         return;
     }
 
@@ -682,6 +935,27 @@ void ParamsPanel::set_active_tab(wxPanel* tab)
         if (tab_print)
             tab_print->toggle_line("print_flow_ratio", false, -1, process_flow_ratio_reason);
     }
+    cur_tab->sync_topic_nav();
+}
+
+void ParamsPanel::show_topic_column(bool show)
+{
+    if (!m_topic_panel)
+        return;
+    m_topic_panel->SetBackgroundColour(wxGetApp().get_window_default_clr());
+    m_topic_panel->Show(show);
+    if (m_topic_scrollbar)
+        m_topic_scrollbar->Show(show);
+    if (m_page_row)
+        m_page_row->Layout();
+    Layout();
+}
+
+void ParamsPanel::clear_topic_column()
+{
+    if (!m_topic_sizer)
+        return;
+    m_topic_sizer->Clear(true);
 }
 
 bool ParamsPanel::is_active_and_shown_tab(wxPanel* tab)
