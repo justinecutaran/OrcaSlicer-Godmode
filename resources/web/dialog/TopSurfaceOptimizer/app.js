@@ -18,7 +18,27 @@
         params: [],          // [{ key, label, type, min, max, step, categories, isContext }]
         samples: [],         // [{ id, batch, source, x: [...], score: num|null, spanScores: { "5": num, ... }, predictedMean, predictedStd }]
         lastFit: null,
-        derivedTiers: null
+        derivedTiers: null,
+        vizMode: '3d',       // '3d' | '2d'
+        cube: {
+            yaw: -1.08,
+            pitch: 0.42,
+            zoom: 1.0,
+            xIdx: 0,
+            yIdx: 1,
+            zIdx: 2,
+            spanFilter: 'avg',
+            showWalls: true,
+            showDrops: true,
+            showLabels: true,
+            showProposed: true,
+            grids: { xy: null, xz: null, yz: null },
+            hitTargets: [],
+            hoveredKey: null,
+            dragging: false,
+            lastMouseX: 0,
+            lastMouseY: 0
+        }
     };
 
     function sendToHost(payload) {
@@ -231,6 +251,7 @@
                 const v = parseFloat(e.target.value);
                 if (isFinite(v)) state.params[i].min = v;
                 saveSession();
+                renderCube3D();
             });
         });
         el.querySelectorAll('input.pmax').forEach(inp => {
@@ -239,6 +260,7 @@
                 const v = parseFloat(e.target.value);
                 if (isFinite(v)) state.params[i].max = v;
                 saveSession();
+                renderCube3D();
             });
         });
         el.querySelectorAll('button.rm-btn').forEach(btn => {
@@ -372,7 +394,691 @@
         }
     }
 
+    function shortParamName(spec) {
+        if (!spec) return '—';
+        return (spec.label || spec.key || '')
+            .replace(/^Bridge\s+/i, '')
+            .replace(/^Top\s+/i, '')
+            .replace(/^Ironing\s+/i, '')
+            .replace(/^Overhang\s+/i, '')
+            .replace(/\s*\([^)]*\)\s*/g, '')
+            .trim() || spec.key;
+    }
+
+    function normalizeAxisCoord(paramIdx, val) {
+        if (paramIdx < 0 || paramIdx >= state.params.length) return 0.5;
+        const p = state.params[paramIdx];
+        if (val == null || !isFinite(val)) return 0.5;
+        const span = p.max - p.min;
+        if (Math.abs(span) < 1e-12) return 0.5;
+        return Math.max(-0.02, Math.min(1.02, (val - p.min) / span));
+    }
+
+    function sampleDisplayScore(sample) {
+        if (hasContextParam()) {
+            const map = sample.spanScores || {};
+            const filt = state.cube.spanFilter;
+            if (filt && filt !== 'avg') {
+                const v = map[String(filt)];
+                return (typeof v === 'number' && isFinite(v)) ? v : null;
+            }
+            let sum = 0, cnt = 0;
+            for (const sp of state.bridgeSpans) {
+                const v = map[String(sp)];
+                if (typeof v === 'number' && isFinite(v)) { sum += v; cnt++; }
+            }
+            return cnt > 0 ? (sum / cnt) : null;
+        }
+        return (typeof sample.score === 'number' && isFinite(sample.score)) ? sample.score : null;
+    }
+
+    function syncCubeControls() {
+        const numericIndices = [];
+        state.params.forEach((p, idx) => {
+            if (!p.isContext && p.type !== 'categorical') numericIndices.push(idx);
+        });
+        const allAxisIndices = numericIndices.slice();
+        state.params.forEach((p, idx) => {
+            if (p.isContext && p.type !== 'categorical') allAxisIndices.push(idx);
+        });
+
+        const cube = state.cube;
+        const validSet = new Set(allAxisIndices);
+        if (!validSet.has(cube.xIdx)) cube.xIdx = numericIndices[0] ?? -1;
+        if (!validSet.has(cube.yIdx) || cube.yIdx === cube.xIdx) {
+            cube.yIdx = numericIndices.find(i => i !== cube.xIdx) ?? -1;
+        }
+        if (!validSet.has(cube.zIdx) || cube.zIdx === cube.xIdx || cube.zIdx === cube.yIdx) {
+            cube.zIdx = numericIndices.find(i => i !== cube.xIdx && i !== cube.yIdx) ?? -1;
+        }
+
+        const axisSelects = [
+            { id: 'cube-axis-x', prop: 'xIdx' },
+            { id: 'cube-axis-y', prop: 'yIdx' },
+            { id: 'cube-axis-z', prop: 'zIdx' }
+        ];
+        for (const a of axisSelects) {
+            const sel = document.getElementById(a.id);
+            if (!sel) continue;
+            sel.innerHTML = '';
+            if (allAxisIndices.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = '-1';
+                opt.textContent = '—';
+                sel.appendChild(opt);
+                sel.disabled = true;
+            } else {
+                sel.disabled = false;
+                if (cube[a.prop] < 0) {
+                    const noneOpt = document.createElement('option');
+                    noneOpt.value = '-1';
+                    noneOpt.textContent = '—';
+                    sel.appendChild(noneOpt);
+                }
+                for (const idx of allAxisIndices) {
+                    const opt = document.createElement('option');
+                    opt.value = String(idx);
+                    opt.textContent = shortParamName(state.params[idx]);
+                    if (idx === cube[a.prop]) opt.selected = true;
+                    sel.appendChild(opt);
+                }
+            }
+        }
+
+        const spanWrap = document.getElementById('cube-span-wrap');
+        const spanSel = document.getElementById('cube-span-select');
+        if (spanWrap && spanSel) {
+            if (hasContextParam()) {
+                spanWrap.style.display = 'inline-flex';
+                const prev = cube.spanFilter || 'avg';
+                spanSel.innerHTML = '';
+                const avgOpt = document.createElement('option');
+                avgOpt.value = 'avg';
+                avgOpt.textContent = 'Avg (all)';
+                spanSel.appendChild(avgOpt);
+                for (const sp of state.bridgeSpans) {
+                    const opt = document.createElement('option');
+                    opt.value = String(sp);
+                    opt.textContent = `${sp} mm`;
+                    spanSel.appendChild(opt);
+                }
+                const hasPrev = (prev === 'avg') || state.bridgeSpans.some(sp => String(sp) === prev);
+                cube.spanFilter = hasPrev ? prev : 'avg';
+                spanSel.value = cube.spanFilter;
+            } else {
+                spanWrap.style.display = 'none';
+                cube.spanFilter = 'avg';
+            }
+        }
+    }
+
+    function scoreToRgba(val, alpha) {
+        const t = Math.max(0, Math.min(1, (val - 1.0) / 9.0));
+        let r, g, b;
+        if (t < 0.5) {
+            const u = t * 2.0;
+            r = Math.round(190 + 55 * u);
+            g = Math.round(45 + 145 * u);
+            b = Math.round(50 * (1 - u) + 30 * u);
+        } else {
+            const u = (t - 0.5) * 2.0;
+            r = Math.round(245 * (1 - u) + 16 * u);
+            g = Math.round(190 * (1 - u) + 185 * u);
+            b = Math.round(30 * (1 - u) + 100 * u);
+        }
+        return `rgba(${r},${g},${b},${alpha})`;
+    }
+
+    function renderCube3D() {
+        const cv = document.getElementById('cv-3d');
+        const stage = document.getElementById('cube-stage');
+        if (!cv || !stage || state.vizMode !== '3d') return;
+
+        const rect = stage.getBoundingClientRect();
+        const W = Math.max(260, Math.floor(rect.width));
+        const H = Math.max(220, Math.floor(rect.height));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (cv.width !== Math.floor(W * dpr) || cv.height !== Math.floor(H * dpr)) {
+            cv.width = Math.floor(W * dpr);
+            cv.height = Math.floor(H * dpr);
+        }
+
+        const ctx = cv.getContext('2d');
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, W, H);
+
+        const isLight = document.body.classList.contains('light');
+        const cube = state.cube;
+        const dist = 4.65;
+        const cp = Math.cos(cube.pitch), sp = Math.sin(cube.pitch);
+        const cy = Math.cos(cube.yaw),   sy = Math.sin(cube.yaw);
+
+        const eye = [dist * cp * cy, dist * cp * sy, dist * sp];
+        const invDist = 1.0 / dist;
+        const fwd = [-eye[0] * invDist, -eye[1] * invDist, -eye[2] * invDist];
+
+        // Camera right = normalize(fwd x [0,0,1]), up = right x fwd
+        let rx = fwd[1], ry = -fwd[0], rz = 0;
+        const rLen = Math.hypot(rx, ry);
+        if (rLen < 1e-6) { rx = 1; ry = 0; } else { rx /= rLen; ry /= rLen; }
+        const right = [rx, ry, rz];
+        const up = [
+            right[1] * fwd[2] - right[2] * fwd[1],
+            right[2] * fwd[0] - right[0] * fwd[2],
+            right[0] * fwd[1] - right[1] * fwd[0]
+        ];
+
+        const focal = Math.min(W, H) * 0.98 * cube.zoom;
+        const cx0 = W * 0.5;
+        const cy0 = H * 0.51;
+
+        function project(px, py, pz) {
+            const dx = px - eye[0], dy = py - eye[1], dz = pz - eye[2];
+            const vx = dx * right[0] + dy * right[1] + dz * right[2];
+            const vy = dx * up[0]    + dy * up[1]    + dz * up[2];
+            const vz = dx * fwd[0]   + dy * fwd[1]   + dz * fwd[2];
+            const s = focal / Math.max(0.5, vz);
+            return { x: cx0 + vx * s, y: cy0 - vy * s, z: vz, s: s };
+        }
+
+        const backX = eye[0] >= 0 ? -1 : 1;
+        const backY = eye[1] >= 0 ? -1 : 1;
+        const backZ = eye[2] >= 0 ? -1 : 1;
+
+        const faceFill = isLight ? 'rgba(15, 23, 42, 0.035)' : 'rgba(255, 255, 255, 0.035)';
+        const gridStroke = isLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.09)';
+        const backEdgeStroke = isLight ? 'rgba(30, 41, 59, 0.36)' : 'rgba(148, 163, 184, 0.42)';
+        const frontEdgeStroke = isLight ? 'rgba(30, 41, 59, 0.22)' : 'rgba(203, 213, 225, 0.24)';
+
+        function drawQuad3D(pts, fillStyle, strokeStyle) {
+            const p0 = project(pts[0][0], pts[0][1], pts[0][2]);
+            const p1 = project(pts[1][0], pts[1][1], pts[1][2]);
+            const p2 = project(pts[2][0], pts[2][1], pts[2][2]);
+            const p3 = project(pts[3][0], pts[3][1], pts[3][2]);
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.lineTo(p3.x, p3.y);
+            ctx.closePath();
+            if (fillStyle) { ctx.fillStyle = fillStyle; ctx.fill(); }
+            if (strokeStyle) { ctx.strokeStyle = strokeStyle; ctx.stroke(); }
+        }
+
+        function drawBackFaceHeatmap(grid, planeType, planeConst) {
+            if (!cube.showWalls || !Array.isArray(grid) || grid.length < 2) return;
+            const res = grid.length;
+            const step = res > 14 ? 2 : 1;
+            const alpha = isLight ? 0.34 : 0.30;
+            for (let r = 0; r < res; r += step) {
+                const rNext = Math.min(res, r + step);
+                // Grid row 0 = v_max (+1), row res-1 = v_min (-1)
+                const vHi = 1 - 2 * (r / res);
+                const vLo = 1 - 2 * (rNext / res);
+                for (let c = 0; c < res; c += step) {
+                    const cNext = Math.min(res, c + step);
+                    const uLo = -1 + 2 * (c / res);
+                    const uHi = -1 + 2 * (cNext / res);
+                    const sampleVal = grid[Math.min(res - 1, r)][Math.min(res - 1, c)];
+                    const color = scoreToRgba(sampleVal, alpha);
+                    let pts;
+                    if (planeType === 'xy') {
+                        pts = [
+                            [uLo, vLo, planeConst], [uHi, vLo, planeConst],
+                            [uHi, vHi, planeConst], [uLo, vHi, planeConst]
+                        ];
+                    } else if (planeType === 'xz') {
+                        pts = [
+                            [uLo, planeConst, vLo], [uHi, planeConst, vLo],
+                            [uHi, planeConst, vHi], [uLo, planeConst, vHi]
+                        ];
+                    } else {
+                        pts = [
+                            [planeConst, uLo, vLo], [planeConst, uHi, vLo],
+                            [planeConst, uHi, vHi], [planeConst, uLo, vHi]
+                        ];
+                    }
+                    drawQuad3D(pts, color, null);
+                }
+            }
+        }
+
+        function drawBackFaceGrid(planeType, planeConst) {
+            ctx.strokeStyle = gridStroke;
+            ctx.lineWidth = 1;
+            const divs = 4;
+            for (let i = 1; i < divs; i++) {
+                const t = -1 + (2 * i) / divs;
+                let a1, b1, a2, b2;
+                if (planeType === 'xy') {
+                    a1 = project(t, -1, planeConst); b1 = project(t, 1, planeConst);
+                    a2 = project(-1, t, planeConst); b2 = project(1, t, planeConst);
+                } else if (planeType === 'xz') {
+                    a1 = project(t, planeConst, -1); b1 = project(t, planeConst, 1);
+                    a2 = project(-1, planeConst, t); b2 = project(1, planeConst, t);
+                } else {
+                    a1 = project(planeConst, t, -1); b1 = project(planeConst, t, 1);
+                    a2 = project(planeConst, -1, t); b2 = project(planeConst, 1, t);
+                }
+                ctx.beginPath();
+                ctx.moveTo(a1.x, a1.y); ctx.lineTo(b1.x, b1.y);
+                ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y);
+                ctx.stroke();
+            }
+        }
+
+        // 1. Draw the 3 back faces (base + GP heatmap + 4x4 grid)
+        drawQuad3D([[-1,-1,backZ],[1,-1,backZ],[1,1,backZ],[-1,1,backZ]], faceFill, null);
+        drawQuad3D([[-1,backY,-1],[1,backY,-1],[1,backY,1],[-1,backY,1]], faceFill, null);
+        drawQuad3D([[backX,-1,-1],[backX,1,-1],[backX,1,1],[backX,-1,1]], faceFill, null);
+
+        drawBackFaceHeatmap(cube.grids.xy, 'xy', backZ);
+        drawBackFaceHeatmap(cube.grids.xz, 'xz', backY);
+        drawBackFaceHeatmap(cube.grids.yz, 'yz', backX);
+
+        drawBackFaceGrid('xy', backZ);
+        drawBackFaceGrid('xz', backY);
+        drawBackFaceGrid('yz', backX);
+
+        // 2. Partition 12 cube edges into back edges (9) and front edges (3)
+        const corners = [
+            [-1,-1,-1], [1,-1,-1], [1,1,-1], [-1,1,-1],
+            [-1,-1, 1], [1,-1, 1], [1,1, 1], [-1,1, 1]
+        ];
+        const edgePairs = [
+            [0,1],[1,2],[2,3],[3,0],
+            [4,5],[5,6],[6,7],[7,4],
+            [0,4],[1,5],[2,6],[3,7]
+        ];
+        const frontCorner = [-backX, -backY, -backZ];
+        const backEdges = [], frontEdges = [];
+        for (const [i, j] of edgePairs) {
+            const a = corners[i], b = corners[j];
+            const touchesFront =
+                (a[0] === frontCorner[0] && a[1] === frontCorner[1] && a[2] === frontCorner[2]) ||
+                (b[0] === frontCorner[0] && b[1] === frontCorner[1] && b[2] === frontCorner[2]);
+            if (touchesFront) frontEdges.push([a, b]);
+            else backEdges.push([a, b]);
+        }
+
+        ctx.strokeStyle = backEdgeStroke;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        for (const [a, b] of backEdges) {
+            const pa = project(a[0], a[1], a[2]);
+            const pb = project(b[0], b[1], b[2]);
+            ctx.moveTo(pa.x, pa.y);
+            ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+
+        // 3. Gather samples + GP optimum for depth-sorted 3D rendering
+        let bestScore = -Infinity;
+        for (const s of state.samples) {
+            const sc = sampleDisplayScore(s);
+            if (sc != null && sc > bestScore) bestScore = sc;
+        }
+
+        const drawables = [];
+        for (const s of state.samples) {
+            const sc = sampleDisplayScore(s);
+            const isScored = (sc != null);
+            if (!isScored && !cube.showProposed) continue;
+            const ux = normalizeAxisCoord(cube.xIdx, s.x[cube.xIdx]);
+            const uy = normalizeAxisCoord(cube.yIdx, s.x[cube.yIdx]);
+            const uz = normalizeAxisCoord(cube.zIdx, s.x[cube.zIdx]);
+            const wx = 2 * ux - 1, wy = 2 * uy - 1, wz = 2 * uz - 1;
+            const p = project(wx, wy, wz);
+            const pFloor = project(wx, wy, -1);
+            drawables.push({
+                kind: isScored ? 'scored' : 'proposed',
+                key: `s_${s.id}`,
+                sample: s,
+                score: sc,
+                isBest: isScored && bestScore > -Infinity && Math.abs(sc - bestScore) < 1e-6,
+                wx, wy, wz,
+                p, pFloor
+            });
+        }
+
+        const opt = state.lastFit && state.lastFit.predictedOptimum;
+        if (opt && Array.isArray(opt.x) && opt.x.length >= state.params.length) {
+            const ux = normalizeAxisCoord(cube.xIdx, opt.x[cube.xIdx]);
+            const uy = normalizeAxisCoord(cube.yIdx, opt.x[cube.yIdx]);
+            const uz = normalizeAxisCoord(cube.zIdx, opt.x[cube.zIdx]);
+            const wx = 2 * ux - 1, wy = 2 * uy - 1, wz = 2 * uz - 1;
+            drawables.push({
+                kind: 'optimum',
+                key: 'gp_opt',
+                opt: opt,
+                score: opt.mean,
+                wx, wy, wz,
+                p: project(wx, wy, wz),
+                pFloor: project(wx, wy, -1)
+            });
+        }
+
+        // Depth sort back-to-front (largest camera Z first)
+        drawables.sort((a, b) => b.p.z - a.p.z);
+
+        const hitTargets = [];
+
+        for (const item of drawables) {
+            const isHovered = (cube.hoveredKey === item.key);
+            const depthScale = Math.max(0.68, Math.min(1.38, 4.65 / Math.max(1.5, item.p.z)));
+
+            // Optional vertical drop-line to floor (z = -1)
+            if ((cube.showDrops || isHovered) && item.wz > -0.98) {
+                ctx.save();
+                ctx.setLineDash(isHovered ? [4, 2] : [2, 3]);
+                ctx.strokeStyle = isHovered
+                    ? (isLight ? 'rgba(15,23,42,0.75)' : 'rgba(255,255,255,0.85)')
+                    : (item.kind === 'proposed' ? 'rgba(56,189,248,0.28)' : (isLight ? 'rgba(15,23,42,0.20)' : 'rgba(255,255,255,0.20)'));
+                ctx.lineWidth = isHovered ? 1.5 : 1;
+                ctx.beginPath();
+                ctx.moveTo(item.p.x, item.p.y);
+                ctx.lineTo(item.pFloor.x, item.pFloor.y);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                // Floor shadow dot
+                ctx.beginPath();
+                ctx.arc(item.pFloor.x, item.pFloor.y, isHovered ? 3.2 : 2.1, 0, Math.PI * 2);
+                ctx.fillStyle = item.kind === 'proposed' ? 'rgba(56,189,248,0.35)' : (isLight ? 'rgba(15,23,42,0.25)' : 'rgba(0,0,0,0.45)');
+                ctx.fill();
+                ctx.restore();
+            }
+
+            if (item.kind === 'scored') {
+                const scoreBoost = 0.85 + 0.35 * Math.max(0, Math.min(1, (item.score - 1) / 9));
+                const rad = (item.isBest ? 8.2 : 6.5) * depthScale * scoreBoost + (isHovered ? 2.0 : 0);
+
+                // Shaded 3D sphere using radial gradient
+                const grad = ctx.createRadialGradient(
+                    item.p.x - rad * 0.32, item.p.y - rad * 0.34, rad * 0.12,
+                    item.p.x, item.p.y, rad
+                );
+                grad.addColorStop(0, '#ffffff');
+                grad.addColorStop(0.28, scoreToColor(item.score));
+                grad.addColorStop(1, scoreToRgba(Math.max(1, item.score - 1.5), 0.95));
+
+                ctx.beginPath();
+                ctx.arc(item.p.x, item.p.y, rad, 0, Math.PI * 2);
+                ctx.fillStyle = grad;
+                ctx.fill();
+
+                ctx.lineWidth = item.isBest ? 2.3 : (isHovered ? 2.2 : 1.1);
+                ctx.strokeStyle = isHovered ? '#ffffff' : (item.isBest ? '#fbbf24' : (isLight ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.65)'));
+                ctx.stroke();
+
+                if (item.isBest) {
+                    ctx.beginPath();
+                    ctx.arc(item.p.x, item.p.y, rad + 3.2, 0, Math.PI * 2);
+                    ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+                    ctx.lineWidth = 1.4;
+                    ctx.stroke();
+                }
+
+                if (cube.showLabels || isHovered || item.isBest) {
+                    ctx.font = `${(item.isBest || isHovered) ? '700' : '600'} 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    const lbl = `#${item.sample.id}`;
+                    const lx = item.p.x + rad + 3;
+                    const ly = item.p.y - 1;
+                    ctx.fillStyle = isLight ? 'rgba(255,255,255,0.82)' : 'rgba(15,23,42,0.75)';
+                    ctx.fillText(lbl, lx + 1, ly + 1);
+                    ctx.fillStyle = item.isBest ? '#fbbf24' : (isLight ? '#111827' : '#f1f5f9');
+                    ctx.fillText(lbl, lx, ly);
+                }
+
+                hitTargets.push({ x: item.p.x, y: item.p.y, r: Math.max(10, rad + 3), item });
+            } else if (item.kind === 'proposed') {
+                const rad = 6.2 * depthScale + (isHovered ? 2.0 : 0);
+                ctx.save();
+                ctx.beginPath();
+                ctx.arc(item.p.x, item.p.y, rad, 0, Math.PI * 2);
+                ctx.fillStyle = isHovered ? 'rgba(56, 189, 248, 0.30)' : 'rgba(56, 189, 248, 0.14)';
+                ctx.fill();
+                ctx.setLineDash([3, 2]);
+                ctx.lineWidth = isHovered ? 2.2 : 1.7;
+                ctx.strokeStyle = '#38bdf8';
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.restore();
+
+                if (cube.showLabels || isHovered) {
+                    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = isLight ? '#0284c7' : '#7dd3fc';
+                    ctx.fillText(`#${item.sample.id}`, item.p.x + rad + 3, item.p.y - 1);
+                }
+                hitTargets.push({ x: item.p.x, y: item.p.y, r: Math.max(10, rad + 3), item });
+            } else if (item.kind === 'optimum') {
+                const rad = 7.5 * depthScale + (isHovered ? 2.0 : 0);
+                ctx.save();
+                ctx.translate(item.p.x, item.p.y);
+                ctx.rotate(Math.PI / 4);
+                ctx.fillStyle = '#fbbf24';
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = isHovered ? 2.2 : 1.5;
+                ctx.fillRect(-rad * 0.72, -rad * 0.72, rad * 1.44, rad * 1.44);
+                ctx.strokeRect(-rad * 0.72, -rad * 0.72, rad * 1.44, rad * 1.44);
+                ctx.restore();
+
+                ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = '#fbbf24';
+                ctx.fillText('Opt', item.p.x + rad + 3, item.p.y);
+                hitTargets.push({ x: item.p.x, y: item.p.y, r: Math.max(11, rad + 4), item });
+            }
+        }
+
+        // Hit targets stored front-to-back so closest point wins hover
+        cube.hitTargets = hitTargets.reverse();
+
+        // 4. Draw the 3 front cube edges subtly on top
+        ctx.strokeStyle = frontEdgeStroke;
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        for (const [a, b] of frontEdges) {
+            const pa = project(a[0], a[1], a[2]);
+            const pb = project(b[0], b[1], b[2]);
+            ctx.moveTo(pa.x, pa.y);
+            ctx.lineTo(pb.x, pb.y);
+        }
+        ctx.stroke();
+
+        // 5. Axis titles & min/max tick labels along outer visible cube edges
+        const labelColor = isLight ? '#1e293b' : '#cbd5e1';
+        const tickColor = isLight ? '#64748b' : '#94a3b8';
+
+        function drawAxisAnnotation(paramIdx, pMin3, pMax3, offsetDir) {
+            if (paramIdx < 0 || paramIdx >= state.params.length) return;
+            const spec = state.params[paramIdx];
+            const lerp3 = (t) => [
+                pMin3[0] + (pMax3[0] - pMin3[0]) * t,
+                pMin3[1] + (pMax3[1] - pMin3[1]) * t,
+                pMin3[2] + (pMax3[2] - pMin3[2]) * t
+            ];
+            const midPt = lerp3(0.5);
+            const loPt = lerp3(0.10);
+            const hiPt = lerp3(0.90);
+            const mid = project(midPt[0] + offsetDir[0] * 1.45, midPt[1] + offsetDir[1] * 1.45, midPt[2] + offsetDir[2] * 1.45);
+            const aOut = project(loPt[0] + offsetDir[0] * 0.80, loPt[1] + offsetDir[1] * 0.80, loPt[2] + offsetDir[2] * 0.80);
+            const bOut = project(hiPt[0] + offsetDir[0] * 0.80, hiPt[1] + offsetDir[1] * 0.80, hiPt[2] + offsetDir[2] * 0.80);
+
+            ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            ctx.fillStyle = labelColor;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(shortParamName(spec), mid.x, mid.y);
+
+            ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            ctx.fillStyle = tickColor;
+            ctx.fillText(formatParamVal(spec, spec.min), aOut.x, aOut.y);
+            ctx.fillText(formatParamVal(spec, spec.max), bOut.x, bOut.y);
+        }
+
+        // X axis along front-bottom edge
+        drawAxisAnnotation(cube.xIdx, [-1, -backY, backZ], [1, -backY, backZ], [0, -backY * 0.24, backZ * 0.12]);
+        // Y axis along side-bottom edge
+        drawAxisAnnotation(cube.yIdx, [-backX, -1, backZ], [-backX, 1, backZ], [-backX * 0.24, 0, backZ * 0.12]);
+        // Z axis along outer vertical edge
+        drawAxisAnnotation(cube.zIdx, [backX, -backY, -1], [backX, -backY, 1], [backX * 0.26, -backY * 0.22, 0]);
+
+        // Empty-state prompt when no samples exist yet
+        if (state.samples.length === 0) {
+            ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+            ctx.fillStyle = tickColor;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('Generate Initial Batch to plot samples inside the 3D cube', W * 0.5, H * 0.5);
+        }
+
+        ctx.restore();
+    }
+
+    function updateCubeTooltip(mouseX, mouseY) {
+        const tt = document.getElementById('cube-tooltip');
+        const stage = document.getElementById('cube-stage');
+        if (!tt || !stage) return;
+
+        let found = null;
+        let bestDist = Infinity;
+        for (const t of state.cube.hitTargets) {
+            const d = Math.hypot(mouseX - t.x, mouseY - t.y);
+            if (d <= t.r && d < bestDist) {
+                bestDist = d;
+                found = t.item;
+            }
+        }
+
+        const newKey = found ? found.key : null;
+        if (newKey !== state.cube.hoveredKey) {
+            state.cube.hoveredKey = newKey;
+            renderCube3D();
+        }
+
+        if (!found) {
+            tt.style.display = 'none';
+            return;
+        }
+
+        let html = '';
+        if (found.kind === 'optimum') {
+            html += `<div class="tt-title"><span>&#9733; GP Predicted Optimum</span><span style="color:#fbbf24;">${Number(found.opt.mean).toFixed(2)}</span></div>`;
+            state.params.forEach((p, idx) => {
+                if (p.isContext) return;
+                html += `<div>${shortParamName(p)}: <b>${formatParamVal(p, found.opt.x[idx])}</b></div>`;
+            });
+            html += `<div class="tt-scores">Pred: ${Number(found.opt.mean).toFixed(2)} &plusmn; ${Number(found.opt.std).toFixed(2)}</div>`;
+        } else {
+            const s = found.sample;
+            const badge = found.kind === 'proposed' ? '<span style="color:#38bdf8;">Proposed</span>' : `<span style="color:${scoreToColor(found.score)};">${found.score.toFixed(2)} / 10</span>`;
+            html += `<div class="tt-title"><span>#${s.id} &middot; B${s.batch || 1} <span class="tt-sub">${s.source || ''}</span></span>${badge}</div>`;
+            state.params.forEach((p, idx) => {
+                if (p.isContext) return;
+                html += `<div>${shortParamName(p)}: <b>${formatParamVal(p, s.x[idx])}</b></div>`;
+            });
+            if (found.kind === 'scored') {
+                if (hasContextParam()) {
+                    const parts = state.bridgeSpans.map(sp => {
+                        const v = (s.spanScores || {})[String(sp)];
+                        return `${sp}mm:${v != null ? v : '-'}`;
+                    });
+                    html += `<div class="tt-scores">${parts.join(' &middot; ')}</div>`;
+                } else {
+                    html += `<div class="tt-scores">Score: ${s.score} / 10</div>`;
+                }
+            } else if (s.predictedMean != null) {
+                html += `<div class="tt-scores" style="color:#7dd3fc;">GP Pred: ${Number(s.predictedMean).toFixed(2)} &plusmn; ${Number(s.predictedStd).toFixed(2)}</div>`;
+            } else {
+                html += `<div class="tt-scores tt-sub">Unscored specimen</div>`;
+            }
+        }
+
+        tt.innerHTML = html;
+        tt.style.display = 'block';
+        const stageW = stage.clientWidth;
+        const stageH = stage.clientHeight;
+        const ttW = tt.offsetWidth || 180;
+        const ttH = tt.offsetHeight || 90;
+        let left = mouseX + 14;
+        let top = mouseY - 12;
+        if (left + ttW > stageW - 6) left = Math.max(6, mouseX - ttW - 14);
+        if (top + ttH > stageH - 6) top = Math.max(6, stageH - ttH - 6);
+        if (top < 6) top = 6;
+        tt.style.left = `${left}px`;
+        tt.style.top = `${top}px`;
+    }
+
+    function requestGPGrids(obs, anchor) {
+        const cube = state.cube;
+        const pairs = [];
+        const pairKeys = [];
+        if (cube.xIdx >= 0 && cube.yIdx >= 0 && cube.xIdx !== cube.yIdx) {
+            pairs.push([cube.xIdx, cube.yIdx]); pairKeys.push('xy');
+        }
+        if (cube.xIdx >= 0 && cube.zIdx >= 0 && cube.xIdx !== cube.zIdx) {
+            pairs.push([cube.xIdx, cube.zIdx]); pairKeys.push('xz');
+        }
+        if (cube.yIdx >= 0 && cube.zIdx >= 0 && cube.yIdx !== cube.zIdx) {
+            pairs.push([cube.yIdx, cube.zIdx]); pairKeys.push('yz');
+        }
+
+        for (let k = 0; k < 3; k++) {
+            if (k < pairs.length) {
+                const [xi, yi] = pairs[k];
+                document.getElementById(`ct-${k}`).textContent = `${state.params[xi].label} vs ${state.params[yi].label}`;
+                document.getElementById(`ax-${k}`).textContent = `X: ${state.params[xi].key} • Y: ${state.params[yi].key}`;
+            } else {
+                document.getElementById(`ct-${k}`).textContent = '—';
+                document.getElementById(`ax-${k}`).textContent = '';
+                drawEmptyHeatmap(`cv-${k}`, 'N/A');
+            }
+        }
+
+        cube.grids = { xy: null, xz: null, yz: null };
+        if (obs.length < 2) {
+            for (let k = 0; k < pairs.length; k++) drawEmptyHeatmap(`cv-${k}`, 'Score >= 2 obs');
+            renderCube3D();
+            return;
+        }
+
+        const gridAnchor = anchor.slice();
+        const ctxIdx = state.params.findIndex(p => p.isContext);
+        if (ctxIdx >= 0) {
+            if (cube.spanFilter && cube.spanFilter !== 'avg') {
+                const spVal = parseFloat(cube.spanFilter);
+                if (isFinite(spVal)) gridAnchor[ctxIdx] = spVal;
+            } else if (state.bridgeSpans.length > 0) {
+                gridAnchor[ctxIdx] = state.bridgeSpans[Math.floor(state.bridgeSpans.length / 2)];
+            }
+        }
+
+        pairs.forEach(([xi, yi], k) => {
+            const pKey = pairKeys[k];
+            callCpp('bo_predict_grid', {
+                params: state.params,
+                observations: obs,
+                xAxis: xi,
+                yAxis: yi,
+                anchor: gridAnchor,
+                resolution: 22,
+                canvasId: `cv-${k}`
+            }, (gRes) => {
+                cube.grids[pKey] = gRes.grid;
+                drawHeatmapGrid(`cv-${k}`, gRes.grid, xi, yi, obs);
+                renderCube3D();
+            });
+        });
+    }
+
     function refreshCppModelAndHeatmaps() {
+        syncCubeControls();
         const obs = collectObservations();
         const totalSlots = hasContextParam() ? (state.samples.length * state.bridgeSpans.length) : state.samples.length;
         document.getElementById('kpi-scored').textContent = `${obs.length} / ${totalSlots}`;
@@ -392,33 +1098,16 @@
             document.getElementById('btn-apply-best').disabled = true;
         }
 
-        // Compute pairs for the 3 slice heatmaps
-        const tuneIdx = [];
-        state.params.forEach((p, idx) => { if (!p.isContext && p.type !== 'categorical') tuneIdx.push(idx); });
-        const pairs = [];
-        for (let a = 0; a < tuneIdx.length && pairs.length < 3; a++) {
-            for (let b = a + 1; b < tuneIdx.length && pairs.length < 3; b++) {
-                pairs.push([tuneIdx[a], tuneIdx[b]]);
-            }
-        }
-        for (let k = 0; k < 3; k++) {
-            if (k < pairs.length) {
-                const [xi, yi] = pairs[k];
-                document.getElementById(`ct-${k}`).textContent = `${state.params[xi].label} vs ${state.params[yi].label}`;
-                document.getElementById(`ax-${k}`).textContent = `X: ${state.params[xi].key} • Y: ${state.params[yi].key}`;
-            } else {
-                document.getElementById(`ct-${k}`).textContent = '—';
-                document.getElementById(`ax-${k}`).textContent = '';
-                drawEmptyHeatmap(`cv-${k}`, 'N/A');
-            }
-        }
+        const anchor = (bestObs && bestObs.x) ? bestObs.x.slice() : state.params.map(p => 0.5 * (p.min + p.max));
+        renderCube3D();
 
         if (obs.length < 2) {
+            state.lastFit = null;
             document.getElementById('kpi-noise').textContent = '—';
             document.getElementById('kpi-opt').textContent = '—';
             document.getElementById('ard-badge').textContent = 'Awaiting scores';
             document.getElementById('ard-ells').textContent = '';
-            for (let k = 0; k < pairs.length; k++) drawEmptyHeatmap(`cv-${k}`, 'Score >= 2 obs');
+            requestGPGrids(obs, anchor);
             return;
         }
 
@@ -430,7 +1119,10 @@
             fixedContexts: fixedContexts
         }, (res) => {
             state.lastFit = res;
-            if (!res.fitted) return;
+            if (!res.fitted) {
+                renderCube3D();
+                return;
+            }
             document.getElementById('kpi-noise').textContent = Number(res.noiseStd).toFixed(3);
 
             if (res.predictedOptimum && res.predictedOptimum.x) {
@@ -453,20 +1145,8 @@
                 document.getElementById('ard-badge').textContent = `Top driver: ${state.params[minIdx].label}`;
             }
 
-            const anchor = (bestObs && bestObs.x) ? bestObs.x.slice() : state.params.map(p => 0.5 * (p.min + p.max));
-            pairs.forEach(([xi, yi], k) => {
-                callCpp('bo_predict_grid', {
-                    params: state.params,
-                    observations: obs,
-                    xAxis: xi,
-                    yAxis: yi,
-                    anchor: anchor,
-                    resolution: 22,
-                    canvasId: `cv-${k}`
-                }, (gRes) => {
-                    drawHeatmapGrid(`cv-${k}`, gRes.grid, xi, yi, obs);
-                });
-            });
+            requestGPGrids(obs, anchor);
+            renderCube3D();
         });
     }
 
@@ -860,6 +1540,137 @@
             cb(msg);
         }
     };
+
+    // 3D Cube & View Toggle Event Wiring
+    (function initCubeInteractions() {
+        const btn3d = document.getElementById('btn-view-3d');
+        const btn2d = document.getElementById('btn-view-2d');
+        const wrap3d = document.getElementById('cube-view-wrap');
+        const wrap2d = document.getElementById('slices-view-wrap');
+
+        function setVizMode(mode) {
+            state.vizMode = mode;
+            if (btn3d) btn3d.classList.toggle('active', mode === '3d');
+            if (btn2d) btn2d.classList.toggle('active', mode === '2d');
+            if (wrap3d) wrap3d.style.display = (mode === '3d') ? 'block' : 'none';
+            if (wrap2d) wrap2d.style.display = (mode === '2d') ? 'grid' : 'none';
+            if (mode === '3d') requestAnimationFrame(renderCube3D);
+        }
+
+        if (btn3d) btn3d.addEventListener('click', () => setVizMode('3d'));
+        if (btn2d) btn2d.addEventListener('click', () => setVizMode('2d'));
+
+        function refreshCubeGridsOnly() {
+            const obs = collectObservations();
+            let bestObs = null;
+            for (const o of obs) if (!bestObs || o.y > bestObs.y) bestObs = o;
+            const anchor = (bestObs && bestObs.x) ? bestObs.x.slice() : state.params.map(p => 0.5 * (p.min + p.max));
+            requestGPGrids(obs, anchor);
+            renderCube3D();
+        }
+
+        const axisHandlers = [
+            ['cube-axis-x', 'xIdx'],
+            ['cube-axis-y', 'yIdx'],
+            ['cube-axis-z', 'zIdx']
+        ];
+        for (const [id, prop] of axisHandlers) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            el.addEventListener('change', e => {
+                state.cube[prop] = parseInt(e.target.value, 10);
+                refreshCubeGridsOnly();
+            });
+        }
+
+        const spanSel = document.getElementById('cube-span-select');
+        if (spanSel) {
+            spanSel.addEventListener('change', e => {
+                state.cube.spanFilter = e.target.value;
+                refreshCubeGridsOnly();
+            });
+        }
+
+        const togglePairs = [
+            ['cube-opt-walls', 'showWalls'],
+            ['cube-opt-drops', 'showDrops'],
+            ['cube-opt-labels', 'showLabels'],
+            ['cube-opt-proposed', 'showProposed']
+        ];
+        for (const [id, prop] of togglePairs) {
+            const el = document.getElementById(id);
+            if (!el) continue;
+            el.addEventListener('change', e => {
+                state.cube[prop] = !!e.target.checked;
+                renderCube3D();
+            });
+        }
+
+        function setCam(yaw, pitch, zoom) {
+            state.cube.yaw = yaw;
+            state.cube.pitch = pitch;
+            state.cube.zoom = zoom;
+            renderCube3D();
+        }
+        const camButtons = [
+            ['btn-cam-iso', -1.08, 0.42, 1.0],
+            ['btn-cam-xy', -Math.PI / 2, 1.48, 1.0],
+            ['btn-cam-xz', -Math.PI / 2, 0.04, 1.0],
+            ['btn-cam-yz', 0.0, 0.04, 1.0]
+        ];
+        for (const [id, yaw, pitch, zoom] of camButtons) {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('click', () => setCam(yaw, pitch, zoom));
+        }
+
+        const cv = document.getElementById('cv-3d');
+        if (cv) {
+            cv.addEventListener('mousedown', e => {
+                state.cube.dragging = true;
+                state.cube.lastMouseX = e.clientX;
+                state.cube.lastMouseY = e.clientY;
+                const tt = document.getElementById('cube-tooltip');
+                if (tt) tt.style.display = 'none';
+            });
+            window.addEventListener('mousemove', e => {
+                if (!state.cube.dragging) return;
+                const dx = e.clientX - state.cube.lastMouseX;
+                const dy = e.clientY - state.cube.lastMouseY;
+                state.cube.lastMouseX = e.clientX;
+                state.cube.lastMouseY = e.clientY;
+                state.cube.yaw -= dx * 0.011;
+                state.cube.pitch = Math.max(-1.50, Math.min(1.50, state.cube.pitch + dy * 0.011));
+                renderCube3D();
+            });
+            window.addEventListener('mouseup', () => {
+                state.cube.dragging = false;
+            });
+            cv.addEventListener('mousemove', e => {
+                if (state.cube.dragging) return;
+                const rect = cv.getBoundingClientRect();
+                updateCubeTooltip(e.clientX - rect.left, e.clientY - rect.top);
+            });
+            cv.addEventListener('mouseleave', () => {
+                if (state.cube.hoveredKey !== null) {
+                    state.cube.hoveredKey = null;
+                    renderCube3D();
+                }
+                const tt = document.getElementById('cube-tooltip');
+                if (tt) tt.style.display = 'none';
+            });
+            cv.addEventListener('wheel', e => {
+                e.preventDefault();
+                const factor = e.deltaY > 0 ? 0.92 : 1.08;
+                state.cube.zoom = Math.max(0.55, Math.min(2.2, state.cube.zoom * factor));
+                renderCube3D();
+            }, { passive: false });
+            cv.addEventListener('dblclick', () => setCam(-1.08, 0.42, 1.0));
+        }
+
+        window.addEventListener('resize', () => {
+            if (state.vizMode === '3d') renderCube3D();
+        });
+    })();
 
     sendToHost({ command: 'ready' });
 })();

@@ -177,10 +177,58 @@
 
             <div class="card">
                 <h2>
-                    <span>C++ ARD Mat&eacute;rn-5/2 GP Response Slices (Fixed at Best Point)</span>
-                    <span id="ard-ells" style="font-size:11px;color:var(--muted);"></span>
+                    <span>3D Parameter Space Cube &amp; C++ ARD GP Response</span>
+                    <div class="viz-header-right">
+                        <span id="ard-ells" style="font-size:11px;color:var(--muted);"></span>
+                        <div class="view-toggle" role="tablist">
+                            <button id="btn-view-3d" class="active" type="button">3D Cube</button>
+                            <button id="btn-view-2d" type="button">2D Slices</button>
+                        </div>
+                    </div>
                 </h2>
-                <div class="contours-grid">
+
+                <!-- 3D Interactive Cube View -->
+                <div id="cube-view-wrap">
+                    <div class="cube-toolbar">
+                        <label class="cube-axis-ctl">X <select id="cube-axis-x"></select></label>
+                        <label class="cube-axis-ctl">Y <select id="cube-axis-y"></select></label>
+                        <label class="cube-axis-ctl">Z <select id="cube-axis-z"></select></label>
+                        <label class="cube-axis-ctl" id="cube-span-wrap" style="display:none;">Span <select id="cube-span-select"></select></label>
+                        <div class="cube-toggles">
+                            <label title="Project GP response heatmap onto the 3 back faces"><input type="checkbox" id="cube-opt-walls" checked /> GP Walls</label>
+                            <label title="Show vertical depth drop-lines to the cube floor"><input type="checkbox" id="cube-opt-drops" checked /> Drops</label>
+                            <label title="Show sample #ID labels"><input type="checkbox" id="cube-opt-labels" checked /> Labels</label>
+                            <label title="Show unscored / proposed BO candidates"><input type="checkbox" id="cube-opt-proposed" checked /> Proposed</label>
+                        </div>
+                        <div class="cube-cam-btns">
+                            <button id="btn-cam-iso" type="button" title="Isometric 3D view">Iso</button>
+                            <button id="btn-cam-xy" type="button" title="Top-down X-Y view">XY</button>
+                            <button id="btn-cam-xz" type="button" title="Front X-Z view">XZ</button>
+                            <button id="btn-cam-yz" type="button" title="Side Y-Z view">YZ</button>
+                        </div>
+                    </div>
+
+                    <div class="cube-stage" id="cube-stage">
+                        <canvas id="cv-3d"></canvas>
+                        <div id="cube-tooltip" class="cube-tooltip" style="display:none;"></div>
+                    </div>
+
+                    <div class="cube-legend">
+                        <div class="legend-scale">
+                            <span>1</span>
+                            <span class="legend-grad"></span>
+                            <span>10</span>
+                        </div>
+                        <span class="legend-item"><span class="swatch swatch-scored"></span>Scored</span>
+                        <span class="legend-item"><span class="swatch swatch-best"></span>Best</span>
+                        <span class="legend-item"><span class="swatch swatch-proposed"></span>Proposed BO</span>
+                        <span class="legend-item"><span class="swatch swatch-opt"></span>GP Optimum</span>
+                        <span class="legend-hint">Drag to rotate &middot; Scroll to zoom &middot; Double-click to reset</span>
+                    </div>
+                </div>
+
+                <!-- Classic 2D Orthogonal Slices View -->
+                <div class="contours-grid" id="slices-view-wrap" style="display:none;">
                     <div class="contour-card">
                         <div class="ctitle" id="ct-0">Slice 1</div>
                         <canvas id="cv-0" width="180" height="180"></canvas>

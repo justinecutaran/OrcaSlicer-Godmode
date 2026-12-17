@@ -358,3 +358,204 @@ td input.score-input.compact {
     width: 50px;
     padding: 3px 4px;
 }
+
+.viz-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.view-toggle {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--panel-alt);
+}
+.view-toggle button {
+    border: none;
+    border-radius: 0;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+    color: var(--muted);
+}
+.view-toggle button.active {
+    background: var(--accent);
+    color: #fff;
+}
+
+.cube-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    margin-bottom: 8px;
+    padding: 6px 8px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 11px;
+}
+.cube-axis-ctl {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted);
+    font-weight: 600;
+}
+.cube-axis-ctl select {
+    width: auto;
+    max-width: 122px;
+    padding: 2px 5px;
+    font-size: 11px;
+}
+.cube-toggles {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+}
+.cube-toggles label {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    user-select: none;
+}
+.cube-toggles input[type="checkbox"] {
+    margin: 0;
+    accent-color: var(--accent);
+}
+.cube-cam-btns {
+    display: inline-flex;
+    gap: 4px;
+    margin-left: auto;
+}
+.cube-cam-btns button {
+    padding: 2px 7px;
+    font-size: 10px;
+}
+
+.cube-stage {
+    position: relative;
+    width: 100%;
+    height: 360px;
+    background: radial-gradient(circle at 50% 42%, #2b2f37 0%, #1d2026 100%);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    user-select: none;
+}
+body.light .cube-stage {
+    background: radial-gradient(circle at 50% 42%, #ffffff 0%, #e5e9f0 100%);
+}
+.cube-stage canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+}
+.cube-stage canvas:active {
+    cursor: grabbing;
+}
+
+.cube-tooltip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 10;
+    background: rgba(20, 23, 29, 0.94);
+    color: #f1f5f9;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 11px;
+    line-height: 1.45;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    max-width: 245px;
+    white-space: nowrap;
+}
+body.light .cube-tooltip {
+    background: rgba(255, 255, 255, 0.96);
+    color: #111827;
+    border-color: #cbd5e1;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+}
+.cube-tooltip .tt-title {
+    font-weight: 700;
+    margin-bottom: 3px;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+}
+.cube-tooltip .tt-sub {
+    color: #94a3b8;
+    font-size: 10px;
+}
+body.light .cube-tooltip .tt-sub {
+    color: #64748b;
+}
+.cube-tooltip .tt-scores {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid rgba(148, 163, 184, 0.25);
+    font-weight: 600;
+}
+
+.cube-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 7px;
+    font-size: 10px;
+    color: var(--muted);
+}
+.legend-scale {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 600;
+}
+.legend-grad {
+    display: inline-block;
+    width: 72px;
+    height: 8px;
+    border-radius: 99px;
+    background: linear-gradient(90deg, rgb(190,45,50) 0%, rgb(245,190,30) 50%, rgb(16,185,100) 100%);
+    border: 1px solid var(--border);
+}
+.legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+}
+.swatch-scored {
+    background: #10b964;
+    border: 1px solid #fff;
+}
+.swatch-best {
+    background: #10b964;
+    border: 2px solid #fbbf24;
+}
+.swatch-proposed {
+    background: transparent;
+    border: 2px dashed #38bdf8;
+}
+.swatch-opt {
+    background: #fbbf24;
+    transform: rotate(45deg);
+    border-radius: 1px;
+    border: 1px solid #fff;
+}
+.legend-hint {
+    margin-left: auto;
+    font-style: italic;
+}
