@@ -340,6 +340,7 @@ public:
     void                boolean();    // BBS: Boolean Operation of parts
     wxDataViewItem      add_layer_root_item(const wxDataViewItem obj_item);
     void                add_plate_host_children_to_list(int plate_idx);
+    bool                select_plate_modifier(int plate_idx, int vol_idx);
     ModelObject*        get_selected_layer_host_object(int* out_plate_idx = nullptr) const;
     void                show_plate_volume_transform_dialog(int plate_idx, int vol_idx);
     wxDataViewItem      add_settings_item(wxDataViewItem parent_item, const DynamicPrintConfig* config);

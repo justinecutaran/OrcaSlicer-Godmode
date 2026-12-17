@@ -5671,6 +5671,102 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 }
             }
         }
+        else if (evt.LeftUp() && !m_mouse.ignore_left_up && !m_mouse.dragging && m_picking_enabled && m_hover_volume_idxs.empty() &&
+                 (m_canvas_type == CanvasView3D) && !is_layers_editing_enabled() && !evt.ShiftDown() &&
+                 (!any_gizmo_active || !evt.CmdDown())) {
+            // Check if the click hit any plate-scoped modifier volume mesh before treating it as a plate/empty click.
+            int hit_plate_idx = -1;
+            int hit_vol_idx   = -1;
+            {
+                const Camera &camera = wxGetApp().plater()->get_camera();
+                Vec3d ray_o = Vec3d::Zero(), ray_d = Vec3d::Zero();
+                CameraUtils::ray_from_screen_pos(camera, m_mouse.position, ray_o, ray_d);
+                if (ray_o.allFinite() && ray_d.allFinite() && ray_d.squaredNorm() > 1e-12) {
+                    ray_d.normalize();
+                    double best_t = std::numeric_limits<double>::infinity();
+                    PartPlateList &ppl = wxGetApp().plater()->get_partplate_list();
+                    for (int p = 0; p < ppl.get_plate_count(); ++p) {
+                        PartPlate *plate = ppl.get_plate(p);
+                        if (!plate || plate->plate_host().volumes().empty())
+                            continue;
+                        const Transform3d plate_tr = Geometry::translation_transform(plate->get_origin());
+                        const ModelVolumePtrs &vols = plate->plate_host().volumes();
+                        for (size_t vi = 0; vi < vols.size(); ++vi) {
+                            const ModelVolume *vol = vols[vi];
+                            if (!vol || vol->mesh().empty())
+                                continue;
+                            const Transform3d world_tr = plate_tr * vol->get_matrix();
+                            const Transform3d inv_tr   = world_tr.inverse();
+                            const Vec3d lo = inv_tr * ray_o;
+                            const Vec3d ld = inv_tr.linear() * ray_d;
+                            // Quick AABB slab test in local mesh space.
+                            const BoundingBoxf3 bb = vol->mesh().bounding_box();
+                            double tmin = 0.0, tmax = best_t;
+                            bool hit_bb = true;
+                            for (int axis = 0; axis < 3; ++axis) {
+                                if (std::abs(ld[axis]) < 1e-12) {
+                                    if (lo[axis] < bb.min[axis] || lo[axis] > bb.max[axis]) {
+                                        hit_bb = false;
+                                        break;
+                                    }
+                                } else {
+                                    double t1 = (bb.min[axis] - lo[axis]) / ld[axis];
+                                    double t2 = (bb.max[axis] - lo[axis]) / ld[axis];
+                                    if (t1 > t2) std::swap(t1, t2);
+                                    tmin = std::max(tmin, t1);
+                                    tmax = std::min(tmax, t2);
+                                    if (tmin > tmax) {
+                                        hit_bb = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!hit_bb)
+                                continue;
+                            const indexed_triangle_set &its = vol->mesh().its;
+                            for (const stl_triangle_vertex_indices &tri : its.indices) {
+                                const Vec3d v0 = its.vertices[tri[0]].cast<double>();
+                                const Vec3d v1 = its.vertices[tri[1]].cast<double>();
+                                const Vec3d v2 = its.vertices[tri[2]].cast<double>();
+                                const Vec3d e1 = v1 - v0;
+                                const Vec3d e2 = v2 - v0;
+                                const Vec3d h  = ld.cross(e2);
+                                const double a = e1.dot(h);
+                                if (std::abs(a) < 1e-12)
+                                    continue;
+                                const double f = 1.0 / a;
+                                const Vec3d  s = lo - v0;
+                                const double u = f * s.dot(h);
+                                if (u < 0.0 || u > 1.0)
+                                    continue;
+                                const Vec3d  q = s.cross(e1);
+                                const double v = f * ld.dot(q);
+                                if (v < 0.0 || u + v > 1.0)
+                                    continue;
+                                const double t = f * e2.dot(q);
+                                if (t > 1e-6 && t < best_t) {
+                                    best_t        = t;
+                                    hit_plate_idx = p;
+                                    hit_vol_idx   = static_cast<int>(vi);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (hit_plate_idx >= 0 && hit_vol_idx >= 0 &&
+                wxGetApp().obj_list()->select_plate_modifier(hit_plate_idx, hit_vol_idx)) {
+                // Selected plate modifier directly from 3D canvas click.
+            } else if (m_hover_plate_idxs.empty()) {
+                // deselect and propagate event through callback
+                deselect_all();
+            } else {
+                int hover_idx = m_hover_plate_idxs.front();
+                wxGetApp().plater()->select_plate_by_hover_id(hover_idx);
+                if (m_gizmos.get_current_type() != GLGizmosManager::MeshBoolean && m_hover_volume_idxs.empty())
+                    deselect_all();
+            }
+        }
         else if (evt.LeftUp() && !m_mouse.ignore_left_up && !m_mouse.dragging && m_hover_volume_idxs.empty() && m_hover_plate_idxs.empty() && !is_layers_editing_enabled()) {
             // deselect and propagate event through callback
             if (!evt.ShiftDown() && (!any_gizmo_active || !evt.CmdDown()) && m_picking_enabled)

@@ -299,6 +299,7 @@ ObjectList::ObjectList(wxWindow* parent) :
                 wxGetApp().plater()->select_plate(sel_node->GetPlateIdx());
             }
             wxGetApp().plater()->deselect_all();
+            part_selection_changed();
         }
         else {
             selection_changed();
@@ -769,6 +770,8 @@ ModelConfig& ObjectList::get_item_config(const wxDataViewItem& item) const
     }
 
     if (m_objects_model->IsPlateChild(item)) {
+        if (type & itSettings)
+            return get_item_config(m_objects_model->GetParent(item));
         const int plate_idx = m_objects_model->GetPlateIdByChildItem(item);
         PartPlateList& ppl = wxGetApp().plater()->get_partplate_list();
         if (plate_idx < 0 || plate_idx >= ppl.get_plate_count())
@@ -4147,6 +4150,7 @@ void ObjectList::layers_editing()
         wxGetApp().plater()->canvas3D()->handle_sidebar_focus_event("", false);
         Expand(plate_item);
         select_item(layers_item);
+        update_selections_on_canvas();
         Expand(layers_item);
         return;
     }
@@ -5884,9 +5888,14 @@ void ObjectList::update_selections()
     if ( ( m_selection_mode & (smSettings|smLayer|smLayerRoot|smVolume) ) == 0)
         m_selection_mode = smInstance;
 
-    // Keep plate-scoped children selected in ObjectList when canvas object selection is empty.
-    if (GetSelectedItemsCount() == 1 && m_objects_model->IsPlateChild(GetSelection()) && selection.is_empty())
-        return;
+    // Keep plate-scoped items (plate row or any IsPlateChild: modifiers, negative volumes,
+    // support enforcers/blockers, height-range root/ranges, settings) selected in ObjectList
+    // when canvas object selection is empty so canvas->list refreshes never snap back or clear them.
+    if (GetSelectedItemsCount() == 1 && selection.is_empty()) {
+        const wxDataViewItem cur_sel = GetSelection();
+        if (cur_sel.IsOk() && (m_objects_model->IsPlateChild(cur_sel) || (m_objects_model->GetItemType(cur_sel) & itPlate)))
+            return;
+    }
 
     // We doesn't update selection if itSettings | itLayerRoot | itLayer | itSupportIsland Item for the current object/part is selected
     if (GetSelectedItemsCount() == 1 && m_objects_model->GetItemType(GetSelection()) & (itSettings | itLayerRoot | itLayer | itSupportIsland))
@@ -6092,6 +6101,26 @@ void ObjectList::update_selections_on_canvas()
         if (canvas_type != GLCanvas3D::ECanvasType::CanvasPreview)
             wxGetApp().plater()->get_current_canvas3D()->update_gizmos_on_off_state();
         return;
+    }
+
+    // Plate-scoped rows (itPlate and any IsPlateChild: plate modifiers, negative volumes,
+    // support enforcers/blockers, plate height ranges, plate settings) are not ModelObject volumes.
+    // Never feed them through add_to_selection()/remove_volumes() with an empty volume list,
+    // which would create a bogus selection snapshot or bounce selection back to an Assembly.
+    {
+        wxDataViewItemArray cur_sels;
+        GetSelections(cur_sels);
+        const bool plate_scoped_only = !cur_sels.IsEmpty() && std::all_of(cur_sels.begin(), cur_sels.end(), [this](const wxDataViewItem& it) {
+            return it.IsOk() && ((m_objects_model->GetItemType(it) & itPlate) || m_objects_model->IsPlateChild(it));
+        });
+        if (plate_scoped_only) {
+            if (!selection.is_empty())
+                selection.remove_all();
+            if (canvas_type != GLCanvas3D::ECanvasType::CanvasPreview)
+                wxGetApp().plater()->get_current_canvas3D()->update_gizmos_on_off_state();
+            wxGetApp().plater()->canvas3D()->render();
+            return;
+        }
     }
 
     std::vector<unsigned int> volume_idxs;
@@ -7920,6 +7949,28 @@ void ObjectList::add_plate_host_children_to_list(int plate_idx)
     if (!plate->plate_host().layer_config_ranges().empty())
         add_layer_root_item(plate_item);
     Expand(plate_item);
+}
+
+bool ObjectList::select_plate_modifier(int plate_idx, int vol_idx)
+{
+    if (plate_idx < 0 || vol_idx < 0)
+        return false;
+    const wxDataViewItem plate_item = m_objects_model->GetItemByPlateId(plate_idx);
+    if (!plate_item.IsOk())
+        return false;
+
+    wxDataViewItemArray children;
+    m_objects_model->GetChildren(plate_item, children);
+    for (const wxDataViewItem &child : children) {
+        if ((m_objects_model->GetItemType(child) & itVolume) && m_objects_model->GetVolumeIdByItem(child) == vol_idx) {
+            Expand(plate_item);
+            select_item(child);
+            update_selections_on_canvas();
+            ensure_current_item_visible();
+            return true;
+        }
+    }
+    return false;
 }
 
 ModelObject* ObjectList::get_selected_layer_host_object(int* out_plate_idx) const

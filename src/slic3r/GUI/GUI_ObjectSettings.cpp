@@ -227,6 +227,10 @@ bool ObjectSettings::update_settings_list()
     uint32_t selected_support_island_id = 0;
     for (auto item : items) {
         auto type = objects_model->GetItemType(item);
+        if (type == itSettings) {
+            item = objects_model->GetParent(item);
+            type = objects_model->GetItemType(item);
+        }
         if (type != itPlate && type != itObject && type != itVolume && type != itLayerRoot && type != itLayer && type != itSupportIsland) {
             continue;
         }
