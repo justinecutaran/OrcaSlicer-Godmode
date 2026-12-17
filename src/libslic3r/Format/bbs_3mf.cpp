@@ -534,6 +534,7 @@ const std::string LAYER_CONFIG_RANGES_FILE = "Metadata/layer_config_ranges.xml";
 const std::string BRIM_EAR_POINTS_FILE = "Metadata/brim_ear_points.txt";
 const std::string BUTTRESS_LINES_FILE = "Metadata/vertical_buttress_lines.txt";
 const std::string SUPPORT_ISLAND_OVERRIDES_FILE = "Metadata/support_island_overrides.config";
+const std::string PAINTED_SUPPORTS_FILE = "Metadata/painted_supports.config";
 /*const std::string SLA_SUPPORT_POINTS_FILE = "Metadata/Slic3r_PE_sla_support_points.txt";
 const std::string SLA_DRAIN_HOLES_FILE = "Metadata/Slic3r_PE_sla_drain_holes.txt";*/
 const std::string CUSTOM_GCODE_PER_PRINT_Z_FILE = "Metadata/custom_gcode_per_layer.xml";
@@ -1319,6 +1320,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         typedef std::map<int, BrimPoints>             IdToBrimPointsMap;
         typedef std::map<int, VerticalButtressLines>  IdToButtressLinesMap;
         typedef std::map<int, SupportIslandOverrides> IdToSupportIslandOverridesMap;
+        typedef std::map<int, PaintedSupportEntities> IdToPaintedSupportsMap;
         /*typedef std::map<int, std::vector<sla::SupportPoint>> IdToSlaSupportPointsMap;
         typedef std::map<int, std::vector<sla::DrainHole>> IdToSlaDrainHolesMap;*/
         using PathToEmbossShapeFileMap = std::map<std::string, std::shared_ptr<std::string>>;
@@ -1517,6 +1519,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         IdToBrimPointsMap m_brim_ear_points;
         IdToButtressLinesMap m_buttress_lines;
         IdToSupportIslandOverridesMap m_support_island_overrides;
+        IdToPaintedSupportsMap m_painted_supports;
         /*IdToSlaSupportPointsMap m_sla_support_points;
         IdToSlaDrainHolesMap    m_sla_drain_holes;*/
         PathToEmbossShapeFileMap m_path_to_emboss_shape_files;
@@ -1606,6 +1609,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         void _extract_brim_ear_points_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_buttress_lines_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_support_island_overrides_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat, ConfigSubstitutionContext& config_substitutions);
+        void _extract_painted_supports_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
 
         void _extract_custom_gcode_per_print_z_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
         void _extract_filament_sequence_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat);
@@ -1817,6 +1821,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         m_brim_ear_points.clear();
         m_buttress_lines.clear();
         m_support_island_overrides.clear();
+        m_painted_supports.clear();
         //m_sla_support_points.clear();
         m_curr_metadata_name.clear();
         m_curr_characters.clear();
@@ -2340,6 +2345,9 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                 else if (boost::algorithm::iequals(name, SUPPORT_ISLAND_OVERRIDES_FILE)) {
                     _extract_support_island_overrides_from_archive(archive, stat, config_substitutions);
                 }
+                else if (boost::algorithm::iequals(name, PAINTED_SUPPORTS_FILE)) {
+                    _extract_painted_supports_from_archive(archive, stat);
+                }
                 //BBS: disable SLA related files currently
                 /*else if (boost::algorithm::iequals(name, SLA_SUPPORT_POINTS_FILE)) {
                     // extract sla support points file
@@ -2573,6 +2581,10 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             IdToSupportIslandOverridesMap::iterator obj_island_overrides = m_support_island_overrides.find(object.second + 1);
             if (obj_island_overrides != m_support_island_overrides.end())
                 model_object->support_island_overrides = std::move(obj_island_overrides->second);
+
+            IdToPaintedSupportsMap::iterator obj_painted_supports = m_painted_supports.find(object.second + 1);
+            if (obj_painted_supports != m_painted_supports.end())
+                model_object->painted_supports = std::move(obj_painted_supports->second);
 
             // m_sla_support_points are indexed by a 1 based model object index.
             /*IdToSlaSupportPointsMap::iterator obj_sla_support_points = m_sla_support_points.find(object.second + 1);
@@ -3703,6 +3715,47 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
         } catch (const std::exception &ex) {
             BOOST_LOG_TRIVIAL(warning) << "Ignoring malformed " << SUPPORT_ISLAND_OVERRIDES_FILE << ": " << ex.what();
+        }
+    }
+
+    void _BBS_3MF_Importer::_extract_painted_supports_from_archive(mz_zip_archive& archive, const mz_zip_archive_file_stat& stat)
+    {
+        if (stat.m_uncomp_size == 0)
+            return;
+        std::string buffer(size_t(stat.m_uncomp_size), '\0');
+        if (!mz_zip_reader_extract_to_mem(&archive, stat.m_file_index, buffer.data(), buffer.size(), 0)) {
+            add_error("Unable to extract painted supports file from archive");
+            return;
+        }
+        const size_t nl = buffer.find('\n');
+        if (nl == std::string::npos)
+            return;
+        std::string header = buffer.substr(0, nl);
+        if (!header.empty() && header.back() == '\r')
+            header.pop_back();
+        const std::string key("painted_supports_format_version=");
+        if (header.rfind(key, 0) != 0)
+            return;
+        const int version = std::atoi(header.substr(key.size()).c_str());
+        if (version != painted_supports_format_version)
+            return;
+
+        try {
+            const nlohmann::json root = nlohmann::json::parse(buffer.substr(nl + 1));
+            if (!root.is_object() || !root.contains("objects") || !root["objects"].is_array())
+                return;
+            for (const auto &obj_j : root["objects"]) {
+                if (!obj_j.is_object() || !obj_j.contains("object_id") || !obj_j.contains("entities"))
+                    continue;
+                const int object_id = obj_j["object_id"].get<int>();
+                if (object_id <= 0 || m_painted_supports.count(object_id))
+                    continue;
+                PaintedSupportEntities entities = painted_supports_entities_from_json(obj_j["entities"].dump());
+                if (!entities.empty())
+                    m_painted_supports.insert({ object_id, std::move(entities) });
+            }
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(warning) << "Ignoring malformed " << PAINTED_SUPPORTS_FILE << ": " << ex.what();
         }
     }
     /*
@@ -6848,6 +6901,7 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
         bool _add_brim_ear_points_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_buttress_lines_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_support_island_overrides_file_to_archive(mz_zip_archive& archive, Model& model);
+        bool _add_painted_supports_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_support_points_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_sla_drain_holes_file_to_archive(mz_zip_archive& archive, Model& model);
         bool _add_print_config_file_to_archive(mz_zip_archive& archive, const DynamicPrintConfig &config);
@@ -7287,6 +7341,11 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
             }
 
             if (!_add_support_island_overrides_file_to_archive(archive, model)) {
+                close_zip_writer(&archive);
+                return false;
+            }
+
+            if (!_add_painted_supports_file_to_archive(archive, model)) {
                 close_zip_writer(&archive);
                 return false;
             }
@@ -8779,6 +8838,32 @@ void PlateData::parse_filament_info(GCodeProcessorResult *result)
                             + "\n" + root.dump();
             if (!mz_zip_writer_add_mem(&archive, SUPPORT_ISLAND_OVERRIDES_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
                 add_error("Unable to add support island overrides file to archive");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool _BBS_3MF_Exporter::_add_painted_supports_file_to_archive(mz_zip_archive& archive, Model& model)
+    {
+        nlohmann::json objects_j = nlohmann::json::array();
+        int count = 0;
+        for (const ModelObject *object : model.objects) {
+            ++count;
+            if (!object || object->painted_supports.empty())
+                continue;
+            objects_j.push_back({
+                { "object_id", count },
+                { "entities", nlohmann::json::parse(painted_supports_entities_to_json(object->painted_supports)) }
+            });
+        }
+        if (!objects_j.empty()) {
+            nlohmann::json root = { { "objects", std::move(objects_j) } };
+            std::string out = std::string("painted_supports_format_version=")
+                            + std::to_string(painted_supports_format_version)
+                            + "\n" + root.dump();
+            if (!mz_zip_writer_add_mem(&archive, PAINTED_SUPPORTS_FILE.c_str(), (const void*)out.data(), out.length(), MZ_DEFAULT_COMPRESSION)) {
+                add_error("Unable to add painted supports file to archive");
                 return false;
             }
         }

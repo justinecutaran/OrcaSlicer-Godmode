@@ -1,6 +1,8 @@
 #include "GLGizmoFdmSupports.hpp"
 
 #include "libslic3r/Model.hpp"
+#include "libslic3r/PaintedSupport.hpp"
+#include "libslic3r/Support/CustomPaintedSupport.hpp"
 //BBS
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Thread.hpp"
@@ -92,6 +94,9 @@ void GLGizmoFdmSupports::on_shutdown()
 
     m_highlight_by_angle_threshold_deg = 0.f;
     m_paint_mesh_caches.clear();
+    m_custom_preview_models.clear();
+    m_active_stroke_preview_valid = false;
+    m_stroke_active = false;
     clear_custom_tool_hover();
     m_parent.use_slope(false);
     m_parent.toggle_model_objects_visibility(true);
@@ -178,6 +183,15 @@ bool GLGizmoFdmSupports::on_init()
         {ctrl + _L("Mouse wheel"), _L("Edge strip width / Corner radius")}
     };
 
+    m_shortcuts_line_stroke = {
+        {_L("Left mouse drag"), _L("Draw custom support line on surface")},
+        {_L("Right mouse button"), _L("Remove nearest custom support")},
+        {shift + _L("Left mouse button"), _L("Remove nearest custom support")}
+    };
+
+    m_normal_zone_defaults.style = "default";
+    m_tree_zone_defaults.style   = "tree_organic";
+
     m_print_instance = PrintInstance();
     return true;
 }
@@ -202,6 +216,7 @@ void GLGizmoFdmSupports::render_painter_gizmo()
     m_c->instances_hider()->render_cut();
     render_cursor();
     render_edge_corner_hover_preview();
+    render_custom_painted_previews();
 
     glsafe(::glDisable(GL_BLEND));
 }
@@ -300,15 +315,74 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
 
     float drag_pos_times     = 0.7;
 
+    // Unified Typed Support Painting: Support Type selector bar
+    {
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(_L("Support type"));
+        auto mode_chip = [&](const wxString &label, PaintSupportMode mode, const wxString &tip, bool same_line) {
+            if (same_line)
+                ImGui::SameLine();
+            const bool active = (m_paint_support_mode == mode);
+            ImGui::PushStyleColor(ImGuiCol_Button, active ? ImVec4(0.16f, 0.45f, 0.90f, 0.55f) : ImVec4(0.4f, 0.4f, 0.4f, 0.15f));
+            ImGui::PushStyleColor(ImGuiCol_Border, active ? ImVec4(0.23f, 0.51f, 0.96f, 1.0f) : ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, active ? 1.5f : 0.0f);
+            if (m_imgui->button(label)) {
+                m_paint_support_mode = mode;
+                m_selected_entity_id = 0;
+                // Pick the most natural geometry input tool for custom parametric types.
+                if ((mode == PaintSupportMode::SolidLineWall || mode == PaintSupportMode::TriangularFin) &&
+                    m_current_tool != k_tool_line_stroke && m_current_tool != k_tool_face_select && m_current_tool != k_tool_edge_select) {
+                    m_current_tool = k_tool_line_stroke;
+                } else if (mode == PaintSupportMode::WallGusset &&
+                           m_current_tool != k_tool_face_select && m_current_tool != k_tool_edge_select && m_current_tool != k_tool_line_stroke) {
+                    m_current_tool = k_tool_face_select;
+                } else if ((mode == PaintSupportMode::Normal || mode == PaintSupportMode::Tree) &&
+                           m_current_tool == k_tool_line_stroke) {
+                    m_current_tool = k_tool_face_select;
+                }
+                clear_custom_tool_hover();
+            }
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+            if (ImGui::IsItemHovered())
+                m_imgui->tooltip(tip, max_tooltip_width);
+        };
+        // Row 1: Auto | Normal | Tree | Vertical
+        mode_chip(_L("Auto"), PaintSupportMode::Auto, _L("Standard support enforcer / blocker painting using the object's global support settings."), false);
+        mode_chip(_L("Normal"), PaintSupportMode::Normal, _L("Paint a localized Normal support zone (Grid / Snug) that runs alongside other support types on the same part."), true);
+        mode_chip(_L("Tree"), PaintSupportMode::Tree, _L("Paint a localized Tree support zone (Organic / Slim / Strong / Hybrid) on the same part."), true);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.15f, 0.58f, 0.78f, 0.25f));
+        if (m_imgui->button(_L("Vertical"))) {
+            ImGui::PopStyleColor();
+            GizmoImguiEnd();
+            ImGui::PopStyleVar(1);
+            ImGuiWrapper::pop_toolbar_style();
+            m_parent.get_gizmos_manager().open_gizmo(GLGizmosManager::EType::VerticalSupport);
+            return;
+        }
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            m_imgui->tooltip(_L("Switch to Vertical Support Buttress placement along tall thin walls."), max_tooltip_width);
+
+        // Row 2: Solid Line | Triangular Fin | Wall Gusset
+        mode_chip(_L("Solid Line"), PaintSupportMode::SolidLineWall, _L("Single-pass or multi-line solid wall under overhangs (freehand line, edge snap, or face perimeter / centerline)."), false);
+        mode_chip(_L("Triangular Fin"), PaintSupportMode::TriangularFin, _L("1-6 splayed triangular support legs (Finned or Continuous) for narrow overhangs."), true);
+        mode_chip(_L("Wall Gusset"), PaintSupportMode::WallGusset, _L("Periodic triangular gusset brackets along a vertical wall under a top overhang lip."), true);
+
+        ImGui::Separator();
+    }
+
     ImGui::AlignTextToFramePadding();
     m_imgui->text(m_desc.at("tool_type"));
-    std::array<wchar_t, 6> tool_ids = {
+    std::array<wchar_t, 7> tool_ids = {
         ImGui::CircleButtonIcon,
         ImGui::SphereButtonIcon,
         ImGui::FillButtonIcon,
         ImGui::GapFillIcon,
         k_tool_face_select,
-        k_tool_edge_select
+        k_tool_edge_select,
+        k_tool_line_stroke
     };
     std::array<wchar_t, 4> icons;
     if (m_is_dark_mode)
@@ -316,13 +390,14 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     else
         icons = { ImGui::CircleButtonIcon, ImGui::SphereButtonIcon, ImGui::FillButtonIcon, ImGui::GapFillIcon };
 
-    std::array<wxString, 6> tool_tips = {
+    std::array<wxString, 7> tool_tips = {
         _L("Circle"),
         _L("Sphere"),
         _L("Fill"),
         _L("Gap Fill"),
         _L("Underside / Face Select"),
-        _L("Corner / Edge Select")
+        _L("Corner / Edge Select"),
+        _L("Line Stroke (Custom Support)")
     };
     for (int i = 0; i < int(tool_ids.size()); i++) {
         if (i != 0) ImGui::SameLine((empty_button_width + m_imgui->scaled(1.75f)) * i + m_imgui->scaled(1.3f));
@@ -343,7 +418,9 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
             btn_clicked = m_imgui->glyph_button(icons[i], ImVec2(16.f * scale, 16.f * scale)); // ORCA glyph_button for fixing unequal paddings
         } else {
             const ImVec2 btn_sz(24.f * scale, 24.f * scale);
-            const char *btn_id = (tool_ids[i] == k_tool_face_select) ? "##s11_face_select_btn" : "##s11_edge_select_btn";
+            const char *btn_id = (tool_ids[i] == k_tool_face_select)
+                ? "##s11_face_select_btn"
+                : (tool_ids[i] == k_tool_edge_select ? "##s11_edge_select_btn" : "##custom_line_stroke_btn");
             btn_clicked = ImGui::Button(btn_id, btn_sz);
             const ImVec2 p0 = ImGui::GetItemRectMin();
             const ImVec2 p1 = ImGui::GetItemRectMax();
@@ -352,6 +429,7 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const ImU32 fg = m_is_dark_mode ? IM_COL32(235, 240, 245, 255) : IM_COL32(45, 52, 60, 255);
             const ImU32 accent = IM_COL32(0, 174, 155, 255);
+            const ImU32 blue_accent = IM_COL32(59, 130, 246, 255);
             if (tool_ids[i] == k_tool_face_select) {
                 // Crisp underside plane diamond + downward indicator arrow
                 const ImVec2 pts[4] = {
@@ -363,7 +441,7 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
                 dl->AddConvexPolyFilled(pts, 4, IM_COL32(0, 174, 155, 110));
                 dl->AddPolyline(pts, 4, is_active ? accent : fg, ImDrawFlags_Closed, 1.5f * scale);
                 dl->AddLine(ImVec2(c.x, c.y + r * 0.45f), ImVec2(c.x, c.y + r * 0.95f), is_active ? accent : fg, 1.5f * scale);
-            } else {
+            } else if (tool_ids[i] == k_tool_edge_select) {
                 // Crisp angled crease edge chain with glowing corner vertices
                 const ImVec2 e0(c.x - r * 0.9f, c.y + r * 0.55f);
                 const ImVec2 e1(c.x, c.y - r * 0.55f);
@@ -373,6 +451,16 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
                 dl->AddCircleFilled(e0, 2.2f * scale, accent);
                 dl->AddCircleFilled(e1, 2.5f * scale, accent);
                 dl->AddCircleFilled(e2, 2.2f * scale, accent);
+            } else {
+                // Freehand support wall stroke: curved top line + vertical support curtain lines
+                const ImVec2 l0(c.x - r * 0.85f, c.y - r * 0.35f);
+                const ImVec2 l1(c.x,             c.y - r * 0.65f);
+                const ImVec2 l2(c.x + r * 0.85f, c.y - r * 0.25f);
+                dl->AddLine(l0, ImVec2(l0.x, c.y + r * 0.80f), IM_COL32(59, 130, 246, 175), 1.4f * scale);
+                dl->AddLine(l1, ImVec2(l1.x, c.y + r * 0.80f), IM_COL32(59, 130, 246, 175), 1.4f * scale);
+                dl->AddLine(l2, ImVec2(l2.x, c.y + r * 0.80f), IM_COL32(59, 130, 246, 175), 1.4f * scale);
+                dl->AddLine(l0, l1, is_active ? blue_accent : fg, 2.2f * scale);
+                dl->AddLine(l1, l2, is_active ? blue_accent : fg, 2.2f * scale);
             }
         }
 
@@ -596,9 +684,18 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
         ImGui::SameLine(drag_left_width + sliders_left_width);
         ImGui::PushItemWidth(1.5 * slider_icon_width);
         ImGui::BBLDragFloat("##s11_corner_radius_input", &m_corner_paint_radius_mm, 0.1f, 0.3f, 10.0f, "%.2f");
+    } else if (m_current_tool == k_tool_line_stroke) {
+        m_tool_type   = ToolType::LINE_STROKE;
+        m_cursor_type = TriangleSelector::CursorType::POINTER;
+        m_imgui->text(_L("Drag along any surface to draw a custom support line. Right-click or Shift+Click removes nearest."));
     }
 
-    if (m_current_tool != ImGui::GapFillIcon && m_current_tool != k_tool_face_select) {
+    if (m_paint_support_mode != PaintSupportMode::Auto || m_c->selection_info()->model_object()->has_painted_supports()) {
+        ImGui::Separator();
+        render_typed_support_controls(sliders_left_width, sliders_width, drag_left_width, slider_icon_width, max_tooltip_width);
+    }
+
+    if (m_current_tool != ImGui::GapFillIcon && m_current_tool != k_tool_face_select && m_current_tool != k_tool_line_stroke) {
         m_imgui->bbl_checkbox(m_desc["on_overhangs_only"], m_paint_on_overhangs_only);
         if (ImGui::IsItemHovered())
             m_imgui->tooltip(format_wxstr(_L("Allows painting only on facets selected by: \"%1%\""), m_desc["highlight_by_angle"]),
@@ -650,7 +747,8 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
     render_tooltip_button(x, y);
 
     ImGui::SameLine();
-    m_imgui->disabled_begin(m_c->selection_info()->model_object()->is_fdm_support_painted() == false);
+    ModelObject *erase_mo = m_c->selection_info()->model_object();
+    m_imgui->disabled_begin(erase_mo->is_fdm_support_painted() == false && !erase_mo->has_painted_supports());
     if (m_imgui->button(m_desc.at("remove_all"))) {
         Plater::TakeSnapshot snapshot(wxGetApp().plater(), "Reset selection", UndoRedo::SnapshotType::GizmoAction);
         ModelObject *        mo  = m_c->selection_info()->model_object();
@@ -661,6 +759,8 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
                 m_triangle_selectors[idx]->reset();
                 m_triangle_selectors[idx]->request_update_render_data(true);
             }
+        m_pending_clear_custom = true;
+        m_selected_entity_id   = 0;
 
         update_model_object();
         m_parent.set_as_dirty();
@@ -706,6 +806,8 @@ void GLGizmoFdmSupports::render_tooltip_button(float x, float y) {
                 return m_shortcuts_face_select;
             case k_tool_edge_select:
                 return m_shortcuts_edge_select;
+            case k_tool_line_stroke:
+                return m_shortcuts_line_stroke;
             default:
                 return {};
         }
@@ -866,6 +968,121 @@ void GLGizmoFdmSupports::clear_custom_tool_hover()
     m_edge_hover_pick    = {};
     m_edge_hover_mesh_id = -1;
     m_edge_hover_loop    = false;
+    m_line_hover_valid   = false;
+}
+
+const ModelVolume *GLGizmoFdmSupports::get_model_part_volume_by_mesh_idx(int mesh_idx) const
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo || mesh_idx < 0)
+        return nullptr;
+    int idx = -1;
+    for (const ModelVolume *mv : mo->volumes) {
+        if (!mv->is_model_part())
+            continue;
+        ++idx;
+        if (idx == mesh_idx)
+            return mv;
+    }
+    return nullptr;
+}
+
+double GLGizmoFdmSupports::get_active_layer_height_mm() const
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (mo && mo->config.has("layer_height"))
+        return std::max(0.02, mo->config.opt_float("layer_height"));
+    if (wxGetApp().preset_bundle != nullptr) {
+        const DynamicPrintConfig &glb = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        if (glb.has("layer_height"))
+            return std::max(0.02, glb.opt_float("layer_height"));
+    }
+    return 0.2;
+}
+
+double GLGizmoFdmSupports::get_active_first_layer_height_mm() const
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (mo && mo->config.has("initial_layer_print_height"))
+        return std::max(0.05, mo->config.opt_float("initial_layer_print_height"));
+    if (wxGetApp().preset_bundle != nullptr) {
+        const DynamicPrintConfig &glb = wxGetApp().preset_bundle->prints.get_edited_preset().config;
+        if (glb.has("initial_layer_print_height"))
+            return std::max(0.05, glb.opt_float("initial_layer_print_height"));
+    }
+    return 0.2;
+}
+
+double GLGizmoFdmSupports::get_active_nozzle_diameter_mm() const
+{
+    if (wxGetApp().preset_bundle != nullptr) {
+        const DynamicPrintConfig &pcfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+        if (const auto *opt = pcfg.option<ConfigOptionFloats>("nozzle_diameter")) {
+            if (!opt->values.empty() && opt->values.front() > 0.05)
+                return opt->values.front();
+        }
+    }
+    return 0.4;
+}
+
+PaintedSupportEntity GLGizmoFdmSupports::build_entity_template(PaintedSupportKind kind) const
+{
+    PaintedSupportEntity e;
+    e.kind         = kind;
+    e.solid_wall   = m_solid_wall_defaults;
+    e.tri_fin      = m_tri_fin_defaults;
+    e.wall_gusset  = m_wall_gusset_defaults;
+    e.zone_params  = (kind == PaintedSupportKind::Tree) ? m_tree_zone_defaults : m_normal_zone_defaults;
+    return e;
+}
+
+uint32_t GLGizmoFdmSupports::find_nearest_painted_support(const Vec3f &pos_obj, float max_dist_mm) const
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo || mo->painted_supports.empty())
+        return 0;
+    uint32_t best_id = 0;
+    float    best_d2 = max_dist_mm * max_dist_mm;
+    for (const PaintedSupportEntity &e : mo->painted_supports) {
+        for (const PaintedSupportPolyline &pl : e.polylines) {
+            for (const PaintedSupportSample &s : pl.samples) {
+                const float d2 = (s.pos_obj - pos_obj).squaredNorm();
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_id = e.id;
+                }
+            }
+        }
+        for (const Vec3f &rp : e.region_points_obj) {
+            const float d2 = (rp - pos_obj).squaredNorm();
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_id = e.id;
+            }
+        }
+    }
+    return best_id;
+}
+
+void GLGizmoFdmSupports::invalidate_custom_preview_cache()
+{
+    m_custom_preview_dirty = true;
+}
+
+void GLGizmoFdmSupports::notify_painted_supports_changed(const std::string &snapshot_name)
+{
+    ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo)
+        return;
+    invalidate_custom_preview_cache();
+    m_parent.post_event(SimpleEvent(EVT_GLCANVAS_SCHEDULE_BACKGROUND_PROCESS));
+    if (Plater *plater = wxGetApp().plater()) {
+        if (LivePreviewService *lp = plater->live_preview())
+            lp->on_model_changed(to_tier_mask(LivePreviewTier::Supports));
+    }
+    invalid_support_volumes(true);
+    m_parent.set_as_dirty();
+    (void)snapshot_name;
 }
 
 bool GLGizmoFdmSupports::on_custom_tool_hover(
@@ -879,15 +1096,22 @@ bool GLGizmoFdmSupports::on_custom_tool_hover(
         return false;
 
     const Vec3f up_dir = get_tilt_up_direction();
+    if (m_tool_type == ToolType::LINE_STROKE) {
+        m_line_hover_valid = true;
+        m_line_hover_world = (trafo_matrix * hit.mesh_hit.cast<double>()).cast<float>();
+        return true;
+    }
+
     if (m_tool_type == ToolType::FACE_SELECT) {
         clear_custom_tool_hover();
+        const bool undersides_only = (m_paint_support_mode == PaintSupportMode::WallGusset) ? false : m_face_undersides_only;
         const std::vector<int> facets = select_face_patch(
             m_paint_mesh_caches[hit.mesh_idx],
             int(hit.facet_idx),
             trafo_no_translate,
             up_dir,
             m_face_coplanar_angle_deg,
-            m_face_undersides_only,
+            undersides_only,
             m_face_overhang_angle_deg);
         m_triangle_selectors[hit.mesh_idx]->seed_fill_select_facets(facets);
         return !facets.empty();
@@ -926,24 +1150,159 @@ bool GLGizmoFdmSupports::on_custom_tool_click(
     if (hit.mesh_idx < 0 || hit.mesh_idx >= int(m_paint_mesh_caches.size()) || hit.mesh_idx >= int(m_triangle_selectors.size()))
         return false;
 
+    const ModelVolume *mv = get_model_part_volume_by_mesh_idx(hit.mesh_idx);
+    const Transform3d  vol_to_obj = mv ? mv->get_matrix() : Transform3d::Identity();
+    const Eigen::Matrix3d vol_n_mat = vol_to_obj.linear().inverse().transpose();
+    const Vec3f        hit_obj = (vol_to_obj * hit.mesh_hit.cast<double>()).cast<float>();
+
+    auto active_kind_from_mode = [this]() -> PaintedSupportKind {
+        switch (m_paint_support_mode) {
+        case PaintSupportMode::Normal:        return PaintedSupportKind::Normal;
+        case PaintSupportMode::Tree:          return PaintedSupportKind::Tree;
+        case PaintSupportMode::TriangularFin: return PaintedSupportKind::TriangularFin;
+        case PaintSupportMode::WallGusset:    return PaintedSupportKind::WallGusset;
+        case PaintSupportMode::SolidLineWall:
+        case PaintSupportMode::Auto:
+        default:                              return PaintedSupportKind::SolidLineWall;
+        }
+    };
+
     const Vec3f up_dir = get_tilt_up_direction();
+
+    if (m_tool_type == ToolType::LINE_STROKE) {
+        if (new_state != EnforcerBlockerType::ENFORCER) {
+            const uint32_t nearest = find_nearest_painted_support(hit_obj, 5.0f);
+            if (nearest != 0) {
+                m_pending_remove_id = nearest;
+                if (m_selected_entity_id == nearest)
+                    m_selected_entity_id = 0;
+                return true;
+            }
+            return false;
+        }
+
+        // Start a new surface-snapped freehand line stroke.
+        m_stroke_active               = true;
+        m_stroke_mesh_idx             = hit.mesh_idx;
+        m_active_stroke_poly          = PaintedSupportPolyline{};
+        m_active_stroke_preview_valid = false;
+        const indexed_triangle_set &its = mv->mesh().its;
+        Vec3f n_obj = Vec3f::UnitZ();
+        if (hit.facet_idx < its.indices.size()) {
+            const Vec3f n_vol = its_face_normal(its, its.indices[hit.facet_idx]);
+            Vec3d nd = vol_n_mat * n_vol.cast<double>();
+            if (nd.squaredNorm() > 1e-12)
+                n_obj = nd.normalized().cast<float>();
+        }
+        m_active_stroke_poly.samples.push_back({ hit_obj, n_obj });
+        return true;
+    }
+
     if (m_tool_type == ToolType::FACE_SELECT) {
+        // Erase nearest custom support on Shift+Click / Right-Click when in custom support mode.
+        if (m_paint_support_mode != PaintSupportMode::Auto && new_state != EnforcerBlockerType::ENFORCER) {
+            const uint32_t nearest = find_nearest_painted_support(hit_obj, 6.0f);
+            if (nearest != 0) {
+                m_pending_remove_id = nearest;
+                if (m_selected_entity_id == nearest)
+                    m_selected_entity_id = 0;
+                return true;
+            }
+        }
+
+        const bool undersides_only = (m_paint_support_mode == PaintSupportMode::WallGusset) ? false : m_face_undersides_only;
         const std::vector<int> facets = select_face_patch(
             m_paint_mesh_caches[hit.mesh_idx],
             int(hit.facet_idx),
             trafo_no_translate,
             up_dir,
             m_face_coplanar_angle_deg,
-            m_face_undersides_only,
+            undersides_only,
             m_face_overhang_angle_deg);
         if (facets.empty())
             return false;
-        paint_face_patch_into_selector(*m_triangle_selectors[hit.mesh_idx], facets, new_state);
-        m_triangle_selectors[hit.mesh_idx]->seed_fill_select_facets(facets);
-        return true;
+
+        if (m_paint_support_mode == PaintSupportMode::Auto || new_state != EnforcerBlockerType::ENFORCER) {
+            paint_face_patch_into_selector(*m_triangle_selectors[hit.mesh_idx], facets, new_state);
+            m_triangle_selectors[hit.mesh_idx]->seed_fill_select_facets(facets);
+            return true;
+        }
+
+        // Transform volume mesh into ModelObject-local coordinates for geometric extraction.
+        indexed_triangle_set obj_its = mv->mesh().its;
+        for (Vec3f &v : obj_its.vertices)
+            v = (vol_to_obj * v.cast<double>()).cast<float>();
+
+        const Selection &selection = m_parent.get_selection();
+        const ModelObject *mo = m_c->selection_info()->model_object();
+        const Transform3d inst_trafo = (mo && !mo->instances.empty())
+            ? mo->instances[selection.get_instance_idx()]->get_matrix()
+            : Transform3d::Identity();
+
+        if (m_paint_support_mode == PaintSupportMode::SolidLineWall ||
+            m_paint_support_mode == PaintSupportMode::TriangularFin) {
+            PaintedSupportEntity entity = build_entity_template(active_kind_from_mode());
+            const FaceProjectionMode proj_mode = entity.solid_wall.face_projection_mode;
+            const FacePerimeterMergeMode merge_mode = entity.solid_wall.face_perimeter_merge_mode;
+            const Transform3d inst_rot(inst_trafo.linear());
+            const double lw = (entity.solid_wall.line_width_mm > 0.05f)
+                ? double(entity.solid_wall.line_width_mm)
+                : (get_active_nozzle_diameter_mm() * 1.05);
+            entity.polylines = extract_face_patch_polylines(
+                mv->mesh().its, { facets }, vol_to_obj, inst_rot, proj_mode, merge_mode, lw);
+            if (entity.polylines.empty())
+                return false;
+            m_pending_add_entity = std::move(entity);
+            return true;
+        }
+
+        if (m_paint_support_mode == PaintSupportMode::WallGusset) {
+            PaintedSupportEntity entity = build_entity_template(PaintedSupportKind::WallGusset);
+            const Transform3d inst_rot(inst_trafo.linear());
+            WallGussetFaceExtract span = extract_wall_gusset_span_from_face(mv->mesh().its, facets, vol_to_obj, inst_rot);
+            if (!span.valid || span.top_spans.empty())
+                return false;
+            entity.polylines         = std::move(span.top_spans);
+            entity.wall_bottom_z_obj = span.wall_bottom_z_obj;
+            entity.auto_lip_reach_mm = span.auto_lip_reach_mm;
+            m_pending_add_entity     = std::move(entity);
+            return true;
+        }
+
+        if (m_paint_support_mode == PaintSupportMode::Normal ||
+            m_paint_support_mode == PaintSupportMode::Tree) {
+            PaintedSupportEntity entity = build_entity_template(active_kind_from_mode());
+            for (int fi : facets) {
+                if (fi < 0 || fi >= int(obj_its.indices.size()))
+                    continue;
+                const stl_triangle_vertex_indices &tri = obj_its.indices[fi];
+                for (int k = 0; k < 3; ++k) {
+                    const Vec3f &v = obj_its.vertices[tri[k]];
+                    entity.region_points_obj.push_back(v);
+                    entity.region_bbox_obj.merge(v.cast<double>());
+                }
+            }
+            if (entity.region_points_obj.empty())
+                return false;
+            paint_face_patch_into_selector(*m_triangle_selectors[hit.mesh_idx], facets, new_state);
+            m_pending_add_entity = std::move(entity);
+            return true;
+        }
+
+        return false;
     }
 
     if (m_tool_type == ToolType::EDGE_SELECT) {
+        if (m_paint_support_mode != PaintSupportMode::Auto && new_state != EnforcerBlockerType::ENFORCER) {
+            const uint32_t nearest = find_nearest_painted_support(hit_obj, 5.0f);
+            if (nearest != 0) {
+                m_pending_remove_id = nearest;
+                if (m_selected_entity_id == nearest)
+                    m_selected_entity_id = 0;
+                return true;
+            }
+        }
+
         EdgeCornerPickParams params;
         params.mode                   = m_edge_corner_mode;
         params.search_radius_mm       = std::max(3.5f, 3.0f * std::max(m_edge_paint_width_mm, m_corner_paint_radius_mm));
@@ -958,6 +1317,29 @@ bool GLGizmoFdmSupports::on_custom_tool_click(
             m_paint_mesh_caches[hit.mesh_idx], hit.mesh_hit, int(hit.facet_idx), trafo_matrix, up_dir, params);
         if (!pick.valid())
             return false;
+
+        if (m_paint_support_mode != PaintSupportMode::Auto && new_state == EnforcerBlockerType::ENFORCER &&
+            pick.preview_polyline.size() >= 2) {
+            PaintedSupportEntity entity = build_entity_template(active_kind_from_mode());
+            PaintedSupportPolyline pl;
+            pl.closed = (pick.preview_polyline.size() >= 3 &&
+                         (pick.preview_polyline.front() - pick.preview_polyline.back()).norm() < 0.05f);
+            for (const Vec3f &vp : pick.preview_polyline) {
+                const Vec3f po = (vol_to_obj * vp.cast<double>()).cast<float>();
+                pl.samples.push_back({ po, Vec3f::UnitZ() });
+                entity.region_points_obj.push_back(po);
+                entity.region_bbox_obj.merge(po.cast<double>());
+            }
+            if (pl.closed && pl.samples.size() >= 2)
+                pl.samples.pop_back();
+            entity.polylines.push_back(std::move(pl));
+            m_pending_add_entity = std::move(entity);
+            m_edge_hover_pick    = pick;
+            m_edge_hover_trafo   = trafo_matrix;
+            m_edge_hover_mesh_id = hit.mesh_idx;
+            m_edge_hover_loop    = alt_down;
+            return true;
+        }
 
         const TriangleSelector::ClippingPlane clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
         const float ovh_limit = m_paint_on_overhangs_only ? get_highlight_angle_limit_deg() : 0.0f;
@@ -998,6 +1380,88 @@ bool GLGizmoFdmSupports::on_custom_tool_click(
     }
 
     return false;
+}
+
+bool GLGizmoFdmSupports::on_custom_tool_drag(
+    const ProjectedMousePosition &hit,
+    const Transform3d            & /*trafo_matrix*/,
+    const Transform3d            & /*trafo_no_translate*/,
+    EnforcerBlockerType           new_state,
+    bool                          /*alt_down*/)
+{
+    if (m_tool_type != ToolType::LINE_STROKE || !m_stroke_active || new_state != EnforcerBlockerType::ENFORCER)
+        return false;
+    const ModelVolume *mv = get_model_part_volume_by_mesh_idx(hit.mesh_idx);
+    if (!mv)
+        return false;
+    const Transform3d vol_to_obj = mv->get_matrix();
+    const Vec3f       hit_obj    = (vol_to_obj * hit.mesh_hit.cast<double>()).cast<float>();
+
+    if (!m_active_stroke_poly.samples.empty() &&
+        (m_active_stroke_poly.samples.back().pos_obj - hit_obj).norm() < 0.35f) {
+        return false;
+    }
+
+    Vec3f n_obj = Vec3f::UnitZ();
+    const indexed_triangle_set &its = mv->mesh().its;
+    if (hit.facet_idx < its.indices.size()) {
+        const Eigen::Matrix3d vol_n_mat = vol_to_obj.linear().inverse().transpose();
+        const Vec3f n_vol = its_face_normal(its, its.indices[hit.facet_idx]);
+        Vec3d nd = vol_n_mat * n_vol.cast<double>();
+        if (nd.squaredNorm() > 1e-12)
+            n_obj = nd.normalized().cast<float>();
+    }
+    m_active_stroke_poly.samples.push_back({ hit_obj, n_obj });
+
+    // Rebuild live translucent blue 3D preview mesh for the active stroke.
+    const Selection &selection = m_parent.get_selection();
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (mo && !mo->instances.empty() && m_active_stroke_poly.samples.size() >= 2) {
+        const PaintedSupportKind kind =
+            (m_paint_support_mode == PaintSupportMode::TriangularFin) ? PaintedSupportKind::TriangularFin :
+            (m_paint_support_mode == PaintSupportMode::WallGusset)    ? PaintedSupportKind::WallGusset :
+                                                                        PaintedSupportKind::SolidLineWall;
+        PaintedSupportEntity preview_ent = build_entity_template(kind);
+        preview_ent.polylines.push_back(m_active_stroke_poly);
+        const Transform3d inst_trafo = mo->instances[selection.get_instance_idx()]->get_matrix();
+        indexed_triangle_set preview_its = FFFSupport::build_painted_support_preview_mesh(
+            preview_ent, inst_trafo, 0.0, get_active_nozzle_diameter_mm());
+        if (!preview_its.indices.empty()) {
+            m_active_stroke_preview_model.reset();
+            m_active_stroke_preview_model.init_from(preview_its);
+            m_active_stroke_preview_model.set_color(ColorRGBA(0.35f, 0.78f, 1.0f, 0.65f));
+            m_active_stroke_preview_valid = true;
+        }
+    }
+    m_parent.set_as_dirty();
+    return true;
+}
+
+void GLGizmoFdmSupports::on_custom_tool_release()
+{
+    if (!m_stroke_active)
+        return;
+    m_stroke_active = false;
+    m_active_stroke_preview_valid = false;
+    if (m_active_stroke_poly.samples.size() < 2) {
+        m_active_stroke_poly.samples.clear();
+        return;
+    }
+
+    const PaintedSupportKind kind =
+        (m_paint_support_mode == PaintSupportMode::Normal)        ? PaintedSupportKind::Normal :
+        (m_paint_support_mode == PaintSupportMode::Tree)          ? PaintedSupportKind::Tree :
+        (m_paint_support_mode == PaintSupportMode::TriangularFin) ? PaintedSupportKind::TriangularFin :
+        (m_paint_support_mode == PaintSupportMode::WallGusset)    ? PaintedSupportKind::WallGusset :
+                                                                    PaintedSupportKind::SolidLineWall;
+    PaintedSupportEntity entity = build_entity_template(kind);
+    for (const PaintedSupportSample &s : m_active_stroke_poly.samples) {
+        entity.region_points_obj.push_back(s.pos_obj);
+        entity.region_bbox_obj.merge(s.pos_obj.cast<double>());
+    }
+    entity.polylines.push_back(std::move(m_active_stroke_poly));
+    m_active_stroke_poly.samples.clear();
+    m_pending_add_entity = std::move(entity);
 }
 
 bool GLGizmoFdmSupports::on_custom_tool_wheel(bool wheel_down)
@@ -1080,6 +1544,347 @@ void GLGizmoFdmSupports::render_edge_corner_hover_preview()
     glsafe(::glEnable(GL_DEPTH_TEST));
 }
 
+void GLGizmoFdmSupports::rebuild_custom_preview_cache()
+{
+    m_custom_preview_models.clear();
+    m_custom_preview_dirty = false;
+
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo || mo->painted_supports.empty() || mo->instances.empty())
+        return;
+
+    const Selection &selection = m_parent.get_selection();
+    const int inst_idx = std::clamp(selection.get_instance_idx(), 0, int(mo->instances.size()) - 1);
+    const Transform3d inst_trafo = mo->instances[inst_idx]->get_matrix();
+    const double nozzle_mm = get_active_nozzle_diameter_mm();
+
+    m_custom_preview_models.reserve(mo->painted_supports.size());
+    for (const PaintedSupportEntity &ent : mo->painted_supports) {
+        CustomPreviewEntry entry;
+        entry.id = ent.id;
+        indexed_triangle_set its = FFFSupport::build_painted_support_preview_mesh(ent, inst_trafo, 0.0, nozzle_mm);
+        if (!its.indices.empty()) {
+            entry.model.init_from(its);
+            entry.has_mesh = true;
+        }
+        m_custom_preview_models.emplace_back(std::move(entry));
+    }
+}
+
+void GLGizmoFdmSupports::render_custom_painted_previews()
+{
+    const ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo)
+        return;
+    if (m_custom_preview_dirty)
+        rebuild_custom_preview_cache();
+
+    const Camera      &camera   = wxGetApp().plater()->get_camera();
+    const Transform3d &view_mat = camera.get_view_matrix();
+    const Transform3d &proj_mat = camera.get_projection_matrix();
+
+    if (GLShaderProgram *shader = wxGetApp().get_shader("gouraud_light")) {
+        shader->start_using();
+        shader->set_uniform("view_model_matrix", view_mat);
+        shader->set_uniform("projection_matrix", proj_mat);
+        const Matrix3d view_normal_matrix = view_mat.matrix().block(0, 0, 3, 3).inverse().transpose();
+        shader->set_uniform("view_normal_matrix", view_normal_matrix);
+
+        for (CustomPreviewEntry &entry : m_custom_preview_models) {
+            if (!entry.has_mesh)
+                continue;
+            const bool is_sel = (entry.id == m_selected_entity_id);
+            entry.model.set_color(is_sel
+                ? ColorRGBA(0.15f, 0.85f, 1.00f, 0.72f)
+                : ColorRGBA(0.23f, 0.51f, 0.96f, 0.55f));
+            entry.model.render();
+        }
+        if (m_active_stroke_preview_valid)
+            m_active_stroke_preview_model.render();
+
+        // Hover dot for Line Stroke tool
+        if (m_tool_type == ToolType::LINE_STROKE && m_line_hover_valid) {
+            GLModel dot;
+            dot.init_from(smooth_sphere(12, 0.65f));
+            dot.set_color(ColorRGBA(0.23f, 0.65f, 1.0f, 0.90f));
+            const Transform3d mv = view_mat * Geometry::translation_transform(m_line_hover_world.cast<double>());
+            shader->set_uniform("view_model_matrix", mv);
+            const Matrix3d vn = mv.matrix().block(0, 0, 3, 3).inverse().transpose();
+            shader->set_uniform("view_normal_matrix", vn);
+            dot.render();
+        }
+
+        shader->stop_using();
+    }
+}
+
+void GLGizmoFdmSupports::render_typed_support_controls(
+    float sliders_left_width,
+    float sliders_width,
+    float drag_left_width,
+    float slider_icon_width,
+    float max_tooltip_width)
+{
+    ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo)
+        return;
+
+    // Resolve whether we are editing a selected placed entity or default parameters for the active mode.
+    PaintedSupportEntity *sel_ent = nullptr;
+    if (m_selected_entity_id != 0) {
+        for (PaintedSupportEntity &e : mo->painted_supports) {
+            if (e.id == m_selected_entity_id) {
+                sel_ent = &e;
+                break;
+            }
+        }
+        if (!sel_ent)
+            m_selected_entity_id = 0;
+    }
+
+    const PaintedSupportKind edit_kind = sel_ent ? sel_ent->kind :
+        (m_paint_support_mode == PaintSupportMode::Normal)        ? PaintedSupportKind::Normal :
+        (m_paint_support_mode == PaintSupportMode::Tree)          ? PaintedSupportKind::Tree :
+        (m_paint_support_mode == PaintSupportMode::TriangularFin) ? PaintedSupportKind::TriangularFin :
+        (m_paint_support_mode == PaintSupportMode::WallGusset)    ? PaintedSupportKind::WallGusset :
+                                                                    PaintedSupportKind::SolidLineWall;
+
+    const double lh_mm     = get_active_layer_height_mm();
+    const double first_lh  = get_active_first_layer_height_mm();
+    const double nozzle_mm = get_active_nozzle_diameter_mm();
+    bool edited_selected   = false;
+
+    auto slider_row = [&](const wxString &label, const char *id, float &val, float vmin, float vmax, const char *fmt) {
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(label);
+        ImGui::SameLine(sliders_left_width);
+        ImGui::PushItemWidth(sliders_width);
+        bool ch = m_imgui->bbl_slider_float_style(id, &val, vmin, vmax, fmt, 1.0f, true);
+        ImGui::SameLine(drag_left_width + sliders_left_width);
+        ImGui::PushItemWidth(1.5f * slider_icon_width);
+        std::string inp_id = std::string(id) + "_inp";
+        ch |= ImGui::BBLDragFloat(inp_id.c_str(), &val, 0.05f, vmin, vmax, fmt);
+        val = std::clamp(val, vmin, vmax);
+        return ch;
+    };
+
+    if (sel_ent) {
+        m_imgui->text_colored(ImVec4(0.23f, 0.65f, 1.0f, 1.0f),
+            format_wxstr(_L("Editing placed #%1% (%2%)"), int(sel_ent->id), wxString::FromUTF8(painted_support_kind_to_string(sel_ent->kind))));
+    }
+
+    if (edit_kind == PaintedSupportKind::SolidLineWall && (sel_ent || m_paint_support_mode == PaintSupportMode::SolidLineWall)) {
+        SolidLineWallParams &p = sel_ent ? sel_ent->solid_wall : m_solid_wall_defaults;
+
+        edited_selected |= slider_row(_L("Top Z gap"), "##ps_sw_topz", p.top_z_distance_mm, 0.0f, 1.0f, "%.2f mm");
+        edited_selected |= m_imgui->bbl_checkbox(_L("Exact Top Z (independent layer)"), p.exact_top_z);
+        if (!p.exact_top_z) {
+            const double snapped = FFFSupport::compute_effective_snapped_top_z_gap(p.top_z_distance_mm, lh_mm);
+            m_imgui->text_colored(ImVec4(0.75f, 0.78f, 0.82f, 1.0f),
+                format_wxstr(_L("Effective snapped Top Z ~ %.2f mm (layer %.2f mm)"), snapped, lh_mm));
+        }
+
+        float lines_f = float(p.line_count);
+        if (slider_row(_L("Line count"), "##ps_sw_lines", lines_f, 1.0f, 10.0f, "%.0f")) {
+            p.line_count = std::clamp(int(std::lround(lines_f)), 1, 10);
+            edited_selected = true;
+        }
+        const double eff_w = (p.line_width_mm > 0.05f) ? double(p.line_width_mm) : (nozzle_mm * 1.05);
+        m_imgui->text_colored(ImVec4(0.75f, 0.78f, 0.82f, 1.0f),
+            format_wxstr(_L("%1% line(s) = %.2f mm wall"), p.line_count, eff_w * p.line_count));
+
+        edited_selected |= slider_row(_L("Line width (0=auto)"), "##ps_sw_lw", p.line_width_mm, 0.0f, 2.0f, "%.2f mm");
+        edited_selected |= slider_row(_L("Edge XY offset"), "##ps_sw_xyoff", p.edge_xy_offset_mm, -5.0f, 5.0f, "%.2f mm");
+        edited_selected |= slider_row(_L("XY clearance"), "##ps_sw_xyclr", p.xy_clearance_mm, 0.0f, 2.0f, "%.2f mm");
+        edited_selected |= slider_row(_L("End return"), "##ps_sw_ret", p.end_return_length_mm, 0.0f, 10.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Base foot width"), "##ps_sw_bfw", p.base_foot_width_mm, 0.0f, 12.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Wave amplitude"), "##ps_sw_wamp", p.wave_amplitude_mm, 0.0f, 4.0f, "%.2f mm");
+        if (p.wave_amplitude_mm > 0.01f) {
+            edited_selected |= slider_row(_L("Wave length"), "##ps_sw_wlen", p.wave_wavelength_mm, 4.0f, 60.0f, "%.1f mm");
+            edited_selected |= slider_row(_L("Wave top taper"), "##ps_sw_wtap", p.wave_taper_top_mm, 0.0f, 15.0f, "%.1f mm");
+        }
+        edited_selected |= slider_row(_L("Rib spacing"), "##ps_sw_rib", p.stiffener_rib_spacing_mm, 0.0f, 80.0f, "%.1f mm");
+
+        // Face projection & perimeter merge mode selectors (for Face Select)
+        if (m_current_tool == k_tool_face_select) {
+            m_imgui->text(_L("Face projection"));
+            auto proj_btn = [&](const wxString &lbl, FaceProjectionMode mode, bool same) {
+                if (same) ImGui::SameLine();
+                const bool act = (p.face_projection_mode == mode);
+                ImGui::PushStyleColor(ImGuiCol_Button, act ? ImVec4(0.16f, 0.45f, 0.90f, 0.55f) : ImVec4(0.4f, 0.4f, 0.4f, 0.15f));
+                if (m_imgui->button(lbl)) {
+                    p.face_projection_mode = mode;
+                    edited_selected = true;
+                }
+                ImGui::PopStyleColor();
+            };
+            proj_btn(_L("Perimeter"), FaceProjectionMode::Perimeter, false);
+            proj_btn(_L("Centerline"), FaceProjectionMode::Centerline, true);
+            proj_btn(_L("Both"), FaceProjectionMode::PerimeterAndCenterline, true);
+
+            auto merge_btn = [&](const wxString &lbl, FacePerimeterMergeMode mode, bool same) {
+                if (same) ImGui::SameLine();
+                const bool act = (p.face_perimeter_merge_mode == mode);
+                ImGui::PushStyleColor(ImGuiCol_Button, act ? ImVec4(0.16f, 0.45f, 0.90f, 0.55f) : ImVec4(0.4f, 0.4f, 0.4f, 0.15f));
+                if (m_imgui->button(lbl)) {
+                    p.face_perimeter_merge_mode = mode;
+                    edited_selected = true;
+                }
+                ImGui::PopStyleColor();
+            };
+            merge_btn(_L("Merge shared seam"), FacePerimeterMergeMode::MergeSharedSeam, false);
+            merge_btn(_L("Outer perimeter only"), FacePerimeterMergeMode::OuterPerimeterOnly, true);
+        }
+
+        edited_selected |= m_imgui->bbl_checkbox(_L("Conformal 3D top"), p.conformal_top);
+        edited_selected |= m_imgui->bbl_checkbox(_L("Build plate only"), p.build_plate_only);
+        edited_selected |= m_imgui->bbl_checkbox(_L("Alternate layer direction"), p.alternate_layer_direction);
+    } else if (edit_kind == PaintedSupportKind::TriangularFin && (sel_ent || m_paint_support_mode == PaintSupportMode::TriangularFin)) {
+        TriangularFinParams &p = sel_ent ? sel_ent->tri_fin : m_tri_fin_defaults;
+
+        float legs_f = float(p.leg_count);
+        if (slider_row(_L("Legs (1-6)"), "##ps_tf_legs", legs_f, 1.0f, 6.0f, "%.0f")) {
+            p.leg_count = std::clamp(int(std::lround(legs_f)), 1, 6);
+            edited_selected = true;
+        }
+        edited_selected |= slider_row(_L("Splay angle"), "##ps_tf_ang", p.leg_angle_deg, 0.0f, 60.0f, "%.1f deg");
+
+        // Live inter-layer overlap warning banner: warns when h * tan(theta) > 0.65 * (leg_line_count * line_width)
+        const double eff_leg_lw = (p.line_width_mm > 0.05f) ? double(p.line_width_mm) : (nozzle_mm * 1.05);
+        const TriangularFinOverlapCheck ov_chk = check_triangular_fin_overlap_warning(lh_mm, p.leg_angle_deg, p.leg_line_count, eff_leg_lw);
+        if (ov_chk.warns) {
+            m_imgui->text_colored(ImVec4(1.0f, 0.72f, 0.12f, 1.0f),
+                format_wxstr(_L("Warning: Lateral step %.2f mm > safe %.2f mm — reduce angle or add leg lines."),
+                             ov_chk.lateral_step_mm, ov_chk.max_safe_step_mm));
+        }
+
+        auto lmode_btn = [&](const wxString &lbl, TriangularLongitudinalMode mode, bool same) {
+            if (same) ImGui::SameLine();
+            const bool act = (p.longitudinal_mode == mode);
+            ImGui::PushStyleColor(ImGuiCol_Button, act ? ImVec4(0.16f, 0.45f, 0.90f, 0.55f) : ImVec4(0.4f, 0.4f, 0.4f, 0.15f));
+            if (m_imgui->button(lbl)) {
+                p.longitudinal_mode = mode;
+                edited_selected = true;
+            }
+            ImGui::PopStyleColor();
+        };
+        lmode_btn(_L("Finned"), TriangularLongitudinalMode::Finned, false);
+        lmode_btn(_L("Continuous"), TriangularLongitudinalMode::Continuous, true);
+
+        if (p.longitudinal_mode == TriangularLongitudinalMode::Finned) {
+            edited_selected |= slider_row(_L("Fin base length"), "##ps_tf_flen", p.fin_length_mm, 1.0f, 30.0f, "%.1f mm");
+            edited_selected |= slider_row(_L("Fin tip length"), "##ps_tf_ftip", p.fin_tip_length_mm, 0.4f, 15.0f, "%.1f mm");
+            edited_selected |= slider_row(_L("Fin spacing"), "##ps_tf_fsp", p.fin_spacing_mm, 2.0f, 60.0f, "%.1f mm");
+        }
+        float leg_lines_f = float(p.leg_line_count);
+        if (slider_row(_L("Lines per leg"), "##ps_tf_ll", leg_lines_f, 1.0f, 6.0f, "%.0f")) {
+            p.leg_line_count = std::clamp(int(std::lround(leg_lines_f)), 1, 6);
+            edited_selected = true;
+        }
+        edited_selected |= slider_row(_L("Top Z gap"), "##ps_tf_topz", p.top_z_distance_mm, 0.0f, 1.0f, "%.2f mm");
+        edited_selected |= m_imgui->bbl_checkbox(_L("Exact Top Z"), p.exact_top_z);
+        edited_selected |= slider_row(_L("Tie-bar interval"), "##ps_tf_tie", p.tie_bar_interval_mm, 0.0f, 60.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Base foot width"), "##ps_tf_bfw", p.base_foot_width_mm, 0.0f, 12.0f, "%.1f mm");
+        edited_selected |= m_imgui->bbl_checkbox(_L("Build plate only"), p.build_plate_only);
+    } else if (edit_kind == PaintedSupportKind::WallGusset && (sel_ent || m_paint_support_mode == PaintSupportMode::WallGusset)) {
+        WallGussetParams &p = sel_ent ? sel_ent->wall_gusset : m_wall_gusset_defaults;
+
+        edited_selected |= slider_row(_L("Gusset spacing"), "##ps_wg_sp", p.gusset_spacing_mm, 3.0f, 80.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Reach (0=auto)"), "##ps_wg_reach", p.length_from_face_mm, 0.0f, 50.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Gusset angle"), "##ps_wg_ang", p.gusset_angle_deg, 15.0f, 75.0f, "%.1f deg");
+        float lc_f = float(p.gusset_line_count);
+        if (slider_row(_L("Gusset lines"), "##ps_wg_lc", lc_f, 1.0f, 6.0f, "%.0f")) {
+            p.gusset_line_count = std::clamp(int(std::lround(lc_f)), 1, 6);
+            edited_selected = true;
+        }
+        edited_selected |= slider_row(_L("Top Z gap"), "##ps_wg_topz", p.top_z_distance_mm, 0.0f, 1.0f, "%.2f mm");
+        edited_selected |= m_imgui->bbl_checkbox(_L("Exact Top Z"), p.exact_top_z);
+        edited_selected |= slider_row(_L("Wall XY gap"), "##ps_wg_wgap", p.wall_xy_gap_mm, 0.0f, 2.0f, "%.2f mm");
+        edited_selected |= slider_row(_L("Bottom anchor H"), "##ps_wg_ah", p.wall_anchor_height_mm, 0.0f, 10.0f, "%.1f mm");
+        edited_selected |= slider_row(_L("Anchor gap"), "##ps_wg_ag", p.wall_anchor_gap_mm, 0.0f, 1.0f, "%.2f mm");
+        edited_selected |= slider_row(_L("Tack-tab every"), "##ps_wg_ti", p.wall_tack_tab_interval_mm, 0.0f, 60.0f, "%.1f mm");
+    } else if ((edit_kind == PaintedSupportKind::Normal || edit_kind == PaintedSupportKind::Tree) &&
+               (sel_ent || m_paint_support_mode == PaintSupportMode::Normal || m_paint_support_mode == PaintSupportMode::Tree)) {
+        TypedZoneSupportParams &p = sel_ent ? sel_ent->zone_params :
+            (edit_kind == PaintedSupportKind::Tree ? m_tree_zone_defaults : m_normal_zone_defaults);
+
+        m_imgui->text(_L("Zone style"));
+        auto style_btn = [&](const wxString &lbl, const char *key, bool same) {
+            if (same) ImGui::SameLine();
+            const bool act = (p.style == key);
+            ImGui::PushStyleColor(ImGuiCol_Button, act ? ImVec4(0.16f, 0.45f, 0.90f, 0.55f) : ImVec4(0.4f, 0.4f, 0.4f, 0.15f));
+            if (m_imgui->button(lbl)) {
+                p.style = key;
+                edited_selected = true;
+            }
+            ImGui::PopStyleColor();
+        };
+        if (edit_kind == PaintedSupportKind::Normal) {
+            style_btn(_L("Default"), "default", false);
+            style_btn(_L("Grid"), "grid", true);
+            style_btn(_L("Snug"), "snug", true);
+        } else {
+            style_btn(_L("Organic"), "tree_organic", false);
+            style_btn(_L("Slim"), "tree_slim", true);
+            style_btn(_L("Strong"), "tree_strong", true);
+            style_btn(_L("Hybrid"), "tree_hybrid", true);
+            edited_selected |= slider_row(_L("Branch angle"), "##ps_tz_bang", p.tree_branch_angle_deg, -1.0f, 70.0f, "%.0f");
+        }
+        edited_selected |= slider_row(_L("Top Z (-1=auto)"), "##ps_tz_topz", p.top_z_distance_mm, -1.0f, 1.0f, "%.2f");
+    }
+
+    if (edited_selected && sel_ent != nullptr)
+        notify_painted_supports_changed("Edit custom support parameters");
+
+    // Compact list of placed custom/typed supports on this object
+    if (!mo->painted_supports.empty()) {
+        ImGui::Separator();
+        m_imgui->text(format_wxstr(_L("Placed custom supports (%1%)"), int(mo->painted_supports.size())));
+        ImGui::SameLine();
+        if (m_imgui->button(_L("Clear custom"))) {
+            Plater::TakeSnapshot snapshot(wxGetApp().plater(), "Clear custom supports", UndoRedo::SnapshotType::GizmoAction);
+            mo->painted_supports.clear();
+            m_selected_entity_id = 0;
+            notify_painted_supports_changed("Clear custom supports");
+            return;
+        }
+
+        uint32_t delete_id = 0;
+        const size_t show_limit = std::min<size_t>(mo->painted_supports.size(), 8);
+        for (size_t i = 0; i < show_limit; ++i) {
+            const PaintedSupportEntity &e = mo->painted_supports[i];
+            const bool is_sel = (e.id == m_selected_entity_id);
+            ImGui::PushID(int(e.id));
+            ImGui::PushStyleColor(ImGuiCol_Button, is_sel ? ImVec4(0.16f, 0.55f, 0.95f, 0.60f) : ImVec4(0.35f, 0.35f, 0.35f, 0.18f));
+            wxString row_lbl = format_wxstr("#%1% %2%", int(e.id), wxString::FromUTF8(painted_support_kind_to_string(e.kind)));
+            if (e.kind == PaintedSupportKind::SolidLineWall)
+                row_lbl += format_wxstr(" (%1%L)", e.solid_wall.line_count);
+            else if (e.kind == PaintedSupportKind::TriangularFin)
+                row_lbl += format_wxstr(" (%1% legs)", e.tri_fin.leg_count);
+            if (m_imgui->button(row_lbl)) {
+                m_selected_entity_id = is_sel ? 0 : e.id;
+                m_parent.set_as_dirty();
+            }
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (m_imgui->button("X"))
+                delete_id = e.id;
+            ImGui::PopID();
+        }
+        if (delete_id != 0) {
+            Plater::TakeSnapshot snapshot(wxGetApp().plater(), "Remove custom support", UndoRedo::SnapshotType::GizmoAction);
+            mo->painted_supports.erase(
+                std::remove_if(mo->painted_supports.begin(), mo->painted_supports.end(),
+                               [delete_id](const PaintedSupportEntity &e) { return e.id == delete_id; }),
+                mo->painted_supports.end());
+            if (m_selected_entity_id == delete_id)
+                m_selected_entity_id = 0;
+            notify_painted_supports_changed("Remove custom support");
+        }
+    }
+    (void)max_tooltip_width;
+}
+
 //BBS: remove const
 void GLGizmoFdmSupports::update_model_object()
 {
@@ -1093,7 +1898,34 @@ void GLGizmoFdmSupports::update_model_object()
         updated |= mv->supported_facets.set(*m_triangle_selectors[idx].get());
     }
 
+    if (m_pending_clear_custom) {
+        if (!mo->painted_supports.empty()) {
+            mo->painted_supports.clear();
+            updated = true;
+        }
+        m_pending_clear_custom = false;
+    }
+    if (m_pending_remove_id != 0) {
+        const size_t before = mo->painted_supports.size();
+        mo->painted_supports.erase(
+            std::remove_if(mo->painted_supports.begin(), mo->painted_supports.end(),
+                           [id = m_pending_remove_id](const PaintedSupportEntity &e) { return e.id == id; }),
+            mo->painted_supports.end());
+        if (mo->painted_supports.size() != before)
+            updated = true;
+        m_pending_remove_id = 0;
+    }
+    if (m_pending_add_entity.has_value()) {
+        PaintedSupportEntity ent = std::move(*m_pending_add_entity);
+        m_pending_add_entity.reset();
+        ent.id = mo->next_painted_support_id();
+        m_selected_entity_id = ent.id;
+        mo->painted_supports.push_back(std::move(ent));
+        updated = true;
+    }
+
     if (updated) {
+        invalidate_custom_preview_cache();
         const ModelObjectPtrs& mos = wxGetApp().model().objects;
         wxGetApp().obj_list()->update_info_items(std::find(mos.begin(), mos.end(), mo) - mos.begin());
 
@@ -1116,6 +1948,7 @@ void GLGizmoFdmSupports::update_from_model_object(bool first_update)
     const ModelObject* mo = m_c->selection_info()->model_object();
     m_triangle_selectors.clear();
     m_paint_mesh_caches.clear();
+    invalidate_custom_preview_cache();
     clear_custom_tool_hover();
     //BBS: add timestamp logic
     m_volume_timestamps.clear();

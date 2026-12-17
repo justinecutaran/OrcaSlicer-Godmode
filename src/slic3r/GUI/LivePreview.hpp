@@ -169,6 +169,7 @@ private:
     std::unique_ptr<GLVolume> m_support_base_vol;
     std::unique_ptr<GLVolume> m_support_iface_vol;
     std::unique_ptr<GLVolume> m_support_buttress_vol;
+    std::unique_ptr<GLVolume> m_support_custom_painted_vol;
     std::unique_ptr<GLVolume> m_support_overridden_tint_vol;
     std::unique_ptr<GLVolume> m_support_selected_highlight_vol;
     std::unique_ptr<GLVolume> m_brim_vol;

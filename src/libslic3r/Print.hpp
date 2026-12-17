@@ -526,7 +526,7 @@ public:
     static bool                 has_support(const PrintObjectConfig &config)          { return config.enable_support || config.enforce_support_layers > 0; }
     static bool                 has_raft(const PrintObjectConfig &config)             { return config.raft_layers > 0; }
     static bool                 has_support_material(const PrintObjectConfig &config) { return has_support(config) || has_raft(config); }
-    bool                        has_support()           const { return has_support(m_config) || (m_model_object != nullptr && m_model_object->has_buttress_lines()); }
+    bool                        has_support()           const { return has_support(m_config) || (m_model_object != nullptr && (m_model_object->has_buttress_lines() || m_model_object->has_painted_supports())); }
     bool                        has_raft()              const { return has_raft(m_config); }
     bool                        has_support_material()  const { return has_support() || has_raft(); }
     // Checks if the model object is painted using the multi-material painting gizmo.

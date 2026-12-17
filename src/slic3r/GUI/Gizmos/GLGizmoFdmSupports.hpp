@@ -4,6 +4,7 @@
 #include "GLGizmoPainterBase.hpp"
 //BBS
 #include "libslic3r/Geometry/SupportPaintSelector.hpp"
+#include "libslic3r/PaintedSupport.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ObjectID.hpp"
 #include "slic3r/GUI/3DScene.hpp"
@@ -11,6 +12,7 @@
 
 #include <boost/thread.hpp>
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
+#include <optional>
 #include <string>
 #include <wx/string.h>
 #include <cstddef>
@@ -70,7 +72,7 @@ private:
     void ensure_paint_mesh_caches();
     void render_edge_corner_hover_preview();
 
-    // S11: Virtual hooks from GLGizmoPainterBase for FACE_SELECT & EDGE_SELECT.
+    // S11: Virtual hooks from GLGizmoPainterBase for FACE_SELECT, EDGE_SELECT & LINE_STROKE.
     bool on_custom_tool_hover(const ProjectedMousePosition &hit,
                               const Transform3d            &trafo_matrix,
                               const Transform3d            &trafo_no_translate,
@@ -80,12 +82,72 @@ private:
                               const Transform3d            &trafo_no_translate,
                               EnforcerBlockerType           new_state,
                               bool                          alt_down) override;
+    bool on_custom_tool_drag(const ProjectedMousePosition &hit,
+                             const Transform3d            &trafo_matrix,
+                             const Transform3d            &trafo_no_translate,
+                             EnforcerBlockerType           new_state,
+                             bool                          alt_down) override;
+    void on_custom_tool_release() override;
     bool on_custom_tool_wheel(bool wheel_down) override;
     void clear_custom_tool_hover() override;
 
-    // S11: Tool IDs (Unicode PUA, distinct from ImGui::*Icon codepoints)
+    // Unified Typed Support Painting helpers
+    enum class PaintSupportMode : uint8_t {
+        Auto = 0,
+        Normal,
+        Tree,
+        SolidLineWall,
+        TriangularFin,
+        WallGusset,
+    };
+
+    void render_custom_painted_previews();
+    void render_typed_support_controls(float sliders_left_width, float sliders_width, float drag_left_width, float slider_icon_width, float max_tooltip_width);
+    void invalidate_custom_preview_cache();
+    void rebuild_custom_preview_cache();
+    void notify_painted_supports_changed(const std::string &snapshot_name);
+    uint32_t find_nearest_painted_support(const Vec3f &pos_obj, float max_dist_mm = 5.0f) const;
+    PaintedSupportEntity build_entity_template(PaintedSupportKind kind) const;
+    double get_active_layer_height_mm() const;
+    double get_active_first_layer_height_mm() const;
+    double get_active_nozzle_diameter_mm() const;
+    const ModelVolume *get_model_part_volume_by_mesh_idx(int mesh_idx) const;
+
+    // S11 & Unified Typed Support Tool IDs (Unicode PUA, distinct from ImGui::*Icon codepoints)
     static constexpr wchar_t k_tool_face_select = 0xE901;
     static constexpr wchar_t k_tool_edge_select = 0xE902;
+    static constexpr wchar_t k_tool_line_stroke = 0xE903;
+
+    // Unified Typed Support Painting state
+    PaintSupportMode           m_paint_support_mode { PaintSupportMode::Auto };
+    SolidLineWallParams        m_solid_wall_defaults;
+    TriangularFinParams        m_tri_fin_defaults;
+    WallGussetParams           m_wall_gusset_defaults;
+    TypedZoneSupportParams     m_normal_zone_defaults;
+    TypedZoneSupportParams     m_tree_zone_defaults;
+    uint32_t                   m_selected_entity_id { 0 };
+
+    // Active freehand line stroke & pending commit (staged for Plater::TakeSnapshot in update_model_object)
+    bool                                m_stroke_active { false };
+    int                                 m_stroke_mesh_idx { -1 };
+    PaintedSupportPolyline              m_active_stroke_poly;
+    std::optional<PaintedSupportEntity> m_pending_add_entity;
+    uint32_t                            m_pending_remove_id { 0 };
+    bool                                m_pending_clear_custom { false };
+
+    // Hover marker & 3D preview cache for custom painted supports
+    bool                       m_line_hover_valid { false };
+    Vec3f                      m_line_hover_world { Vec3f::Zero() };
+    bool                       m_custom_preview_dirty { true };
+    struct CustomPreviewEntry {
+        uint32_t id { 0 };
+        GLModel  model;
+        bool     has_mesh { false };
+    };
+    std::vector<CustomPreviewEntry> m_custom_preview_models;
+    GLModel                         m_active_stroke_preview_model;
+    bool                            m_active_stroke_preview_valid { false };
+    std::vector<std::pair<wxString, wxString>> m_shortcuts_line_stroke;
 
     // S11: Per-volume lazily built topology caches & FACE_SELECT / EDGE_SELECT parameters
     std::vector<SupportPaintMeshCache> m_paint_mesh_caches;

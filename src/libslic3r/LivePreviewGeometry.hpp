@@ -62,6 +62,7 @@ struct LivePreviewLayerPolygons {
     Polygons base_polygons;
     Polygons interface_polygons;
     Polygons buttress_polygons;
+    Polygons custom_painted_polygons;
 };
 
 struct LivePreviewObjectSupports {

@@ -1363,7 +1363,7 @@ void Print::update_shrinkage_compensation(size_t num_extruders, std::vector<int>
         }
         append_model_object_extruders(*model_object, extruders);
         const PrintObjectConfig object_config = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, variant_index);
-        if (PrintObject::has_support_material(object_config) || model_object->has_buttress_lines())
+        if (PrintObject::has_support_material(object_config) || model_object->has_buttress_lines() || model_object->has_painted_supports())
             append_support_extruders(object_config, (unsigned int)num_extruders, extruders);
     }
     this->append_tool_change_extruders(extruders);
@@ -1901,6 +1901,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         bool brim_points_differ = model_brim_points_data_changed(model_object, model_object_new);
         bool buttress_lines_differ = model_buttress_lines_data_changed(model_object, model_object_new);
         bool island_overrides_differ = model_support_island_overrides_data_changed(model_object, model_object_new);
+        bool painted_supports_differ = model_painted_supports_data_changed(model_object, model_object_new);
         auto print_objects_range        = print_object_status_db.get_range(model_object);
         // The list actually can be empty if all instances are out of the print bed.
         //assert(print_objects_range.begin() != print_objects_range.end());
@@ -1967,6 +1968,14 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
             }
             if (island_overrides_differ) {
                 model_object.support_island_overrides = model_object_new.support_island_overrides;
+                for (const PrintObjectStatus &print_object_status : print_objects_range) {
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
+                    update_apply_status(print_object_status.print_object->invalidate_step(posSimplifySupportPath));
+                }
+                update_apply_status(this->invalidate_step(psGCodeExport));
+            }
+            if (painted_supports_differ) {
+                model_object.painted_supports = model_object_new.painted_supports;
                 for (const PrintObjectStatus &print_object_status : print_objects_range) {
                     update_apply_status(print_object_status.print_object->invalidate_step(posSupportMaterial));
                     update_apply_status(print_object_status.print_object->invalidate_step(posSimplifySupportPath));

@@ -53,6 +53,7 @@ add_executable(${_TEST_NAME}_tests
     test_ironing_thin_tops.cpp
     test_length_tiered_bridges.cpp
     test_overhang_geometry.cpp
+    test_painted_support.cpp
     test_bayesian_optimizer.cpp
     test_spiral_fermat.cpp
     test_adaptive_infill_field.cpp

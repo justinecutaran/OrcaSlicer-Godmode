@@ -780,7 +780,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
                 return true;
             }
 
-            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
+            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || m_tool_type == ToolType::LINE_STROKE) {
                 if (this->on_custom_tool_wheel(action == SLAGizmoEventType::MouseWheelDown)) {
                     m_parent.set_as_dirty();
                     return true;
@@ -914,10 +914,17 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
 
             assert(mesh_idx < int(m_triangle_selectors.size()));
             const TriangleSelector::ClippingPlane &clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
-            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
-                if (action != SLAGizmoEventType::Dragging && !projected_mouse_positions.empty()) {
-                    if (this->on_custom_tool_click(projected_mouse_positions.front(), trafo_matrix, trafo_matrix_not_translate, new_state, alt_down))
-                        m_triangle_selectors[mesh_idx]->request_update_render_data(true);
+            if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || m_tool_type == ToolType::LINE_STROKE) {
+                if (!projected_mouse_positions.empty()) {
+                    if (action != SLAGizmoEventType::Dragging) {
+                        if (this->on_custom_tool_click(projected_mouse_positions.front(), trafo_matrix, trafo_matrix_not_translate, new_state, alt_down))
+                            m_triangle_selectors[mesh_idx]->request_update_render_data(true);
+                    } else if (m_tool_type == ToolType::LINE_STROKE) {
+                        for (const ProjectedMousePosition &pos : projected_mouse_positions) {
+                            if (pos.mesh_idx == mesh_idx)
+                                this->on_custom_tool_drag(pos, trafo_matrix, trafo_matrix_not_translate, new_state, alt_down);
+                        }
+                    }
                 }
                 m_last_mouse_click = _mouse_position;
                 return true;
@@ -966,7 +973,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
         return true;
     }
 
-    if (action == SLAGizmoEventType::Moving && (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER))) {
+    if (action == SLAGizmoEventType::Moving && (m_tool_type == ToolType::SMART_FILL || m_tool_type == ToolType::BUCKET_FILL || m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || m_tool_type == ToolType::LINE_STROKE || (m_tool_type == ToolType::BRUSH && m_cursor_type == TriangleSelector::CursorType::POINTER))) {
         if (m_triangle_selectors.empty())
             return false;
 
@@ -1026,7 +1033,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
 
         assert(m_rr.mesh_id < int(m_triangle_selectors.size()));
         const TriangleSelector::ClippingPlane &clp = this->get_clipping_plane_in_volume_coordinates(trafo_matrix);
-        if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT) {
+        if (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || m_tool_type == ToolType::LINE_STROKE) {
             ProjectedMousePosition hit_pos { m_rr.hit, m_rr.mesh_id, m_rr.facet };
             this->on_custom_tool_hover(hit_pos, trafo_matrix, trafo_matrix_not_translate, alt_down);
             m_triangle_selectors[m_rr.mesh_id]->request_update_render_data();
@@ -1049,6 +1056,7 @@ bool GLGizmoPainterBase::gizmo_event(SLAGizmoEventType action, const Vec2d& mous
 
     if ((action == SLAGizmoEventType::LeftUp || action == SLAGizmoEventType::RightUp)
       && m_button_down != Button::None) {
+        this->on_custom_tool_release();
         // Take snapshot and update ModelVolume data.
         wxString action_name = this->handle_snapshot_action_name(shift_down, m_button_down);
         Plater::TakeSnapshot snapshot(wxGetApp().plater(), std::string(action_name.ToUTF8().data()), UndoRedo::SnapshotType::GizmoAction);
@@ -1092,7 +1100,7 @@ bool GLGizmoPainterBase::on_mouse(const wxMouseEvent &mouse_event)
             // to do anything more
             return true;
     } else if (mouse_event.RightDown()){
-        const bool pass_mods = (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT);
+        const bool pass_mods = (m_tool_type == ToolType::FACE_SELECT || m_tool_type == ToolType::EDGE_SELECT || m_tool_type == ToolType::LINE_STROKE);
         if (!control_down && selected_object_idx != -1 &&
             gizmo_event(SLAGizmoEventType::RightDown, mouse_pos,
                         pass_mods ? mouse_event.ShiftDown() : false,

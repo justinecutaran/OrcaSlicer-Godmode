@@ -100,6 +100,8 @@ set(lisbslic3r_sources
     LivePreviewGeometry.cpp
     LivePreviewGeometry.hpp
     VerticalButtressLine.hpp
+    PaintedSupport.cpp
+    PaintedSupport.hpp
     BuildVolume.cpp
     BuildVolume.hpp
     calib.cpp
@@ -521,6 +523,8 @@ set(lisbslic3r_sources
     Support/EngineeredRaft.hpp
     Support/StabilityButtress.cpp
     Support/StabilityButtress.hpp
+    Support/CustomPaintedSupport.cpp
+    Support/CustomPaintedSupport.hpp
     Support/SupportMerge.cpp
     Support/SupportMerge.hpp
     Support/SupportIslandOverride.cpp

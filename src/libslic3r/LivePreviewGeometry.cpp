@@ -11,6 +11,7 @@
 #include "Layer.hpp"
 #include "Model.hpp"
 #include "Print.hpp"
+#include "Support/CustomPaintedSupport.hpp"
 #include "Support/StabilityButtress.hpp"
 #include "Support/SupportPreset.hpp"
 #include "Surface.hpp"
@@ -69,6 +70,26 @@ void collect_interface_footprint(const ExtrusionEntity *entity, Polygons &iface_
         Polygons cov;
         entity->polygons_covered_by_width(cov, float(SCALED_EPSILON));
         polygons_append(iface_polys, std::move(cov));
+    }
+}
+
+void collect_custom_painted_footprint(const ExtrusionEntity *entity, bool inside_custom, Polygons &custom_polys)
+{
+    if (!entity)
+        return;
+    if (entity->is_collection()) {
+        const auto *col = dynamic_cast<const ExtrusionEntityCollection *>(entity);
+        if (col) {
+            const bool is_custom = inside_custom || (col->support_island_id == FFFSupport::kCustomPaintedZoneId);
+            for (const ExtrusionEntity *child : col->entities)
+                collect_custom_painted_footprint(child, is_custom, custom_polys);
+        }
+        return;
+    }
+    if (inside_custom) {
+        Polygons cov;
+        entity->polygons_covered_by_width(cov, float(SCALED_EPSILON));
+        polygons_append(custom_polys, std::move(cov));
     }
 }
 
@@ -321,6 +342,7 @@ std::vector<SupportIslandInfo> extract_support_islands(
         polygons_append(combined, L.base_polygons);
         polygons_append(combined, L.interface_polygons);
         polygons_append(combined, L.buttress_polygons);
+        polygons_append(combined, L.custom_painted_polygons);
         if (combined.empty()) {
             layer_comp_ranges[li] = { components.size(), components.size() };
             continue;
@@ -547,6 +569,16 @@ LivePreviewSupportsResult build_live_preview_supports(
                     remaining             = diff(remaining, iface_mask);
                 }
 
+                // Classify custom parametric painted support polygons distinctly (Royal Blue).
+                Polygons custom_raw;
+                for (const ExtrusionEntity *ee : sl->support_fills.entities)
+                    collect_custom_painted_footprint(ee, false, custom_raw);
+                if (!custom_raw.empty()) {
+                    Polygons custom_mask       = union_(custom_raw);
+                    lp.custom_painted_polygons = custom_mask;
+                    remaining                  = diff(remaining, custom_mask);
+                }
+
                 // Classify S5 buttress polygons distinctly when placed lines exist.
                 if (!buttress_specs.empty() && !remaining.empty()) {
                     const Polygons obj_polys = find_object_layer_polys_at_z(*po, sl->print_z);
@@ -609,6 +641,7 @@ LivePreviewBrimRaftResult build_live_preview_brim_raft(
             if (mo->config.has("enable_support"))
                 mo->config.set_key_value("enable_support", new ConfigOptionBool(false));
             mo->buttress_lines.clear();
+            mo->painted_supports.clear();
         }
 
         PreviewScratchPrint scratch_print;

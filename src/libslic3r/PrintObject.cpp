@@ -26,6 +26,7 @@
 #include "Support/SupportMaterial.hpp"
 #include "Support/SupportCommon.hpp"
 #include "Support/SupportIslandOverride.hpp"
+#include "Support/CustomPaintedSupport.hpp"
 #include "Support/SupportMerge.hpp"
 #include "Support/SupportPreset.hpp"
 #include "Support/SupportSpotsGenerator.hpp"
@@ -5431,6 +5432,8 @@ void PrintObject::_generate_support_material()
     // run the stock single-pass generator unchanged (byte-identical to S9 / upstream).
     struct GeomZoneSpec {
         const SupportIslandOverride *ov { nullptr };
+        const PaintedSupportEntity  *painted_zone { nullptr };
+        uint32_t                     zone_id { 0 };
         PrintObjectConfig            cfg;
     };
     std::vector<GeomZoneSpec> geom_zones;
@@ -5456,11 +5459,50 @@ void PrintObject::_generate_support_material()
                 }
             }
             if (differs)
-                geom_zones.push_back({ &ov, isl_cfg });
+                geom_zones.push_back({ &ov, nullptr, ov.id, isl_cfg });
         }
     }
 
-    if (geom_zones.empty()) {
+    // Unified Typed Support Painting: collect painted Normal / Tree zones and custom-geometry entities.
+    bool has_custom_painted = false;
+    if (mo != nullptr && !mo->painted_supports.empty()) {
+        for (const PaintedSupportEntity &ps : mo->painted_supports) {
+            if (ps.kind == PaintedSupportKind::SolidLineWall ||
+                ps.kind == PaintedSupportKind::TriangularFin ||
+                ps.kind == PaintedSupportKind::WallGusset) {
+                has_custom_painted = true;
+            } else if (ps.kind == PaintedSupportKind::Normal || ps.kind == PaintedSupportKind::Tree) {
+                PrintObjectConfig zcfg = base_sup_cfg;
+                zcfg.enable_support.value = true;
+                zcfg.support_type.value = (ps.kind == PaintedSupportKind::Tree) ? stTreeAuto : stNormalAuto;
+                const std::string &st = ps.zone_params.style;
+                if (ps.kind == PaintedSupportKind::Normal) {
+                    if (st == "grid")      zcfg.support_style.value = smsGrid;
+                    else if (st == "snug") zcfg.support_style.value = smsSnug;
+                    else                   zcfg.support_style.value = smsDefault;
+                } else {
+                    if (st == "tree_organic")     zcfg.support_style.value = smsTreeOrganic;
+                    else if (st == "tree_slim")   zcfg.support_style.value = smsTreeSlim;
+                    else if (st == "tree_strong") zcfg.support_style.value = smsTreeStrong;
+                    else if (st == "tree_hybrid") zcfg.support_style.value = smsTreeHybrid;
+                    else                          zcfg.support_style.value = smsTreeOrganic;
+                }
+                if (ps.zone_params.top_z_distance_mm >= 0.0f)
+                    zcfg.support_top_z_distance.value = double(ps.zone_params.top_z_distance_mm);
+                if (ps.zone_params.interface_top_layers >= 0)
+                    zcfg.support_interface_top_layers.value = ps.zone_params.interface_top_layers;
+                if (ps.zone_params.tree_branch_angle_deg >= 0.0f)
+                    zcfg.tree_support_branch_angle.value = double(ps.zone_params.tree_branch_angle_deg);
+                if (ps.zone_params.build_plate_only_override >= 0)
+                    zcfg.support_on_build_plate_only.value = (ps.zone_params.build_plate_only_override != 0);
+
+                // Distinct synthetic zone ID range (0x20000000 | id) avoids colliding with SupportIslandOverride IDs.
+                geom_zones.push_back({ nullptr, &ps, 0x20000000u | (ps.id & 0x0FFFFFFFu), std::move(zcfg) });
+            }
+        }
+    }
+
+    if (geom_zones.empty() && !has_custom_painted) {
         run_single_zone(nullptr, false);
         return;
     }
@@ -5507,10 +5549,65 @@ void PrintObject::_generate_support_material()
     std::vector<SupportZoneMask> zone_masks(geom_zones.size());
     SupportZoneMask              zone0_mask;
     std::set<uint32_t>           geom_zone_ids;
+    const Transform3d            trafo_centered_for_zones = this->trafo_centered();
+    const double                 z_base_for_zones         = saved_slicing_params.object_print_z_min;
     for (size_t i = 0; i < geom_zones.size(); ++i) {
-        geom_zone_ids.insert(geom_zones[i].ov->id);
-        std::vector<SupportZoneMask::Region> regions = build_support_zone_mask_regions(
-            *geom_zones[i].ov, center_offset_mm, expand_xy_mm, pad_z_bot_mm, pad_z_top_mm);
+        std::vector<SupportZoneMask::Region> regions;
+        if (geom_zones[i].ov != nullptr) {
+            geom_zone_ids.insert(geom_zones[i].ov->id);
+            regions = build_support_zone_mask_regions(
+                *geom_zones[i].ov, center_offset_mm, expand_xy_mm, pad_z_bot_mm, pad_z_top_mm);
+        } else if (geom_zones[i].painted_zone != nullptr) {
+            const PaintedSupportEntity &ps = *geom_zones[i].painted_zone;
+            SupportZoneMask::Region reg;
+            BoundingBoxf3 slice_bb;
+            for (const Vec3f &p : ps.region_points_obj) {
+                Vec3d w = trafo_centered_for_zones * p.cast<double>();
+                w.z() -= z_base_for_zones;
+                slice_bb.merge(w);
+            }
+            for (const PaintedSupportPolyline &pl : ps.polylines) {
+                for (const PaintedSupportSample &s : pl.samples) {
+                    Vec3d w = trafo_centered_for_zones * s.pos_obj.cast<double>();
+                    w.z() -= z_base_for_zones;
+                    slice_bb.merge(w);
+                }
+            }
+            if (!slice_bb.defined && ps.region_bbox_obj.defined) {
+                const Vec3d bmin = ps.region_bbox_obj.min;
+                const Vec3d bmax = ps.region_bbox_obj.max;
+                for (int ix = 0; ix < 2; ++ix)
+                    for (int iy = 0; iy < 2; ++iy)
+                        for (int iz = 0; iz < 2; ++iz) {
+                            Vec3d c(ix ? bmax.x() : bmin.x(), iy ? bmax.y() : bmin.y(), iz ? bmax.z() : bmin.z());
+                            Vec3d w = trafo_centered_for_zones * c;
+                            w.z() -= z_base_for_zones;
+                            slice_bb.merge(w);
+                        }
+            }
+            if (slice_bb.defined) {
+                reg.z_min = std::max(0.0, slice_bb.min.z() - pad_z_bot_mm);
+                reg.z_max = slice_bb.max.z() + pad_z_top_mm;
+                if (!ps.overhang_footprint_xy.empty()) {
+                    Polygons shifted = ps.overhang_footprint_xy;
+                    const Point shift_pt = Point::new_scale(-center_offset_mm.x(), -center_offset_mm.y());
+                    for (Polygon &poly : shifted)
+                        poly.translate(shift_pt);
+                    reg.area_xy = offset(shifted, float(scale_(expand_xy_mm)), jtMiter);
+                } else {
+                    const double pad = std::max(expand_xy_mm, 1.0);
+                    Polygon rect({
+                        Point::new_scale(slice_bb.min.x() - pad, slice_bb.min.y() - pad),
+                        Point::new_scale(slice_bb.max.x() + pad, slice_bb.min.y() - pad),
+                        Point::new_scale(slice_bb.max.x() + pad, slice_bb.max.y() + pad),
+                        Point::new_scale(slice_bb.min.x() - pad, slice_bb.max.y() + pad)
+                    });
+                    reg.area_xy.push_back(std::move(rect));
+                }
+                if (!reg.area_xy.empty())
+                    regions.push_back(std::move(reg));
+            }
+        }
         zone_masks[i].include_regions = regions;
         zone0_mask.exclude_regions.insert(zone0_mask.exclude_regions.end(), regions.begin(), regions.end());
     }
@@ -5553,6 +5650,11 @@ void PrintObject::_generate_support_material()
                 sp.gap_object_support = std::round(sp.gap_object_support / sp.layer_height + EPSILON) * sp.layer_height;
         }
 
+        if (sp.max_suport_layer_height <= EPSILON) {
+            sp.max_suport_layer_height = std::max(sp.layer_height, sp.max_layer_height);
+            if (sp.max_suport_layer_height > 10.0)
+                sp.max_suport_layer_height = sp.layer_height;
+        }
         if (sp.zero_gap_interface_top) {
             sp.gap_support_object = 0.0;
         } else {
@@ -5575,9 +5677,13 @@ void PrintObject::_generate_support_material()
     std::set<uint32_t> matched_zone_ids;
 
     // 1. Run default Zone 0 (everything outside overridden geometry zones).
-    //    Keep only S9 fill-only island configs active during Zone 0 so fill-only islands
-    //    continue to receive per-island toolpath parameters without re-applying geometry zones.
-    {
+    //    Skip Zone 0 when enable_support is off and there are no raft/enforced/buttress supports
+    //    (so painted custom supports or painted Normal/Tree patches do not trigger unwanted auto supports).
+    const bool run_zone0 = saved_config.enable_support.value ||
+                           saved_config.enforce_support_layers.value > 0 ||
+                           saved_slicing_params.has_raft() ||
+                           (mo != nullptr && mo->has_buttress_lines());
+    if (run_zone0) {
         m_print->throw_if_canceled();
         reset_transient_support_state();
 
@@ -5603,7 +5709,7 @@ void PrintObject::_generate_support_material()
         zone_outputs.push_back(std::move(z0));
     }
 
-    // 2. Run each geometry-overridden island zone (Zones 1..K).
+    // 2. Run each geometry-overridden island zone and painted Normal/Tree zone (Zones 1..K).
     for (size_t i = 0; i < geom_zones.size(); ++i) {
         m_print->throw_if_canceled();
         reset_transient_support_state();
@@ -5620,11 +5726,23 @@ void PrintObject::_generate_support_material()
         run_single_zone(&zone_masks[i], /*skip_buttresses=*/true);
 
         ZoneSupportLayers zk;
-        zk.override_id = geom_zones[i].ov->id;
+        zk.override_id = geom_zones[i].zone_id;
         zk.layers.swap(m_support_layers);
-        if (!zk.layers.empty())
+        if (!zk.layers.empty() && geom_zones[i].ov != nullptr)
             matched_zone_ids.insert(zk.override_id);
         zone_outputs.push_back(std::move(zk));
+    }
+
+    // 3. Generate custom parametric painted supports (SolidLineWall, TriangularFin, WallGusset).
+    if (has_custom_painted) {
+        m_print->throw_if_canceled();
+        m_config                        = saved_config;
+        m_effective_support_config      = saved_effective_support_config;
+        m_has_effective_support_overlay = saved_has_effective_overlay;
+        m_slicing_params                = saved_slicing_params;
+        std::vector<ZoneSupportLayers> custom_zones = FFFSupport::generate_custom_painted_support_zones(*this, saved_effective_support_config);
+        for (ZoneSupportLayers &cz : custom_zones)
+            zone_outputs.emplace_back(std::move(cz));
     }
 
     // Restore object configs/slicing params before merging so PrintObject is in its canonical state.

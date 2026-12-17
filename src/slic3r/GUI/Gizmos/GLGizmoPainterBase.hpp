@@ -280,6 +280,8 @@ protected:
         // S11: Manual support underside/face & corner/edge selection tools
         FACE_SELECT,
         EDGE_SELECT,
+        // Unified Typed Support Painting: freehand surface-snapped line stroke tool
+        LINE_STROKE,
     };
 
     struct ProjectedMousePosition
@@ -315,6 +317,12 @@ protected:
                                       const Transform3d            & /*trafo_no_translate*/,
                                       EnforcerBlockerType            /*new_state*/,
                                       bool                           /*alt_down*/) { return false; }
+    virtual bool on_custom_tool_drag(const ProjectedMousePosition & /*hit*/,
+                                     const Transform3d            & /*trafo_matrix*/,
+                                     const Transform3d            & /*trafo_no_translate*/,
+                                     EnforcerBlockerType            /*new_state*/,
+                                     bool                           /*alt_down*/) { return false; }
+    virtual void on_custom_tool_release() {}
     virtual bool on_custom_tool_wheel(bool /*wheel_down*/) { return false; }
     virtual void clear_custom_tool_hover() {}
 

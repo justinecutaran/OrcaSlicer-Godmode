@@ -1283,6 +1283,7 @@ ModelObject& ModelObject::assign_copy(const ModelObject &rhs)
     this->brim_points                 = rhs.brim_points;
     this->buttress_lines              = rhs.buttress_lines;
     this->support_island_overrides    = rhs.support_island_overrides;
+    this->painted_supports            = rhs.painted_supports;
     this->layer_config_ranges         = rhs.layer_config_ranges;
     this->layer_height_profile        = rhs.layer_height_profile;
     this->printable                   = rhs.printable;
@@ -1326,6 +1327,7 @@ ModelObject& ModelObject::assign_copy(ModelObject &&rhs)
     this->brim_points                 = std::move(rhs.brim_points);
     this->buttress_lines              = std::move(rhs.buttress_lines);
     this->support_island_overrides    = std::move(rhs.support_island_overrides);
+    this->painted_supports            = std::move(rhs.painted_supports);
     this->layer_config_ranges         = std::move(rhs.layer_config_ranges);
     this->layer_height_profile        = std::move(rhs.layer_height_profile);
     this->printable                   = std::move(rhs.printable);
@@ -1947,6 +1949,8 @@ void ModelObject::translate(double x, double y, double z)
     const Vec3d delta(x, y, z);
     for (VerticalButtressLine &line : this->buttress_lines)
         line.translate(delta);
+    for (PaintedSupportEntity &ps : this->painted_supports)
+        ps.translate(delta);
 
     if (m_bounding_box_approx_valid)
         m_bounding_box_approx.translate(x, y, z);
@@ -1961,6 +1965,8 @@ void ModelObject::scale(const Vec3d &versor)
     }
     for (VerticalButtressLine &line : this->buttress_lines)
         line.scale(versor);
+    for (PaintedSupportEntity &ps : this->painted_supports)
+        ps.scale(versor);
     this->invalidate_bounding_box();
 }
 
@@ -2003,12 +2009,12 @@ static void transform_buttress_lines_after_mesh_rotation(
 
 void ModelObject::rotate(double angle, Axis axis)
 {
-    const BoundingBoxf3 old_bb = this->buttress_lines.empty() ? BoundingBoxf3() : this->raw_mesh_bounding_box();
+    const BoundingBoxf3 old_bb = (this->buttress_lines.empty() && this->painted_supports.empty()) ? BoundingBoxf3() : this->raw_mesh_bounding_box();
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
     this->invalidate_bounding_box();
-    if (!this->buttress_lines.empty()) {
+    if (!this->buttress_lines.empty() || !this->painted_supports.empty()) {
         const BoundingBoxf3 new_bb = this->raw_mesh_bounding_box();
         const Vec3d pivot = old_bb.defined ? old_bb.center() : Vec3d::Zero();
         const Vec3d rot_axis =
@@ -2020,6 +2026,8 @@ void ModelObject::rotate(double angle, Axis axis)
         trsf.rotate(Eigen::AngleAxisd(angle, rot_axis));
         trsf.translate(-pivot);
         transform_buttress_lines_after_mesh_rotation(this->buttress_lines, trsf, old_bb, new_bb);
+        for (PaintedSupportEntity &ps : this->painted_supports)
+            ps.transform(trsf);
     }
     center_around_origin();
     this->invalidate_bounding_box();
@@ -2027,12 +2035,12 @@ void ModelObject::rotate(double angle, Axis axis)
 
 void ModelObject::rotate(double angle, const Vec3d& axis)
 {
-    const BoundingBoxf3 old_bb = this->buttress_lines.empty() ? BoundingBoxf3() : this->raw_mesh_bounding_box();
+    const BoundingBoxf3 old_bb = (this->buttress_lines.empty() && this->painted_supports.empty()) ? BoundingBoxf3() : this->raw_mesh_bounding_box();
     for (ModelVolume *v : this->volumes) {
         v->rotate(angle, axis);
     }
     this->invalidate_bounding_box();
-    if (!this->buttress_lines.empty() && axis.norm() > EPSILON) {
+    if ((!this->buttress_lines.empty() || !this->painted_supports.empty()) && axis.norm() > EPSILON) {
         const BoundingBoxf3 new_bb = this->raw_mesh_bounding_box();
         const Vec3d pivot = old_bb.defined ? old_bb.center() : Vec3d::Zero();
         Transform3d trsf = Transform3d::Identity();
@@ -2040,6 +2048,8 @@ void ModelObject::rotate(double angle, const Vec3d& axis)
         trsf.rotate(Eigen::AngleAxisd(angle, axis.normalized()));
         trsf.translate(-pivot);
         transform_buttress_lines_after_mesh_rotation(this->buttress_lines, trsf, old_bb, new_bb);
+        for (PaintedSupportEntity &ps : this->painted_supports)
+            ps.transform(trsf);
     }
 
     //BBS update assemble transformation when modify volume rotation
@@ -2061,6 +2071,8 @@ void ModelObject::mirror(Axis axis)
     }
     for (VerticalButtressLine &line : this->buttress_lines)
         line.mirror(axis, height_z);
+    for (PaintedSupportEntity &ps : this->painted_supports)
+        ps.mirror(axis);
     this->invalidate_bounding_box();
 }
 
@@ -2074,6 +2086,8 @@ void ModelObject::scale_mesh_after_creation(const float scale)
     const Vec3d versor(scale, scale, scale);
     for (VerticalButtressLine &line : this->buttress_lines)
         line.scale(versor);
+    for (PaintedSupportEntity &ps : this->painted_supports)
+        ps.scale(versor);
     this->invalidate_bounding_box();
 }
 
@@ -2092,6 +2106,7 @@ void ModelObject::convert_units(ModelObjectPtrs& new_objects, ConversionType con
     new_object->sla_points_status = sla::PointsStatus::NoPoints;
     new_object->brim_points.clear();
     new_object->buttress_lines.clear();
+    new_object->painted_supports.clear();
     new_object->clear_volumes();
     new_object->input_file.clear();
 
@@ -2463,6 +2478,7 @@ ModelObjectPtrs ModelObject::merge_volumes(std::vector<int>& vol_indeces)
     upper->sla_points_status = sla::PointsStatus::NoPoints;
     upper->brim_points.clear();
     upper->buttress_lines.clear();
+    upper->painted_supports.clear();
     upper->clear_volumes();
     upper->input_file.clear();
 
@@ -2571,6 +2587,11 @@ void ModelObject::bake_xy_rotation_into_meshes(size_t instance_idx)
         Transform3d line_trsf = Transform3d::Identity();
         line_trsf.linear() = mesh_trafo_3x3;
         line.transform_anchor_and_normal(line_trsf);
+    }
+    for (PaintedSupportEntity &ps : this->painted_supports) {
+        Transform3d ps_trsf = Transform3d::Identity();
+        ps_trsf.linear() = mesh_trafo_3x3;
+        ps.transform(ps_trsf);
     }
 
     this->invalidate_bounding_box();
@@ -4413,6 +4434,17 @@ bool model_support_island_overrides_data_changed(const ModelObject& mo, const Mo
         return true;
     for (size_t i = 0; i < mo.support_island_overrides.size(); ++i) {
         if (mo.support_island_overrides[i] != mo_new.support_island_overrides[i])
+            return true;
+    }
+    return false;
+}
+
+bool model_painted_supports_data_changed(const ModelObject& mo, const ModelObject& mo_new)
+{
+    if (mo.painted_supports.size() != mo_new.painted_supports.size())
+        return true;
+    for (size_t i = 0; i < mo.painted_supports.size(); ++i) {
+        if (mo.painted_supports[i] != mo_new.painted_supports[i])
             return true;
     }
     return false;

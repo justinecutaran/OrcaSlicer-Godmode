@@ -76,6 +76,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   40. [Annealed Shrinkage Compensation & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation--dimensional-shrinkage-calibration-studio)
   41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset)
   42. [Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance](#42-bambu-safe-travel-gated--deadband-filtered-adaptive-pressure-advance)
+  43. [Unified Typed Support Painting & Parametric Custom Supports](#43-unified-typed-support-painting--parametric-custom-supports)
 
 ---
 
@@ -829,6 +830,33 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 3. Slice: `M900` switches cleanly during travel right before every thread bore, fast outer wall, bridge, or infill island — applying true `15 mm/s @ 1500 mm/s²` PA to every thread and true `200 mm/s` PA to straight walls with **zero mid-wall pauses or blobs**.
 
 *(Full design doc: [`docs/HLSD/adaptive-pa-travel-gating.md`](HLSD/adaptive-pa-travel-gating.md))*
+
+---
+
+### 43. Unified Typed Support Painting & Parametric Custom Supports
+
+**Problem solved:** Complex prints often need **different support types on different features of the same object** — for example, a single clean breakaway wall under a long narrow rib, splayed triangular fins under a narrow boss, periodic gussets tucked under an overhang lip on a vertical wall (without wasting filament dropping towers all the way to the build plate), or localized Tree + Normal supports — without turning on global auto supports everywhere.
+
+#### Support Type Selector (`Support Painting` Gizmo)
+
+| Mode | Purpose | Best Tool(s) |
+|---|---|---|
+| **Auto** | Standard stock enforcer / blocker painting using the object's global support settings. | Circle, Sphere, Fill, Face Select, Edge Select |
+| **Normal** | Localized Normal support zone (`Default` / `Grid` / `Snug`) with independent Top Z distance & style. | Face Select, Edge Select |
+| **Tree** | Localized Tree support zone (`Organic` / `Slim` / `Strong` / `Hybrid`) with independent branch angle & Top Z. | Face Select, Edge Select |
+| **Solid Line** | Single-pass (`line_count = 1`, direct continuous centerline with alternating direction — never a doubled perimeter loop) or multi-line (`1–10`) solid support wall with conformal 3D top, `Exact Top Z`, `End return`, `Base foot`, `Stiffener ribs`, top-tapered `Wave stabilization`, and shared-seam deduplication across neighboring faces. | **Line Stroke** (freehand drag), Edge Select, Face Select (`Perimeter` / `Centerline` / `Both`, `Merge shared seam` / `Outer perimeter only`) |
+| **Triangular Fin** | `1–6` symmetric splayed legs (`0–60°`) in **Finned** (discrete tapered fins along the stroke) or **Continuous** mode, with tie-bars, base foot, and live inter-layer overlap warning (`h · tan θ > 0.65 · W`). | **Line Stroke**, Edge Select, Face Select |
+| **Wall Gusset** | Periodic triangular gussets along a vertical wall under a top overhang lip: clamps to the wall bottom (never dropping full-height towers to the bed when above Z=0), anchors tightly along the bottom `wall_anchor_height_mm`, and keeps a clean breakaway `wall_xy_gap_mm` mid-wall with optional periodic tack tabs. | **Face Select** (click vertical wall face), Edge Select, Line Stroke |
+| **Vertical** | One-click shortcut straight into the **Vertical Support Buttress** gizmo (Feature #14). | Dedicated vertical gizmo |
+
+#### Workflow & Persistence
+1. Select your object and open **Support Painting** (`L`).
+2. Choose a **Support type** at the top of the gizmo (`Solid Line`, `Triangular Fin`, `Wall Gusset`, `Normal`, `Tree`, etc.) — you do **not** need to enable global `Enable support` unless you also want auto supports on unpainted overhangs.
+3. Draw directly along any overhang with **Line Stroke**, snap to crease edges/loops with **Edge Select**, or click underside / vertical wall faces with **Face Select**. A translucent Royal Blue 3D preview updates live as you drag or tweak parameters.
+4. Click any entry in **Placed custom supports** to edit its sliders live, click **`X`** (or Right-click / Shift+Click near a stroke) to remove it, or use **Undo / Redo** (`Ctrl+Z` / `Ctrl+Y`).
+5. Save as `.3mf` — all custom supports and typed zones transform automatically when you rotate, mirror, or scale the object and persist cleanly in `Metadata/painted_supports.config`.
+
+*(Full design doc: [`docs/HLSD/typed-painted-supports.md`](HLSD/typed-painted-supports.md))*
 
 ---
 

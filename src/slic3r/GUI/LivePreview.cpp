@@ -237,6 +237,7 @@ void LivePreviewService::set_tier_enabled(LivePreviewTier tier, bool enabled)
             m_support_base_vol.reset();
             m_support_iface_vol.reset();
             m_support_buttress_vol.reset();
+            m_support_custom_painted_vol.reset();
             m_islands_flat.clear();
             unregister_island_raycasters(m_plater.canvas3D());
             break;
@@ -341,6 +342,7 @@ void LivePreviewService::clear_overlays(GLCanvas3D *canvas)
     m_support_base_vol.reset();
     m_support_iface_vol.reset();
     m_support_buttress_vol.reset();
+    m_support_custom_painted_vol.reset();
     m_support_overridden_tint_vol.reset();
     m_support_selected_highlight_vol.reset();
     m_brim_vol.reset();
@@ -757,6 +759,7 @@ void LivePreviewService::upload_supports_to_gl(const LivePreviewSupportsResult &
     indexed_triangle_set base_its;
     indexed_triangle_set iface_its;
     indexed_triangle_set buttress_its;
+    indexed_triangle_set custom_painted_its;
 
     int next_raycaster_id = 0;
     m_raycaster_canvas    = &canvas;
@@ -767,6 +770,7 @@ void LivePreviewService::upload_supports_to_gl(const LivePreviewSupportsResult &
                 extrude_polygons_to_its(lp.base_polygons, lp.bottom_z, lp.print_z, shift, base_its);
                 extrude_polygons_to_its(lp.interface_polygons, lp.bottom_z, lp.print_z, shift, iface_its);
                 extrude_polygons_to_its(lp.buttress_polygons, lp.bottom_z, lp.print_z, shift, buttress_its);
+                extrude_polygons_to_its(lp.custom_painted_polygons, lp.bottom_z, lp.print_z, shift, custom_painted_its);
             }
         }
 
@@ -796,7 +800,8 @@ void LivePreviewService::upload_supports_to_gl(const LivePreviewSupportsResult &
 
     m_support_base_vol     = make_overlay_volume(base_its,     ColorRGBA(0.15f, 0.75f, 0.35f, 0.52f));
     m_support_iface_vol    = make_overlay_volume(iface_its,    ColorRGBA(0.95f, 0.72f, 0.15f, 0.65f));
-    m_support_buttress_vol = make_overlay_volume(buttress_its, ColorRGBA(0.20f, 0.72f, 0.95f, 0.60f));
+    m_support_buttress_vol       = make_overlay_volume(buttress_its,       ColorRGBA(0.20f, 0.72f, 0.95f, 0.60f));
+    m_support_custom_painted_vol = make_overlay_volume(custom_painted_its, ColorRGBA(0.23f, 0.51f, 0.96f, 0.65f));
     m_supports_populated   = true;
     refresh_island_highlights_and_orphans();
 }
@@ -892,6 +897,7 @@ void LivePreviewService::render_overlays(GLCanvas3D &canvas)
         render_overlay_gl_volume(m_support_base_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_iface_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_buttress_vol.get(), shader, view_matrix, stale);
+        render_overlay_gl_volume(m_support_custom_painted_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_overridden_tint_vol.get(), shader, view_matrix, stale);
         render_overlay_gl_volume(m_support_selected_highlight_vol.get(), shader, view_matrix, stale);
     }
@@ -1222,6 +1228,7 @@ indexed_triangle_set LivePreviewService::build_support_preview_mesh_for_object(
         polygons_append(all, lp.base_polygons);
         polygons_append(all, lp.interface_polygons);
         polygons_append(all, lp.buttress_polygons);
+        polygons_append(all, lp.custom_painted_polygons);
         extrude_polygons_to_its(all, lp.bottom_z, lp.print_z, shift, out_its);
     }
     return out_its;

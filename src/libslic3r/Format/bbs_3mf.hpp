@@ -179,7 +179,8 @@ enum {
     brim_points_format_version = 0,
     buttress_lines_format_version = 1,
     buttress_lines_format_version_v2 = 2,
-    support_island_overrides_format_version = 1
+    support_island_overrides_format_version = 1,
+    painted_supports_format_version = 1
 };
 
 const int EXPORT_STAGE_OPEN_3MF         = 0;
