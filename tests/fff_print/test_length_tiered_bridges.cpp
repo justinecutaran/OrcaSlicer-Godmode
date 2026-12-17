@@ -91,7 +91,7 @@ TEST_CASE("Disabling length-tiered bridges matches stock G-code byte-for-byte", 
         { "enable_length_tiered_bridges", false },
         { "bridge_short_speed", 90.0 },
         { "bridge_long_speed", 15.0 },
-        { "bridge_fan_prespin_ms", 400 }
+        { "bridge_fan_prespin_ms", 0 }
     });
 
     const std::string gcode_stock = extract_executable_gcode(Test::slice({ make_dual_span_bridge_mesh() }, cfg_stock));
@@ -236,4 +236,61 @@ TEST_CASE("Dual-span bridge applies tier speeds, fan control, pre-spin, and stri
     // Pre-spin emits M106 S255 strictly BEFORE entering the Long bridge `;TYPE:Bridge` section!
     REQUIRE(m106_255_line_idx < long_bridge_type_idx);
     REQUIRE(first_long_extrude_idx > m106_255_line_idx);
+}
+
+TEST_CASE("Bridge fan pre-spin works on regular bridges with length-tiered bridges disabled", "[LengthTieredBridges]")
+{
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    cfg.set_deserialize_strict({
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "enable_support", false },
+        { "skirt_loops", 0 },
+        { "brim_type", "no_brim" },
+        { "wall_loops", 2 },
+        { "sparse_infill_density", "15%" },
+        { "enable_length_tiered_bridges", false },
+        { "bridge_fan_prespin_ms", 400 },
+        { "fan_min_speed", { 20 } },
+        { "fan_max_speed", { 20 } },
+        { "overhang_fan_speed", { 100 } },
+        { "overhang_fan_threshold", { "95%" } },
+        { "close_fan_the_first_x_layers", { 0 } },
+        { "full_fan_speed_layer", { 0 } },
+        { "gcode_comments", true }
+    });
+
+    const std::string gcode = Test::slice({ make_dual_span_bridge_mesh() }, cfg);
+
+    bool in_bridge_layer = false;
+    int  m106_255_line   = -1;
+    int  first_bridge_type_line = -1;
+    int  line_num = 0;
+
+    std::istringstream iss(gcode);
+    std::string        line;
+    while (std::getline(iss, line)) {
+        ++line_num;
+        if (line.rfind(";Z:", 0) == 0) {
+            const double z = std::stod(line.substr(3));
+            in_bridge_layer = (z >= 4.05 && z <= 4.35);
+            continue;
+        }
+        if (!in_bridge_layer)
+            continue;
+        if (line.rfind("M106 ", 0) == 0) {
+            const size_t spos = line.find('S');
+            if (spos != std::string::npos) {
+                const int s = std::atoi(line.c_str() + spos + 1);
+                if (s >= 254 && m106_255_line < 0)
+                    m106_255_line = line_num;
+            }
+        } else if (line.rfind(";TYPE:Bridge", 0) == 0 && first_bridge_type_line < 0) {
+            first_bridge_type_line = line_num;
+        }
+    }
+
+    REQUIRE(m106_255_line > 0);
+    REQUIRE(first_bridge_type_line > 0);
+    REQUIRE(m106_255_line < first_bridge_type_line);
 }

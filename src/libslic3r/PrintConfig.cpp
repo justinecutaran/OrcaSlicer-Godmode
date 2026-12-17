@@ -1955,9 +1955,9 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionFloat(20.0));
 
     def = this->add("bridge_fan_prespin_ms", coInt);
-    def->label = L("Bridge tier fan pre-spin");
+    def->label = L("Bridge fan pre-spin");
     def->category = L("Quality");
-    def->tooltip = L("Lookahead time in milliseconds to spin up the part cooling fan before entering a tiered bridge that requests a higher fan speed. Set to 0 to disable pre-spin.");
+    def->tooltip = L("Lookahead time in milliseconds to spin up the part cooling fan before entering a bridge or overhang that requests a higher fan speed. Applies to standard external/internal bridges as well as length-tiered bridges. Set to 0 to disable pre-spin.");
     def->sidetext = L("ms");
     def->min = 0;
     def->max = 1500;

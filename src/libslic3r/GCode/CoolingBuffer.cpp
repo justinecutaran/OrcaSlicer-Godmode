@@ -950,8 +950,14 @@ std::string CoolingBuffer::apply_layer_cooldown(
     bool overhang_geom_fan_active = false;
     int  overhang_geom_fan_speed_req = -2;
 
-    // Optional lookahead pre-spin for tiered bridges requesting a fan increase.
-    std::unordered_map<size_t, int> prespin_fan_at_line;
+    // Optional lookahead pre-spin for bridges/overhangs requesting a fan increase
+    // (works for tiered bridges as well as regular external/internal bridges).
+    struct PrespinRequest {
+        int  explicit_speed  = -1;
+        bool overhang        = false;
+        bool internal_bridge = false;
+    };
+    std::unordered_map<size_t, PrespinRequest> prespin_fan_at_line;
     const int prespin_ms = m_gcodegen.config().bridge_fan_prespin_ms.value;
     if (prespin_ms > 0) {
         const float prespin_sec = 0.001f * float(prespin_ms);
@@ -965,25 +971,34 @@ std::string CoolingBuffer::apply_layer_cooldown(
                                     CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START |
                                     CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END;
         for (size_t idx = 0; idx < lines.size(); ++idx) {
-            if ((lines[idx]->type & CoolingLine::TYPE_BRIDGE_TIER_FAN_START) && lines[idx]->bridge_tier_fan_speed >= 0) {
-                float accum = 0.f;
-                size_t k = idx;
-                // GCode emits `G1 F... ;_EXTRUDE_SET_SPEED` immediately before `;_BRIDGE_TIER_FAN_START`,
-                // and CoolingBuffer accumulates the bridge's own future extrusion time onto that line.
-                // Skip that header line without counting its future bridge time as prior pre-spin time.
-                if (k > 0 && (lines[k - 1]->type & CoolingLine::TYPE_ADJUSTABLE))
-                    --k;
-                while (k > 0 && accum < prespin_sec) {
-                    if (lines[k - 1]->type & barrier_mask)
-                        break;
-                    --k;
-                    accum += lines[k]->time;
-                }
-                if (k < idx) {
-                    auto it = prespin_fan_at_line.find(k);
-                    if (it == prespin_fan_at_line.end() || lines[idx]->bridge_tier_fan_speed > it->second)
-                        prespin_fan_at_line[k] = lines[idx]->bridge_tier_fan_speed;
-                }
+            const bool is_tier_bridge = (lines[idx]->type & CoolingLine::TYPE_BRIDGE_TIER_FAN_START) &&
+                                        lines[idx]->bridge_tier_fan_speed >= 0;
+            const bool is_overhang_bridge = (lines[idx]->type & CoolingLine::TYPE_OVERHANG_FAN_START) != 0;
+            const bool is_internal_bridge = (lines[idx]->type & CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START) != 0;
+            if (!is_tier_bridge && !is_overhang_bridge && !is_internal_bridge)
+                continue;
+
+            float accum = 0.f;
+            size_t k = idx;
+            // GCode emits `G1 F... ;_EXTRUDE_SET_SPEED` immediately before bridge/overhang fan start markers,
+            // and CoolingBuffer accumulates the bridge's own future extrusion time onto that line.
+            // Skip that header line without counting its future bridge time as prior pre-spin time.
+            if (k > 0 && (lines[k - 1]->type & CoolingLine::TYPE_ADJUSTABLE))
+                --k;
+            while (k > 0 && accum < prespin_sec) {
+                if (lines[k - 1]->type & barrier_mask)
+                    break;
+                --k;
+                accum += lines[k]->time;
+            }
+            if (k < idx) {
+                auto &req = prespin_fan_at_line[k];
+                if (is_tier_bridge)
+                    req.explicit_speed = std::max(req.explicit_speed, lines[idx]->bridge_tier_fan_speed);
+                if (is_overhang_bridge)
+                    req.overhang = true;
+                if (is_internal_bridge)
+                    req.internal_bridge = true;
             }
         }
     }
@@ -994,11 +1009,20 @@ std::string CoolingBuffer::apply_layer_cooldown(
         const char *line_end    = gcode.c_str() + line->line_end;
         if (line_start > pos)
             new_gcode.append(pos, line_start - pos);
-        if (bridge_tier_fan_control && !m_belt_band_active && !prespin_fan_at_line.empty()) {
+        if (!m_belt_band_active && !prespin_fan_at_line.empty()) {
             auto it_ps = prespin_fan_at_line.find(line_idx);
-            if (it_ps != prespin_fan_at_line.end() && it_ps->second > m_current_fan_speed) {
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, it_ps->second, part_cooling_fan_min_pwm);
-                m_current_fan_speed = it_ps->second;
+            if (it_ps != prespin_fan_at_line.end()) {
+                int target_speed = -1;
+                if (bridge_tier_fan_control && it_ps->second.explicit_speed >= 0)
+                    target_speed = std::max(target_speed, it_ps->second.explicit_speed);
+                if (overhang_fan_control && it_ps->second.overhang)
+                    target_speed = std::max(target_speed, overhang_fan_speed);
+                if (internal_bridge_fan_control && it_ps->second.internal_bridge)
+                    target_speed = std::max(target_speed, internal_bridge_fan_speed);
+                if (target_speed > m_current_fan_speed) {
+                    new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, target_speed, part_cooling_fan_min_pwm);
+                    m_current_fan_speed = target_speed;
+                }
             }
         }
         if (line->type & CoolingLine::TYPE_SET_TOOL) {
