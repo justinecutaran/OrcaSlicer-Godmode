@@ -1858,7 +1858,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("bridge_print_together", coBool);
     def->label = L("Always print bridges together");
     def->category = L("Quality");
-    def->tooltip = L("Print solid pillar walls first for anchoring, then print all bridge infill lines of each connected bridge span together with its adjacent bridge-edge overhang perimeter walls as one contiguous hot unit without jumping to other features in between.");
+    def->tooltip = L("Print solid pillar walls first for anchoring, then absorb each bridge span's outer edge overhang walls into the bridge itself: promote them to full bridge settings (speed, flow, fan, and length-tier overrides), tuck them slightly inward to weld laterally onto the bridge mat with pillar anchors, and print the entire span as one monotonic serpentine ribbon without printing outer edges last or jumping away in between.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 

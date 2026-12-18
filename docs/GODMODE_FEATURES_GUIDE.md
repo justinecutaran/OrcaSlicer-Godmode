@@ -539,9 +539,10 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 | **Always print bridges together** | `Quality → Bridging` | `bridge_print_together` | `false` | Global, Plate, Object, Modifier, Height Range |
 
 **How it works:**
-- Solid pillar perimeter walls print first for reliable anchoring, while bridge-adjacent overhang perimeter edge walls are detached per span and paired with their matching bridge span.
-- Connected bridge strands (`Bridge` and `Internal Bridge`) on the same layer, region, and extruder are grouped into a single atomic block and printed monotonically strand-by-strand—immediately followed by that span's adjacent overhang perimeter walls (innermost-to-outermost)—without interleaving non-bridge features, even when a single bridge spans Short, Medium, and Long length tiers under `enable_length_tiered_bridges`.
-- Unnecessary retractions and Z-hops between adjacent strands and overhang edges of the same bridge are suppressed while standard retractions are preserved when entering or leaving a bridge island.
+- Solid pillar perimeter walls print first for reliable anchoring, while bridge-adjacent overhang perimeter edge walls are detached per span and absorbed into their matching bridge span via `build_welded_bridge_ribbon()`.
+- Detached outer bridge edges are promoted to full bridge settings (`;TYPE:Bridge` — bridge speed, flow, fan speed, acceleration, and Short/Medium/Long overrides under `enable_length_tiered_bridges`), tucked slightly inward toward the bridge mat (`min(0.92 * pitch, 0.80 * width)` center-to-center spacing) so they weld laterally onto the adjacent bridge strand instead of hanging off in mid-air, and extended onto the solid pillars within the layer's interior contour.
+- Connected bridge strands (`Bridge` and `Internal Bridge`) together with both tucked outer edges print as one uninterrupted, monotonic cross-bridge serpentine ribbon (outer edge → bridge mat → far outer edge, parity-aligned with zero cross-span jumps and no outer walls printed last), even when a single bridge spans multiple tiers under `enable_length_tiered_bridges`.
+- Unnecessary retractions and Z-hops between adjacent strands of the same welded bridge ribbon are suppressed while standard retractions are preserved when entering or leaving a bridge island.
 - Preserves sparse-before-bridge ordering and produces byte-identical G-code when disabled.  
 *(Full design doc: [`docs/HLSD/bridge-ordering.md`](HLSD/bridge-ordering.md))*
 

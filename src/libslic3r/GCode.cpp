@@ -9676,6 +9676,337 @@ ExPolygons build_atomic_bridge_safe_zone(const ExtrusionEntityCollection &coll, 
     return union_ex(offset(lines, band));
 }
 
+// Absorb detached bridge-edge overhang perimeter paths into their matching atomic bridge span:
+//  1) Promote every detached edge to full bridge settings (role, bridge_tier, flow/mm3_per_mm, width, height)
+//     so bridge speed, flow, fan, and length-tier overrides apply uniformly across the entire bridge width.
+//  2) Tuck parallel outer bridge edges slightly inward toward the bridge mat (target center-to-center spacing
+//     min(0.82 * pitch, 0.78 * width)) so they weld laterally onto the adjacent bridge strand instead of
+//     hanging off the outside in mid-air, and anchor their endpoints onto the solid pillars inside lslices.
+//  3) Sort the entire bridge (both outer edges + interior infill strands) monotonically across the cross-bridge
+//     axis with serpentine orientation so the bridge prints as one uninterrupted hot ribbon without printing
+//     outer edges last or jumping back across the span.
+struct WeldedBridgeRibbon {
+    std::vector<ExtrusionPath> ribbon;
+    std::vector<ExtrusionPath> trailing;
+};
+
+template <typename EdgeVec>
+WeldedBridgeRibbon build_welded_bridge_ribbon(
+    const ExtrusionEntityCollection &chained,
+    EdgeVec                         &edges,
+    const Layer                     *layer,
+    const Point                     &last_pos)
+{
+    WeldedBridgeRibbon out;
+
+    // 1) Flatten bridge infill leaves.
+    std::vector<ExtrusionPath> bridge_paths;
+    auto collect_paths = [&](auto &&self, const ExtrusionEntity *ee) -> void {
+        if (!ee)
+            return;
+        if (const auto *sub = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+            for (const ExtrusionEntity *c : sub->entities)
+                self(self, c);
+        } else if (const auto *p = dynamic_cast<const ExtrusionPath *>(ee)) {
+            if (p->polyline.size() >= 2)
+                bridge_paths.push_back(*p);
+        } else if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(ee)) {
+            for (const ExtrusionPath &p : mp->paths)
+                if (p.polyline.size() >= 2)
+                    bridge_paths.push_back(p);
+        }
+    };
+    collect_paths(collect_paths, &chained);
+    if (bridge_paths.empty())
+        return out;
+
+    // 2) Reference strand (longest individual segment across all bridge paths, since FillRectilinear /
+    //    FillMonotonic packs an entire bridge span into a single serpentine ExtrusionPath whose
+    //    first-to-last chord runs perpendicular to the bridge strands).
+    const ExtrusionPath *ref = &bridge_paths.front();
+    Vec2d best_seg(0.0, 0.0);
+    double best_len = 0.0;
+    for (const ExtrusionPath &bp : bridge_paths) {
+        const auto &pts = bp.polyline.points;
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const Vec2d seg(double(pts[i].x() - pts[i - 1].x()), double(pts[i].y() - pts[i - 1].y()));
+            const double len = seg.norm();
+            if (len > best_len) {
+                best_len = len;
+                best_seg = seg;
+                ref      = &bp;
+            }
+        }
+    }
+    if (best_len <= double(SCALED_EPSILON)) {
+        out.ribbon = std::move(bridge_paths);
+        for (auto &dep : edges) {
+            if (dep.emitted)
+                continue;
+            ExtrusionPath welded(ref->role(), ref->mm3_per_mm, ref->width, ref->height);
+            welded.polyline    = dep.path.polyline;
+            welded.bridge_tier = ref->bridge_tier;
+            out.trailing.push_back(std::move(welded));
+            dep.emitted = true;
+        }
+        return out;
+    }
+
+    const Vec2d t_dir = best_seg / best_len;
+    const Vec2d n_dir(-t_dir.y(), t_dir.x());
+    const double strand_w = std::max<double>(double(scale_(ref->width)), double(scale_(0.2)));
+
+    auto proj_s = [&](const Point &pt) -> double { return double(pt.x()) * n_dir.x() + double(pt.y()) * n_dir.y(); };
+    auto proj_t = [&](const Point &pt) -> double { return double(pt.x()) * t_dir.x() + double(pt.y()) * t_dir.y(); };
+    auto path_mid_s = [&](const ExtrusionPath &p) -> double {
+        double sum = 0.0;
+        for (const Point3 &pt : p.polyline.points)
+            sum += proj_s(Point(pt.x(), pt.y()));
+        return p.polyline.points.empty() ? 0.0 : sum / double(p.polyline.points.size());
+    };
+
+    double s_min = std::numeric_limits<double>::max();
+    double s_max = std::numeric_limits<double>::lowest();
+    double left_t_lo = 0.0, left_t_hi = 0.0;
+    double right_t_lo = 0.0, right_t_hi = 0.0;
+    std::vector<double> infill_s;
+    for (const ExtrusionPath &bp : bridge_paths) {
+        const auto &pts = bp.polyline.points;
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const Vec2d seg(double(pts[i].x() - pts[i - 1].x()), double(pts[i].y() - pts[i - 1].y()));
+            const double len = seg.norm();
+            if (len < 1.5 * strand_w || std::abs((seg / len).dot(t_dir)) < 0.85)
+                continue;
+            const Point pa(pts[i - 1].x(), pts[i - 1].y());
+            const Point pb(pts[i].x(),     pts[i].y());
+            const double s    = 0.5 * (proj_s(pa) + proj_s(pb));
+            const double t_lo = std::min(proj_t(pa), proj_t(pb));
+            const double t_hi = std::max(proj_t(pa), proj_t(pb));
+            infill_s.push_back(s);
+            if (s < s_min) { s_min = s; left_t_lo  = t_lo; left_t_hi  = t_hi; }
+            if (s > s_max) { s_max = s; right_t_lo = t_lo; right_t_hi = t_hi; }
+        }
+    }
+    if (infill_s.empty()) {
+        for (const ExtrusionPath &bp : bridge_paths) {
+            const double s = path_mid_s(bp);
+            const double ta = proj_t(bp.first_point());
+            const double tb = proj_t(bp.last_point());
+            infill_s.push_back(s);
+            if (s < s_min) { s_min = s; left_t_lo  = std::min(ta, tb); left_t_hi  = std::max(ta, tb); }
+            if (s > s_max) { s_max = s; right_t_lo = std::min(ta, tb); right_t_hi = std::max(ta, tb); }
+        }
+    }
+    const double s_mid = 0.5 * (s_min + s_max);
+
+    // Measure actual bridge strand pitch from sorted adjacent bridge infill strands.
+    std::sort(infill_s.begin(), infill_s.end());
+    std::vector<double> pitches;
+    for (size_t i = 1; i < infill_s.size(); ++i) {
+        const double ds = infill_s[i] - infill_s[i - 1];
+        if (ds > 0.20 * strand_w)
+            pitches.push_back(ds);
+    }
+    double strand_pitch = strand_w;
+    if (!pitches.empty()) {
+        std::nth_element(pitches.begin(), pitches.begin() + pitches.size() / 2, pitches.end());
+        strand_pitch = std::clamp(pitches[pitches.size() / 2], 0.55 * strand_w, 1.25 * strand_w);
+    }
+    // Guarantee solid ~20-23% lateral fusion between welded outer edge and adjacent bridge strand across all densities.
+    const double target_step = std::min(0.92 * strand_pitch, 0.80 * strand_w);
+
+    // Safe interior contour for pillar anchor extensions (prevents extending outside the part).
+    ExPolygons anchor_bound;
+    if (layer && !layer->lslices.empty())
+        anchor_bound = offset_ex(layer->lslices, -0.45f * float(strand_w));
+
+    auto inside_anchor_bound = [&](const Point &pt) -> bool {
+        if (anchor_bound.empty())
+            return false;
+        return std::any_of(anchor_bound.begin(), anchor_bound.end(),
+            [&pt](const ExPolygon &ep) { return ep.contains(pt); });
+    };
+
+    auto extend_anchors = [&](ExtrusionPath &p, double adj_t_lo, double adj_t_hi) {
+        if (anchor_bound.empty() || p.polyline.points.size() < 2)
+            return;
+        const double max_ext = double(scale_(1.0));
+        auto try_extend = [&](Point3 &end_pt, double dir_sign, double target_gap) {
+            const double ext = std::min(target_gap, max_ext);
+            if (ext <= 0.10 * strand_w)
+                return;
+            static constexpr std::array<double, 4> kFracs = { 1.0, 0.75, 0.50, 0.25 };
+            for (double frac : kFracs) {
+                const Point cand(
+                    end_pt.x() + coord_t(std::llround(t_dir.x() * dir_sign * ext * frac)),
+                    end_pt.y() + coord_t(std::llround(t_dir.y() * dir_sign * ext * frac)));
+                if (inside_anchor_bound(cand)) {
+                    end_pt.x() = cand.x();
+                    end_pt.y() = cand.y();
+                    return;
+                }
+            }
+        };
+        const double tf = proj_t(p.first_point());
+        const double tb = proj_t(p.last_point());
+        if (tf <= tb) {
+            if (tf > adj_t_lo) try_extend(p.polyline.points.front(), -1.0, tf - adj_t_lo);
+            if (tb < adj_t_hi) try_extend(p.polyline.points.back(),   1.0, adj_t_hi - tb);
+        } else {
+            if (tb > adj_t_lo) try_extend(p.polyline.points.back(),  -1.0, tb - adj_t_lo);
+            if (tf < adj_t_hi) try_extend(p.polyline.points.front(),  1.0, adj_t_hi - tf);
+        }
+    };
+
+    struct TaggedEdge {
+        ExtrusionPath path;
+        double        s = 0.0;
+    };
+    std::vector<TaggedEdge> left_edges;
+    std::vector<TaggedEdge> right_edges;
+
+    // 3) Promote detached edges to bridge settings and classify parallel left/right vs non-parallel.
+    for (auto &dep : edges) {
+        if (dep.emitted || dep.path.polyline.size() < 2)
+            continue;
+        dep.emitted = true;
+
+        ExtrusionPath welded(ref->role(), ref->mm3_per_mm, ref->width, ref->height);
+        welded.polyline    = dep.path.polyline;
+        welded.bridge_tier = ref->bridge_tier;
+
+        const Vec2d e_vec = (welded.last_point() - welded.first_point()).cast<double>();
+        const double e_len = e_vec.norm();
+        if (e_len > double(SCALED_EPSILON) && std::abs(e_vec.normalized().dot(t_dir)) >= 0.85) {
+            const double se = path_mid_s(welded);
+            if (se < s_mid)
+                left_edges.push_back(TaggedEdge{ std::move(welded), se });
+            else
+                right_edges.push_back(TaggedEdge{ std::move(welded), se });
+        } else {
+            out.trailing.push_back(std::move(welded));
+        }
+    }
+
+    // 4) Tuck left and right bridge edges inward (innermost first) and anchor their ends onto pillars.
+    //    Collinear segments on the same side (within 0.35 * strand_w) share the same wall rank so split
+    //    outer walls align flush rather than stair-stepping.
+    auto assign_ranks = [&](std::vector<TaggedEdge> &vec) {
+        std::vector<size_t> ranks(vec.size(), 0);
+        size_t cur_rank = 0;
+        for (size_t i = 0; i < vec.size(); ++i) {
+            if (i > 0 && std::abs(vec[i].s - vec[i - 1].s) > 0.35 * strand_w)
+                ++cur_rank;
+            ranks[i] = cur_rank;
+        }
+        return ranks;
+    };
+
+    std::sort(left_edges.begin(), left_edges.end(),
+        [](const TaggedEdge &a, const TaggedEdge &b) { return a.s > b.s; });
+    const std::vector<size_t> left_ranks = assign_ranks(left_edges);
+    for (size_t r = 0; r < left_edges.size(); ++r) {
+        const double s_target = s_min - double(left_ranks[r] + 1) * target_step;
+        if (left_edges[r].s < s_target) {
+            const double ds = s_target - left_edges[r].s;
+            const coord_t dx = coord_t(std::llround(n_dir.x() * ds));
+            const coord_t dy = coord_t(std::llround(n_dir.y() * ds));
+            for (Point3 &pt : left_edges[r].path.polyline.points) {
+                pt.x() += dx;
+                pt.y() += dy;
+            }
+            left_edges[r].s = s_target;
+        }
+        extend_anchors(left_edges[r].path, left_t_lo, left_t_hi);
+    }
+
+    std::sort(right_edges.begin(), right_edges.end(),
+        [](const TaggedEdge &a, const TaggedEdge &b) { return a.s < b.s; });
+    const std::vector<size_t> right_ranks = assign_ranks(right_edges);
+    for (size_t r = 0; r < right_edges.size(); ++r) {
+        const double s_target = s_max + double(right_ranks[r] + 1) * target_step;
+        if (right_edges[r].s > s_target) {
+            const double ds = s_target - right_edges[r].s;
+            const coord_t dx = coord_t(std::llround(n_dir.x() * ds));
+            const coord_t dy = coord_t(std::llround(n_dir.y() * ds));
+            for (Point3 &pt : right_edges[r].path.polyline.points) {
+                pt.x() += dx;
+                pt.y() += dy;
+            }
+            right_edges[r].s = s_target;
+        }
+        extend_anchors(right_edges[r].path, right_t_lo, right_t_hi);
+    }
+
+    // 5) Merge outer edges + bridge infill into ONE monotonic cross-bridge serpentine ribbon.
+    std::vector<TaggedEdge> merged;
+    merged.reserve(left_edges.size() + bridge_paths.size() + right_edges.size());
+    for (auto &e : left_edges)
+        merged.push_back(std::move(e));
+    for (auto &bp : bridge_paths) {
+        const double s = path_mid_s(bp);
+        merged.push_back(TaggedEdge{ std::move(bp), s });
+    }
+    for (auto &e : right_edges)
+        merged.push_back(std::move(e));
+
+    std::sort(merged.begin(), merged.end(),
+        [](const TaggedEdge &a, const TaggedEdge &b) { return a.s < b.s; });
+
+    auto min_end_dist = [](const ExtrusionPath &p, const Point &ref_pt) -> double {
+        return std::min((p.first_point() - ref_pt).cast<double>().norm(),
+                        (p.last_point()  - ref_pt).cast<double>().norm());
+    };
+    bool sweep_increasing = true;
+    if (merged.size() > 1 && min_end_dist(merged.back().path, last_pos) < min_end_dist(merged.front().path, last_pos)) {
+        std::reverse(merged.begin(), merged.end());
+        sweep_increasing = false;
+    }
+
+    // Orient multi-strand serpentine infill paths along the monotonic cross-bridge sweep direction first,
+    // then align preceding single-strand edge walls backwards for zero-jump serpentine parity, and
+    // orient remaining single-strand paths forward by nearest endpoint.
+    auto is_multi_strand = [&](const ExtrusionPath &p) -> bool {
+        return std::abs(proj_s(p.first_point()) - proj_s(p.last_point())) > 0.5 * strand_w;
+    };
+    std::vector<bool> oriented(merged.size(), false);
+    for (size_t i = 0; i < merged.size(); ++i) {
+        if (is_multi_strand(merged[i].path)) {
+            const double sf = proj_s(merged[i].path.first_point());
+            const double sb = proj_s(merged[i].path.last_point());
+            if ((sweep_increasing && sf > sb) || (!sweep_increasing && sf < sb))
+                merged[i].path.reverse();
+            oriented[i] = true;
+        }
+    }
+    for (size_t i = 0; i < merged.size(); ++i) {
+        if (!oriented[i])
+            continue;
+        Point target_pt = merged[i].path.first_point();
+        for (size_t j = i; j-- > 0 && !oriented[j]; ) {
+            if ((merged[j].path.first_point() - target_pt).cast<double>().norm() <
+                (merged[j].path.last_point()  - target_pt).cast<double>().norm())
+                merged[j].path.reverse();
+            oriented[j] = true;
+            target_pt   = merged[j].path.first_point();
+        }
+    }
+
+    out.ribbon.reserve(merged.size());
+    Point cur_pt = last_pos;
+    for (size_t i = 0; i < merged.size(); ++i) {
+        if (!oriented[i]) {
+            if ((merged[i].path.last_point()  - cur_pt).cast<double>().norm() <
+                (merged[i].path.first_point() - cur_pt).cast<double>().norm())
+                merged[i].path.reverse();
+        }
+        cur_pt = merged[i].path.last_point();
+        out.ribbon.push_back(std::move(merged[i].path));
+    }
+
+    return out;
+}
+
 } // namespace
 
 // Extrude perimeters: Decide where to put seams (hide or align seams).
@@ -10014,26 +10345,31 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                     const ExPolygons bridge_safe_zone = has_deferred_edges
                         ? edge_grp->zone
                         : build_atomic_bridge_safe_zone(chained);
-                    // Entry move into strand 0 keeps stock retraction; subsequent inter-strand moves
-                    // (and immediately adjacent bridge-edge overhang walls) inside the bridge + anchor
-                    // envelope suppress unnecessary retraction / Z-hop.
-                    gcode += this->extrude_entity(*chained.entities[0], extrusion_name);
-                    ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
-                    for (size_t ci = 1; ci < chained.entities.size(); ++ci)
-                        gcode += this->extrude_entity(*chained.entities[ci], extrusion_name);
                     if (has_deferred_edges) {
-                        // Print inner bridge-edge overhang walls first so they weld onto the freshly
-                        // laid bridge infill strands, then outer overhang walls leaning on them.
-                        std::stable_sort(edge_grp->edges.begin(), edge_grp->edges.end(),
-                            [](const DeferredBridgeEdgePath &a, const DeferredBridgeEdgePath &b) {
-                                return a.inset_idx > b.inset_idx;
-                            });
-                        for (auto &dep : edge_grp->edges) {
-                            if (dep.emitted)
-                                continue;
-                            gcode += this->extrude_entity(dep.path, "perimeter");
-                            dep.emitted = true;
+                        WeldedBridgeRibbon welded = build_welded_bridge_ribbon(chained, edge_grp->edges, m_layer, m_last_pos.to_point());
+                        if (!welded.ribbon.empty()) {
+                            // Entry move into strand 0 (outermost welded edge on the entry side) keeps stock retraction;
+                            // subsequent strands sweep monotonically across the entire bridge (outer edge -> infill -> far outer edge)
+                            // inside ScopedAtomicBridgeRegion with identical bridge settings and no cross-bridge jumps.
+                            gcode += this->extrude_entity(welded.ribbon[0], extrusion_name);
+                            ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
+                            for (size_t ri = 1; ri < welded.ribbon.size(); ++ri)
+                                gcode += this->extrude_entity(welded.ribbon[ri], extrusion_name);
+                            for (const ExtrusionPath &tp : welded.trailing)
+                                gcode += this->extrude_entity(tp, extrusion_name);
+                        } else {
+                            gcode += this->extrude_entity(*chained.entities[0], extrusion_name);
+                            ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
+                            for (size_t ci = 1; ci < chained.entities.size(); ++ci)
+                                gcode += this->extrude_entity(*chained.entities[ci], extrusion_name);
                         }
+                    } else {
+                        // Entry move into strand 0 keeps stock retraction; subsequent inter-strand moves
+                        // inside the bridge + anchor envelope suppress unnecessary retraction / Z-hop.
+                        gcode += this->extrude_entity(*chained.entities[0], extrusion_name);
+                        ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
+                        for (size_t ci = 1; ci < chained.entities.size(); ++ci)
+                            gcode += this->extrude_entity(*chained.entities[ci], extrusion_name);
                     }
                 } else {
                     for (ExtrusionEntity *ee : chained.entities)

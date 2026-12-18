@@ -319,7 +319,12 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
         int    overhang_before_first_bridge = 0;
         int    overhang_after_first_bridge  = 0;
         int    bridge_blocks                = 0;
+        int    non_monotonic_bridge_blocks  = 0;
+        double bridge_e                     = 0.0;
         double total_e                      = 0.0;
+        double max_bridge_or_oh_y           = -1e9;
+        double min_bridge_or_oh_y           =  1e9;
+        std::string diag;
     };
 
     auto inspect_bridge_layer = [](const std::string &gcode) -> LayerTypeStats {
@@ -327,12 +332,41 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
         bool           in_bridge_layer = false;
         bool           seen_bridge     = false;
         std::string    cur_type;
-        double         last_e = 0.0;
+        double         cur_x = 0.0, cur_y = 0.0;
+        std::vector<double> block_strand_ys;
+        std::ostringstream  diag;
+
+        auto flush_bridge_block = [&]() {
+            if (block_strand_ys.size() >= 3) {
+                int pos_steps = 0, neg_steps = 0;
+                for (size_t i = 1; i < block_strand_ys.size(); ++i) {
+                    const double dy = block_strand_ys[i] - block_strand_ys[i - 1];
+                    if (dy > 0.15) ++pos_steps;
+                    else if (dy < -0.15) ++neg_steps;
+                }
+                if (pos_steps > 0 && neg_steps > 0) {
+                    ++st.non_monotonic_bridge_blocks;
+                    diag << "NON-MONO block ys:";
+                    for (double y : block_strand_ys) diag << " " << y;
+                    diag << "\n";
+                }
+            }
+            block_strand_ys.clear();
+        };
+
+        auto parse_coord = [](const std::string &line, const char *key, double &out) -> bool {
+            const size_t p = line.find(key);
+            if (p == std::string::npos)
+                return false;
+            out = std::atof(line.c_str() + p + 2);
+            return true;
+        };
 
         std::istringstream iss(gcode);
         std::string        line;
         while (std::getline(iss, line)) {
             if (line.rfind(";Z:", 0) == 0) {
+                flush_bridge_block();
                 const double z = std::stod(line.substr(3));
                 in_bridge_layer = (z >= 4.05 && z <= 4.35);
                 cur_type.clear();
@@ -341,6 +375,7 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
             if (!in_bridge_layer)
                 continue;
             if (line.rfind(";TYPE:", 0) == 0) {
+                flush_bridge_block();
                 cur_type = line.substr(6);
                 if (cur_type == "Bridge") {
                     seen_bridge = true;
@@ -351,15 +386,41 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
                     else
                         ++st.overhang_before_first_bridge;
                 }
-            } else if (line.rfind("G1 ", 0) == 0 && (line.find(" X") != std::string::npos || line.find(" Y") != std::string::npos)) {
+            } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+                const double prev_x = cur_x, prev_y = cur_y;
+                const bool has_x = parse_coord(line, " X", cur_x);
+                const bool has_y = parse_coord(line, " Y", cur_y);
                 const size_t epos = line.find(" E");
-                if (epos != std::string::npos) {
+                if (epos != std::string::npos && (has_x || has_y)) {
                     const double e = std::atof(line.c_str() + epos + 2);
-                    if (e > 0.0)
+                    if (e > 0.0) {
                         st.total_e += e;
+                        if (cur_type == "Bridge") {
+                            st.bridge_e += e;
+                            const double dx = std::abs(cur_x - prev_x);
+                            const double dy = std::abs(cur_y - prev_y);
+                            if (dx > 5.0 && dy < 0.2) {
+                                const double mid_y = 0.5 * (prev_y + cur_y);
+                                block_strand_ys.push_back(mid_y);
+                                st.min_bridge_or_oh_y = std::min(st.min_bridge_or_oh_y, mid_y);
+                                st.max_bridge_or_oh_y = std::max(st.max_bridge_or_oh_y, mid_y);
+                            }
+                        } else if (cur_type == "Overhang wall") {
+                            const double dx = std::abs(cur_x - prev_x);
+                            const double dy = std::abs(cur_y - prev_y);
+                            if (dx > 5.0 && dy < 0.2) {
+                                const double mid_y = 0.5 * (prev_y + cur_y);
+                                diag << "OH strand y=" << mid_y << " x=" << prev_x << "->" << cur_x << "\n";
+                                st.min_bridge_or_oh_y = std::min(st.min_bridge_or_oh_y, mid_y);
+                                st.max_bridge_or_oh_y = std::max(st.max_bridge_or_oh_y, mid_y);
+                            }
+                        }
+                    }
                 }
             }
         }
+        flush_bridge_block();
+        st.diag = diag.str();
         return st;
     };
 
@@ -372,12 +433,20 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
     REQUIRE(st_off.bridge_blocks >= 2);
     REQUIRE(st_on.bridge_blocks >= 2);
 
-    // With Option A enabled, overhang walls adjacent to bridges are deferred out of pillar Pass 1
-    // and emitted right after their corresponding bridge infill spans.
-    CHECK(st_on.overhang_after_first_bridge > 0);
+    // With Option A + welded bridge ribbon enabled, bridge-adjacent overhang walls are detached from
+    // pillar Pass 1, promoted to full ;TYPE:Bridge settings (no trailing Overhang wall hanging off),
+    // tucked slightly inward, and printed inline in one monotonic serpentine bridge ribbon.
+    INFO("OFF diag:\n" << st_off.diag << "\nON diag:\n" << st_on.diag);
     CHECK(st_on.overhang_before_first_bridge < st_off.overhang_before_first_bridge);
+    CHECK(st_on.overhang_after_first_bridge == 0);
+    CHECK(st_on.non_monotonic_bridge_blocks == 0);
+    CHECK(st_on.bridge_e > st_off.bridge_e);
+    // Outer bridge edges are tucked strictly inward compared to the stock overhanging outer walls.
+    const double span_y_off = st_off.max_bridge_or_oh_y - st_off.min_bridge_or_oh_y;
+    const double span_y_on  = st_on.max_bridge_or_oh_y  - st_on.min_bridge_or_oh_y;
+    CHECK(span_y_on < span_y_off);
 
-    // Conservation check: no extrusion lines were lost or duplicated when deferring overhang edges.
+    // Conservation check: total extruded plastic stays consistent (small allowance for pillar anchor welding).
     REQUIRE(st_off.total_e > 1.0);
-    CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.03);
+    CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.08);
 }
