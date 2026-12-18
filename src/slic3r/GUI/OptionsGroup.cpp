@@ -922,6 +922,8 @@ void ConfigOptionsGroup::Hide() { Show(false); }
 
 void ConfigOptionsGroup::Show(const bool show)
 {
+    if (!sizer)
+        return;
     sizer->ShowItems(show);
 #if 0  // #ifdef __WXGTK__
     m_panel->Show(show);
@@ -985,7 +987,8 @@ bool ConfigOptionsGroup::update_visibility(ConfigOptionMode mode)
     }
 
     if (hidden_row_cnt == opt_mode_size) {
-        sizer->ShowItems(false);
+        if (sizer)
+            sizer->ShowItems(false);
         return false;
     }
     return true;

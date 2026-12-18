@@ -392,10 +392,11 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             m_target->GetScrollPixelsPerUnit(&step_x, &step_y);
             if (step_y <= 0)
                 step_y = FromDIP(20);
-            const int virt_h   = m_target->GetVirtualSize().GetHeight();
-            const int client_h = m_target->GetClientSize().GetHeight();
-            const int max_px   = std::max(0, virt_h - client_h);
-            const int max_u    = (max_px + step_y - 1) / step_y;
+            const int virt_h         = m_target->GetVirtualSize().GetHeight();
+            const int client_h       = m_target->GetClientSize().GetHeight();
+            const int scroll_units   = (virt_h + step_y - 1) / step_y;
+            const int lines_per_page = std::max(1, client_h / step_y);
+            const int max_u          = std::max(0, scroll_units - lines_per_page);
             int sx = 0, sy = 0;
             m_target->GetViewStart(&sx, &sy);
             const int lines_per_action = std::max(1, evt.GetLinesPerAction());
@@ -413,7 +414,7 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             int  track_h    = 0;
             int  thumb_y    = 0;
             int  thumb_h    = 0;
-            int  max_px     = 0;
+            int  max_u      = 0;
             int  step_y     = 20;
         };
 
@@ -428,8 +429,13 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             int step_x = 0, step_y = 0;
             m_target->GetScrollPixelsPerUnit(&step_x, &step_y);
             m.step_y = step_y > 0 ? step_y : FromDIP(20);
-            m.max_px = std::max(0, virt_h - client_h);
-            if (m.track_h <= 0 || client_h <= 0 || m.max_px <= 0 || virt_h <= 0)
+            if (m.track_h <= 0 || client_h <= 0 || virt_h <= client_h)
+                return m;
+
+            const int scroll_units   = (virt_h + m.step_y - 1) / m.step_y;
+            const int lines_per_page = std::max(1, client_h / m.step_y);
+            m.max_u = std::max(0, scroll_units - lines_per_page);
+            if (m.max_u <= 0)
                 return m;
 
             m.scrollable = true;
@@ -437,9 +443,9 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             m.thumb_h = std::clamp(int(std::lround(double(m.track_h) * double(client_h) / double(virt_h))), min_thumb, m.track_h);
             int sx = 0, sy = 0;
             m_target->GetViewStart(&sx, &sy);
-            const int cur_px = std::clamp(sy * m.step_y, 0, m.max_px);
+            const int cur_u  = std::clamp(sy, 0, m.max_u);
             const int travel = std::max(0, m.track_h - m.thumb_h);
-            m.thumb_y = travel > 0 ? int(std::lround(double(cur_px) / double(m.max_px) * double(travel))) : 0;
+            m.thumb_y = travel > 0 ? int(std::lround(double(cur_u) / double(m.max_u) * double(travel))) : 0;
             return m;
         }
 
@@ -449,9 +455,7 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                 return;
             const int travel = std::max(1, m.track_h - m.thumb_h);
             const double frac = std::clamp(double(thumb_y) / double(travel), 0.0, 1.0);
-            const int target_px = int(std::lround(frac * double(m.max_px)));
-            const int max_u = (m.max_px + m.step_y - 1) / m.step_y;
-            const int new_sy = std::clamp((target_px + m.step_y / 2) / m.step_y, 0, max_u);
+            const int new_sy = std::clamp(int(std::lround(frac * double(m.max_u))), 0, m.max_u);
             int sx = 0, sy = 0;
             m_target->GetViewStart(&sx, &sy);
             if (new_sy != sy) {
@@ -534,24 +538,17 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
         int  m_last_ch { -1 };
     };
 
-    // BBS: fix scroll to tip view
-    class PageScrolledWindow : public wxScrolledWindow
+    // wxScrollHelperBase::ScrollLayout() clamps sizer height to clientSize.y whenever
+    // IsScrollbarShown(wxVERTICAL) is false (which wxSHOW_SB_NEVER sets). This subclass
+    // preserves full vertical virtual height for the sizer while keeping native Win32
+    // scrollbars hidden and syncing the sibling ThemedVScrollbar without paint-loop invalidations.
+    class HiddenBarScrolledWindow : public wxScrolledWindow
     {
     public:
-        PageScrolledWindow(wxWindow *parent)
-            : wxScrolledWindow(parent,
-                               wxID_ANY,
-                               wxDefaultPosition,
-                               wxDefaultSize,
-                               wxTAB_TRAVERSAL      // Allows for traversal via tab key
-                            )
+        HiddenBarScrolledWindow(wxWindow *parent)
+            : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL)
         {
             ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
-            Bind(wxEVT_SCROLL_CHANGED, [this](auto &e) {
-                wxWindow *child = dynamic_cast<wxWindow *>(e.GetEventObject());
-                if (child != this)
-                    EnsureVisible(child);
-            });
             Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent &e) {
                 if (m_scrollbar)
                     m_scrollbar->scroll_by_wheel(e);
@@ -563,13 +560,50 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
                     m_scrollbar->sync_if_changed();
                 e.Skip();
             });
-            Bind(wxEVT_PAINT, [this](wxPaintEvent &e) {
+        }
+
+        void set_scrollbar(ThemedVScrollbar *sb) { m_scrollbar = sb; }
+
+        bool Layout() override
+        {
+            if (wxSizer *sizer = GetSizer()) {
+                if (m_in_layout)
+                    return true;
+                const wxSize client_sz = GetClientSize();
+                if (client_sz.x <= 0 || client_sz.y <= 0)
+                    return wxScrolledWindow::Layout();
+                m_in_layout = true;
+                const wxSize best_sz = sizer->CalcMin();
+                const wxSize virt_sz(client_sz.x, std::max(client_sz.y, best_sz.y));
+                if (GetVirtualSize() != virt_sz)
+                    SetVirtualSize(virt_sz);
+                sizer->SetDimension(CalcScrolledPosition(wxPoint(0, 0)), virt_sz);
+                m_in_layout = false;
                 if (m_scrollbar)
                     m_scrollbar->sync_if_changed();
-                e.Skip();
+                return true;
+            }
+            return wxScrolledWindow::Layout();
+        }
+
+    protected:
+        ThemedVScrollbar *m_scrollbar { nullptr };
+        bool              m_in_layout { false };
+    };
+
+    // BBS: fix scroll to tip view
+    class PageScrolledWindow : public HiddenBarScrolledWindow
+    {
+    public:
+        PageScrolledWindow(wxWindow *parent)
+            : HiddenBarScrolledWindow(parent)
+        {
+            Bind(wxEVT_SCROLL_CHANGED, [this](auto &e) {
+                wxWindow *child = dynamic_cast<wxWindow *>(e.GetEventObject());
+                if (child != this)
+                    EnsureVisible(child);
             });
         }
-        void set_scrollbar(ThemedVScrollbar *sb) { m_scrollbar = sb; }
         virtual bool ShouldScrollToChildOnFocus(wxWindow *child)
         {
             EnsureVisible(child);
@@ -621,8 +655,6 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
             if (m_scrollbar)
                 m_scrollbar->sync_if_changed();
         }
-    private:
-        ThemedVScrollbar *m_scrollbar { nullptr };
     };
 
     auto *page_view = new PageScrolledWindow(page_parent);
@@ -636,8 +668,8 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
     page_view->set_scrollbar(page_sb);
     m_page_scrollbar = page_sb;
 
-    m_topic_panel = new wxScrolledWindow(page_parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL);
-    m_topic_panel->ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
+    auto *topic_panel = new HiddenBarScrolledWindow(page_parent);
+    m_topic_panel = topic_panel;
     m_topic_panel->SetScrollRate(0, FromDIP(16));
     m_topic_panel->SetMinSize(wxSize(FromDIP(168), -1));
     m_topic_panel->SetMaxSize(wxSize(FromDIP(168), -1));
@@ -648,10 +680,8 @@ ParamsPanel::ParamsPanel( wxWindow* parent, wxWindowID id, const wxPoint& pos, c
 
     auto *topic_sb = new ThemedVScrollbar(page_parent, m_topic_panel);
     topic_sb->Hide();
+    topic_panel->set_scrollbar(topic_sb);
     m_topic_scrollbar = topic_sb;
-    m_topic_panel->Bind(wxEVT_MOUSEWHEEL, [topic_sb](wxMouseEvent &e) { topic_sb->scroll_by_wheel(e); });
-    m_topic_panel->Bind(wxEVT_SIZE, [topic_sb](wxSizeEvent &e) { topic_sb->sync_if_changed(); e.Skip(); });
-    m_topic_panel->Bind(wxEVT_PAINT, [topic_sb](wxPaintEvent &e) { topic_sb->sync_if_changed(); e.Skip(); });
     //m_page_view->SetScrollRate( 5, 5 );
 
     if (m_mode_region)
@@ -820,6 +850,8 @@ void ParamsPanel::clear_page()
 {
     if (m_page_sizer)
         m_page_sizer->Clear(true);
+    if (m_page_view)
+        m_page_view->Scroll(0, 0);
 }
 
 

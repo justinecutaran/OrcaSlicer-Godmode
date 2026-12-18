@@ -144,7 +144,7 @@ public:
 
 protected:
     size_t      next_group_to_build() const;
-    bool        activate_group(size_t i, ConfigOptionMode mode, std::function<void()> throw_if_canceled);
+    bool        activate_group(size_t i, ConfigOptionMode mode, std::function<void()> throw_if_canceled, bool apply_visibility = true);
 	// Color of TreeCtrlItem. The wxColour will be updated only if the new wxColour pointer differs from the currently rendered one.
 	const wxColour*		m_item_color;
 };

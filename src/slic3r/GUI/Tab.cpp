@@ -9556,7 +9556,7 @@ void Tab::apply_topic_filter()
     if (m_active_page->title() != page_title)
         return;
     for (const ConfigOptionsGroupShp& group : m_active_page->m_optgroups) {
-        if (!group)
+        if (!group || !group->is_activated())
             continue;
         const bool show = group->title == group_title && group->is_visible(m_mode);
         group->Show(show);
@@ -9751,9 +9751,9 @@ bool Tab::tree_sel_change_delayed(wxCommandEvent& event)
         // update_undo_buttons();
         throw_if_canceled();
 
-        //BBS: GUI refactor
-        //m_hsizer->Layout();
-        m_parent->Layout();
+        // Only re-layout the page scroll container (not the entire ParamsPanel) while frozen;
+        // m_page_view->Layout() updates virtual height, scrollbars, and the custom scrollbar thumb.
+        m_page_view->Layout();
         throw_if_canceled();
         // Refresh();
 
@@ -11271,28 +11271,18 @@ void Page::activate(ConfigOptionMode mode, std::function<void()> throw_if_cancel
 #else
     //m_vsizer->AddSpacer(10);
 #endif
+    // Tab::activate_selected_page() immediately runs toggle_options() followed by
+    // update_visibility(m_mode, true), which computes final group visibility and schedules
+    // fixup_items_positions(). Deferring per-group visibility here avoids doing that work twice
+    // on every tab switch.
     for (size_t i = 0; i < m_optgroups.size(); ++i) {
-        activate_group(i, mode, throw_if_canceled);
+        activate_group(i, mode, throw_if_canceled, /*apply_visibility=*/false);
         throw_if_canceled();
     }
-
-#ifdef __WXMSW__
-    // BBS: fix field control position
-    wxTheApp->CallAfter([wp = std::weak_ptr<Page>(shared_from_this())]() {
-        auto page = wp.lock();
-        if (!page)
-            return;
-
-        for (auto group : page->m_optgroups) {
-            if (group->custom_ctrl)
-                group->custom_ctrl->fixup_items_positions();
-        }
-    });
-#endif
 }
 
 // Builds one option group; false when it already has its controls.
-bool Page::activate_group(size_t i, ConfigOptionMode mode, std::function<void()> throw_if_canceled)
+bool Page::activate_group(size_t i, ConfigOptionMode mode, std::function<void()> throw_if_canceled, bool apply_visibility)
 {
     auto& group = m_optgroups[i];
     if (!group->activate(throw_if_canceled))
@@ -11301,7 +11291,8 @@ bool Page::activate_group(size_t i, ConfigOptionMode mode, std::function<void()>
         group->custom_ctrl->set_option_state_registry(&static_cast<Tab*>(m_tab_owner)->option_state_registry());
     m_visibility_applied = false;
     m_vsizer->Add(group->sizer, 0, wxEXPAND | (group->is_legend_line() ? (wxLEFT|wxTOP) : wxALL), m_parent->FromDIP(5)); // ORCA use less margin on parameters section
-    group->update_visibility(mode);
+    if (apply_visibility)
+        group->update_visibility(mode);
 #if HIDE_FIRST_SPLIT_LINE
     // BBS: no line spliter for first group
     if (i == 0) group->stb->Hide();
