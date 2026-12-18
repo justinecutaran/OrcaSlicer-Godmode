@@ -1,6 +1,8 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "libslic3r/BridgeTierPartition.hpp"
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/GCodeReader.hpp"
@@ -12,7 +14,9 @@
 
 #include "test_helpers.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -442,13 +446,14 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
     CHECK(st_on.non_monotonic_bridge_blocks == 0);
     CHECK(st_on.bridge_e > st_off.bridge_e);
     // Outer bridge edges are tucked strictly inward compared to the stock overhanging outer walls.
+    // Outer welded bridge edges never exceed the original object outer envelope.
     const double span_y_off = st_off.max_bridge_or_oh_y - st_off.min_bridge_or_oh_y;
     const double span_y_on  = st_on.max_bridge_or_oh_y  - st_on.min_bridge_or_oh_y;
-    CHECK(span_y_on < span_y_off);
+    CHECK(span_y_on <= span_y_off + 0.05);
 
-    // Conservation check: total extruded plastic stays consistent (small allowance for pillar anchor welding).
+    // Conservation check: total extruded plastic stays consistent (allowing extra full welded strand(s) inside envelope).
     REQUIRE(st_off.total_e > 1.0);
-    CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.08);
+    CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.16);
 }
 
 TEST_CASE("bridge_print_together preserves all outer edge strands on 1-wall 6mm multi-span coupon", "[LengthTieredBridges]")
@@ -543,6 +548,315 @@ TEST_CASE("bridge_print_together preserves all outer edge strands on 1-wall 6mm 
         CAPTURE(walls, b_off, oh_off, ow_off, b_on, oh_on, ow_on);
         REQUIRE(oh_off >= 2 * walls);
         CHECK(oh_on == 0);
-        CHECK(b_on == b_off + oh_off);
+        CHECK(b_on >= b_off + oh_off);
     }
+}
+
+TEST_CASE("bridge_print_together adds extra non-squeezed full welded strands inside object width", "[LengthTieredBridges]")
+{
+    // 6.0 mm wide bridge with 0.50 mm outer wall and 120% bridge density (~0.33 mm pitch):
+    // extra full welded strand(s) fit cleanly inside the 6.0 mm envelope at exact pitch with zero squeezing.
+    auto make_span = []() {
+        auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+            TriangleMesh m = make_cube(x1 - x0, y1 - y0, z1 - z0);
+            m.translate(float(x0), float(y0), float(z0));
+            return m;
+        };
+        TriangleMesh m = box(0.0, 0.0, 0.0, 38.0, 6.0, 1.2);
+        m.merge(box(0.0,  0.0, 1.15,  4.0, 6.0, 6.25));
+        m.merge(box(34.0, 0.0, 1.15, 38.0, 6.0, 6.25));
+        m.merge(box(0.0,  0.0, 6.2,  38.0, 6.0, 7.8));
+        return m;
+    };
+
+    auto slice_span = [&](bool together) {
+        DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+        cfg.set_deserialize_strict({
+            { "layer_height", 0.2 },
+            { "initial_layer_print_height", 0.2 },
+            { "enable_support", false },
+            { "skirt_loops", 0 },
+            { "brim_type", "no_brim" },
+            { "wall_loops", 1 },
+            { "outer_wall_line_width", 0.50 },
+            { "bridge_density", "120%" },
+            { "bridge_flow", 1.0 },
+            { "enable_length_tiered_bridges", false },
+            { "bridge_print_together", together },
+            { "use_relative_e_distances", true },
+            { "gcode_comments", true }
+        });
+        return Test::slice({ make_span() }, cfg);
+    };
+
+    auto collect_bridge_ys = [](const std::string &gcode, int &oh_count) {
+        std::vector<double> ys;
+        oh_count = 0;
+        bool in_layer = false;
+        std::string cur_type;
+        double cx = 0.0, cy = 0.0;
+        auto parse = [](const std::string &l, const char *k, double &o) {
+            const size_t p = l.find(k);
+            if (p == std::string::npos) return false;
+            o = std::atof(l.c_str() + p + 2);
+            return true;
+        };
+        std::istringstream iss(gcode);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind(";Z:", 0) == 0) {
+                const double z = std::stod(line.substr(3));
+                in_layer = (z >= 6.25 && z <= 6.55);
+                cur_type.clear();
+                continue;
+            }
+            if (!in_layer) continue;
+            if (line.rfind(";TYPE:", 0) == 0) {
+                cur_type = line.substr(6);
+            } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+                const double px = cx, py = cy;
+                const bool hx = parse(line, " X", cx);
+                const bool hy = parse(line, " Y", cy);
+                const size_t ep = line.find(" E");
+                if (ep != std::string::npos && (hx || hy) && std::atof(line.c_str() + ep + 2) > 0.0) {
+                    if (std::abs(cx - px) >= 25.0 && std::abs(cy - py) < 0.2) {
+                        if (cur_type == "Bridge")
+                            ys.push_back(0.5 * (cy + py));
+                        else if (cur_type == "Overhang wall")
+                            ++oh_count;
+                    }
+                }
+            }
+        }
+        std::sort(ys.begin(), ys.end());
+        return ys;
+    };
+
+    int oh_off = 0, oh_on = 0;
+    const auto ys_off = collect_bridge_ys(slice_span(false), oh_off);
+    const auto ys_on  = collect_bridge_ys(slice_span(true),  oh_on);
+
+    REQUIRE(oh_off >= 2);
+    CHECK(oh_on == 0);
+    // Must contain at least all infill + outer walls (and can gain extra full strand(s) inside 6.0 mm width).
+    CHECK(ys_on.size() >= ys_off.size() + size_t(oh_off));
+
+    // Verify zero air gap between adjacent welded strands AND zero squeezing below ~0.26 mm.
+    REQUIRE(ys_on.size() >= 6);
+    double max_dy = 0.0, min_dy = 999.0;
+    for (size_t i = 1; i < ys_on.size(); ++i) {
+        const double dy = ys_on[i] - ys_on[i - 1];
+        max_dy = std::max(max_dy, dy);
+        min_dy = std::min(min_dy, dy);
+    }
+    CAPTURE(ys_on.size(), min_dy, max_dy);
+    CHECK(max_dy <= 0.38);
+    CHECK(min_dy >= 0.25);
+    // Outermost centers stay strictly inside the 6.0 mm part width (total center span <= 5.65 mm).
+    CHECK((ys_on.back() - ys_on.front()) <= 5.65);
+}
+
+TEST_CASE("Continuous bridge length curve parsing and piecewise-linear evaluation", "[LengthTieredBridges]")
+{
+    const std::string curve_json =
+        R"([{"span":50,"speed":15,"flow":1.02,"density":120,"fan":100},)"
+        R"({"span":5,"speed":60,"flow":0.80,"density":100,"fan":70},)"
+        R"({"span":15,"speed":40,"flow":0.90,"density":110,"fan":85},)"
+        R"({"span":30,"speed":25,"flow":0.96,"density":115,"fan":95}])";
+
+    const auto knots = parse_bridge_length_curve(curve_json);
+    REQUIRE(knots.size() == 4);
+    CHECK(knots[0].span_mm == Catch::Approx(5.0));
+    CHECK(knots[3].span_mm == Catch::Approx(50.0));
+
+    // Flat clamping outside calibrated bounds.
+    const auto p_low = eval_bridge_curve(knots, 2.0);
+    CHECK(p_low.speed   == Catch::Approx(60.0));
+    CHECK(p_low.flow    == Catch::Approx(0.80));
+    CHECK(p_low.density == Catch::Approx(100.0));
+    CHECK(p_low.fan     == 70);
+
+    const auto p_high = eval_bridge_curve(knots, 80.0);
+    CHECK(p_high.speed   == Catch::Approx(15.0));
+    CHECK(p_high.flow    == Catch::Approx(1.02));
+    CHECK(p_high.density == Catch::Approx(120.0));
+    CHECK(p_high.fan     == 100);
+
+    // Midpoint interpolation between 5 mm and 15 mm (span = 10 mm -> t = 0.5).
+    const auto p_mid = eval_bridge_curve(knots, 10.0);
+    CHECK(p_mid.speed   == Catch::Approx(50.0));
+    CHECK(p_mid.flow    == Catch::Approx(0.85));
+    CHECK(p_mid.density == Catch::Approx(105.0));
+    CHECK(p_mid.fan     == 78);
+
+    // Malformed JSON safely returns empty without throwing.
+    CHECK(parse_bridge_length_curve("{not-valid-json").empty());
+}
+
+TEST_CASE("Continuous per-strand bridge interpolation smoothly transitions speed, flow, density, and fan on tapered bridge", "[LengthTieredBridges]")
+{
+    // Trapezoidal slanted-pillar bridge: unsupported X span grows linearly from ~6 mm at y=0 to ~40 mm at y=20.
+    auto make_tapered_bridge = []() {
+        auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+            TriangleMesh m = make_cube(x1 - x0, y1 - y0, z1 - z0);
+            m.translate(float(x0), float(y0), float(z0));
+            return m;
+        };
+        // Solid base + left vertical pillar (x=0..4) + stepped/slanted right pillar creating 6..38 mm spans across Y=0..20.
+        TriangleMesh m = box(0.0, 0.0, 0.0, 46.0, 20.0, 1.0);
+        m.merge(box(0.0, 0.0, 0.95, 4.0, 20.0, 4.05));
+        // Build slanted right pillar from 20 thin Y slices so span length varies continuously from 6 mm to 38 mm.
+        for (int i = 0; i < 20; ++i) {
+            const double y0 = double(i);
+            const double y1 = double(i + 1) + 0.02;
+            const double gap_x = 6.0 + (32.0 * (double(i) + 0.5) / 20.0);
+            m.merge(box(4.0 + gap_x, y0, 0.95, 46.0, y1, 4.05));
+        }
+        // Top bridge deck at z = 4.0..5.2
+        m.merge(box(0.0, 0.0, 4.0, 46.0, 20.0, 5.2));
+        return m;
+    };
+
+    const std::string curve_json =
+        R"([{"span":5,"speed":70,"flow":0.80,"density":90,"fan":60},)"
+        R"({"span":15,"speed":50,"flow":0.90,"density":105,"fan":75},)"
+        R"({"span":30,"speed":30,"flow":1.00,"density":115,"fan":90},)"
+        R"({"span":50,"speed":15,"flow":1.10,"density":125,"fan":100}])";
+
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    cfg.set_deserialize_strict({
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "enable_support", false },
+        { "skirt_loops", 0 },
+        { "brim_type", "no_brim" },
+        { "wall_loops", 1 },
+        { "sparse_infill_density", "15%" },
+        { "enable_length_tiered_bridges", true },
+        { "bridge_tier_interpolate", true },
+        { "bridge_length_curve", curve_json },
+        { "bridge_print_together", true },
+        { "bridge_angle", 180.0 }, // force horizontal X strands across the tapered Y gap
+        { "filament_max_volumetric_speed", 25.0 },
+        { "slow_down_for_layer_cooling", false },
+        { "fan_min_speed", 40 },
+        { "fan_max_speed", 40 },
+        { "close_fan_the_first_x_layers", 1 },
+        { "full_fan_speed_layer", 2 },
+        { "use_relative_e_distances", true },
+        { "gcode_comments", true }
+    });
+
+    Print print;
+    Model model;
+    Test::init_print({ make_tapered_bridge() }, print, model, cfg);
+    const std::string gcode = Test::gcode(print);
+
+    int n_paths_total = 0, n_paths_with_span = 0;
+    float min_span = 1e9f, max_span = -1.f;
+    for (const Layer *layer : print.objects()[0]->layers()) {
+        if (layer->print_z < 4.05 || layer->print_z > 4.35) continue;
+        for (const LayerRegion *reg : layer->regions()) {
+            auto visit = [&](auto &&self, const ExtrusionEntity *e) -> void {
+                if (!e) return;
+                if (auto *c = dynamic_cast<const ExtrusionEntityCollection *>(e)) {
+                    for (const ExtrusionEntity *ch : c->entities) self(self, ch);
+                } else if (auto *p = dynamic_cast<const ExtrusionPath *>(e)) {
+                    if (p->role() == erBridgeInfill) {
+                        ++n_paths_total;
+                        if (p->bridge_span_mm >= 0.f) {
+                            ++n_paths_with_span;
+                            min_span = std::min(min_span, p->bridge_span_mm);
+                            max_span = std::max(max_span, p->bridge_span_mm);
+                        }
+                    }
+                } else if (auto *mp = dynamic_cast<const ExtrusionMultiPath *>(e)) {
+                    for (const ExtrusionPath &p : mp->paths) {
+                        if (p.role() == erBridgeInfill) {
+                            ++n_paths_total;
+                            if (p.bridge_span_mm >= 0.f) {
+                                ++n_paths_with_span;
+                                min_span = std::min(min_span, p.bridge_span_mm);
+                                max_span = std::max(max_span, p.bridge_span_mm);
+                            }
+                        }
+                    }
+                }
+            };
+            for (const ExtrusionEntity *e : reg->fills.entities) visit(visit, e);
+        }
+    }
+    const auto &rcfg0 = print.default_region_config();
+    CAPTURE(rcfg0.bridge_tier_interpolate.value, rcfg0.bridge_length_curve.value, n_paths_total, n_paths_with_span, min_span, max_span);
+
+    // Inspect bridge layer (z ~ 4.2): collect (y, dx, feedrate_mm_s, e_per_mm, fan_pct) per Bridge strand.
+    struct StrandRec { double y, dx, speed, e_per_mm; int fan; };
+    std::vector<StrandRec> recs;
+    int oh_strands = 0;
+    bool in_bridge_layer = false;
+    std::string cur_type;
+    double cx = 0.0, cy = 0.0, cur_f = 0.0;
+    int cur_fan = -1;
+    auto parse = [](const std::string &l, const char *k, double &o) {
+        const size_t p = l.find(k);
+        if (p == std::string::npos) return false;
+        o = std::atof(l.c_str() + p + 2);
+        return true;
+    };
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            const double z = std::stod(line.substr(3));
+            in_bridge_layer = (z >= 4.05 && z <= 4.35);
+            cur_type.clear();
+            continue;
+        }
+        if (line.rfind("M106 ", 0) == 0) {
+            const size_t sp = line.find(" S");
+            if (sp != std::string::npos)
+                cur_fan = int(std::llround(std::atof(line.c_str() + sp + 2) * 100.0 / 255.0));
+        }
+        if (!in_bridge_layer) continue;
+        if (line.rfind(";TYPE:", 0) == 0) {
+            cur_type = line.substr(6);
+        } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+            parse(line, " F", cur_f);
+            const double px = cx, py = cy;
+            const bool hx = parse(line, " X", cx);
+            const bool hy = parse(line, " Y", cy);
+            const size_t ep = line.find(" E");
+            if (ep != std::string::npos && (hx || hy)) {
+                const double de = std::atof(line.c_str() + ep + 2);
+                const double dx = std::abs(cx - px);
+                const double dy = std::abs(cy - py);
+                if (de > 0.0 && dx >= 4.0 && dy < 0.25) {
+                    if (cur_type == "Bridge")
+                        recs.push_back(StrandRec{ 0.5 * (cy + py), dx, cur_f / 60.0, de / dx, cur_fan });
+                    else if (cur_type == "Overhang wall")
+                        ++oh_strands;
+                }
+            }
+        }
+    }
+
+    REQUIRE(recs.size() >= 15);
+    CHECK(oh_strands == 0);
+
+    // Sort by Y (short-span end -> long-span end) and verify smooth multi-step transition across > 3 distinct speeds.
+    std::sort(recs.begin(), recs.end(), [](const StrandRec &a, const StrandRec &b) { return a.y < b.y; });
+    std::set<int> distinct_speeds;
+    for (const auto &r : recs)
+        distinct_speeds.insert(int(std::llround(r.speed)));
+    CAPTURE(recs.size(), distinct_speeds.size(), recs.front().speed, recs.back().speed,
+            recs.front().e_per_mm, recs.back().e_per_mm, recs.front().fan, recs.back().fan);
+
+    // Must produce genuinely smooth per-strand speeds (well beyond 3 discrete tiers).
+    CHECK(distinct_speeds.size() >= 6);
+    // Short end runs significantly faster with lower flow & lower fan; long end runs slower with higher flow & higher fan.
+    CHECK(recs.front().speed > recs.back().speed + 20.0);
+    CHECK(recs.back().e_per_mm > recs.front().e_per_mm * 1.15);
+    CHECK(recs.back().fan > recs.front().fan + 15);
+    // Zero internal fan markers may leak into exported G-code.
+    CHECK(gcode.find(";_BRIDGE_TIER_FAN") == std::string::npos);
 }

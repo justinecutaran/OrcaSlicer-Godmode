@@ -826,12 +826,45 @@ void TopSurfaceOptimizerDialog::handle_bo_derive_bridge_tiers(const nlohmann::js
     const BoPrediction p_medium = bo.predict(x_medium);
     const BoPrediction p_long   = bo.predict(x_long);
 
+    // Derive continuous multi-knot span curve across the requested calibrated spans + midpoints.
+    std::vector<double> curve_spans;
+    if (payload.contains("curveSpans") && payload["curveSpans"].is_array()) {
+        for (const auto &v : payload["curveSpans"]) {
+            if (v.is_number()) {
+                const double sp = v.get<double>();
+                if (std::isfinite(sp) && sp > 0.0)
+                    curve_spans.push_back(sp);
+            }
+        }
+    }
+    if (curve_spans.empty())
+        curve_spans = { s_span, m_span, l_span };
+    std::sort(curve_spans.begin(), curve_spans.end());
+    curve_spans.erase(std::unique(curve_spans.begin(), curve_spans.end(),
+                                  [](double a, double b) { return std::abs(a - b) < 1e-3; }),
+                      curve_spans.end());
+
+    nlohmann::json j_curve = nlohmann::json::array();
+    for (size_t i = 0; i < curve_spans.size(); ++i) {
+        const double sp = curve_spans[i];
+        const auto x_k  = bo.optimize_for_context({ sp }, 200ULL + static_cast<uint64_t>(i) * 17ULL);
+        const BoPrediction pk = bo.predict(x_k);
+        j_curve.push_back({
+            {"span", sp},
+            {"x", x_k},
+            {"values", vec_to_named_json(specs, x_k)},
+            {"mean", pk.mean},
+            {"std", pk.std}
+        });
+    }
+
     call_web_handler({
         {"cmd", "bo_bridge_tiers_result"},
         {"requestId", req_id},
         {"shortTier",  { {"span", s_span}, {"x", x_short},  {"values", vec_to_named_json(specs, x_short)},  {"mean", p_short.mean},  {"std", p_short.std}  }},
         {"mediumTier", { {"span", m_span}, {"x", x_medium}, {"values", vec_to_named_json(specs, x_medium)}, {"mean", p_medium.mean}, {"std", p_medium.std} }},
-        {"longTier",   { {"span", l_span}, {"x", x_long},   {"values", vec_to_named_json(specs, x_long)},   {"mean", p_long.mean},   {"std", p_long.std}   }}
+        {"longTier",   { {"span", l_span}, {"x", x_long},   {"values", vec_to_named_json(specs, x_long)},   {"mean", p_long.mean},   {"std", p_long.std}   }},
+        {"curveKnots", j_curve}
     }, wxT("HandleTopSurface"));
 }
 
@@ -910,17 +943,45 @@ void TopSurfaceOptimizerDialog::handle_bo_apply_bridge_tiers(const nlohmann::jso
     const double short_max  = std::clamp(payload.value("shortMaxLen", 5.0), 0.5, 100.0);
     const double medium_max = std::clamp(payload.value("mediumMaxLen", 20.0), short_max + 0.5, 300.0);
 
-    const nlohmann::json s_vals = payload.value("shortValues", nlohmann::json::object());
-    const nlohmann::json m_vals = payload.value("mediumValues", nlohmann::json::object());
-    const nlohmann::json l_vals = payload.value("longValues", nlohmann::json::object());
+    const nlohmann::json s_vals      = payload.value("shortValues", nlohmann::json::object());
+    const nlohmann::json m_vals      = payload.value("mediumValues", nlohmann::json::object());
+    const nlohmann::json l_vals      = payload.value("longValues", nlohmann::json::object());
+    const nlohmann::json curve_knots = payload.value("curveKnots", nlohmann::json::array());
+    const bool           interpolate = payload.value("interpolate", !curve_knots.empty());
 
-    wxGetApp().CallAfter([this, short_max, medium_max, s_vals, m_vals, l_vals]() {
+    std::string curve_json;
+    if (curve_knots.is_array() && !curve_knots.empty()) {
+        nlohmann::json compact = nlohmann::json::array();
+        for (const auto &k : curve_knots) {
+            if (!k.is_object() || !k.contains("span") || !k["span"].is_number())
+                continue;
+            const nlohmann::json vals = k.contains("values") && k["values"].is_object() ? k["values"] : k;
+            nlohmann::json entry = { {"span", k["span"].get<double>()} };
+            if (vals.contains("bridge_speed") && vals["bridge_speed"].is_number())
+                entry["speed"] = vals["bridge_speed"].get<double>();
+            if (vals.contains("bridge_flow") && vals["bridge_flow"].is_number())
+                entry["flow"] = vals["bridge_flow"].get<double>();
+            if (vals.contains("bridge_density") && vals["bridge_density"].is_number())
+                entry["density"] = vals["bridge_density"].get<double>();
+            if (vals.contains("bridge_fan_speed") && vals["bridge_fan_speed"].is_number())
+                entry["fan"] = vals["bridge_fan_speed"].get<double>();
+            else if (vals.contains("overhang_fan_speed") && vals["overhang_fan_speed"].is_number())
+                entry["fan"] = vals["overhang_fan_speed"].get<double>();
+            compact.push_back(std::move(entry));
+        }
+        if (!compact.empty())
+            curve_json = compact.dump();
+    }
+
+    wxGetApp().CallAfter([this, short_max, medium_max, s_vals, m_vals, l_vals, curve_json, interpolate]() {
         Tab *print_tab = wxGetApp().get_tab(Preset::TYPE_PRINT);
         if (!print_tab || !wxGetApp().preset_bundle)
             return;
 
         DynamicPrintConfig &cfg = wxGetApp().preset_bundle->prints.get_edited_preset().config;
         apply_bo_value_to_config(cfg, "enable_length_tiered_bridges", 1.0);
+        apply_bo_value_to_config(cfg, "bridge_tier_interpolate", interpolate ? 1.0 : 0.0);
+        apply_bo_value_to_config(cfg, "bridge_length_curve", 0.0, curve_json);
         apply_bo_value_to_config(cfg, "bridge_tier_short_max_len", short_max);
         apply_bo_value_to_config(cfg, "bridge_tier_medium_max_len", medium_max);
 
@@ -949,7 +1010,9 @@ void TopSurfaceOptimizerDialog::handle_bo_apply_bridge_tiers(const nlohmann::jso
 
         call_web_handler({
             {"cmd", "notify"},
-            {"message", "Enabled Length-Tiered Bridges and applied derived Short / Medium / Long tier profiles to active Process preset!"}
+            {"message", interpolate
+                ? "Enabled Continuous Length-Interpolated Bridges and applied smooth GP span curve to active Process preset!"
+                : "Enabled Length-Tiered Bridges and applied derived Short / Medium / Long tier profiles to active Process preset!"}
         }, wxT("HandleTopSurface"));
     });
 }

@@ -757,17 +757,31 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
                 tier_params.hysteresis_mm     = 0.35;
 
                 struct TaggedFrag {
-                    ExPolygon expolygon;
-                    double    angle;
-                    int8_t    tier;
+                    ExPolygon                        expolygon;
+                    double                           angle;
+                    int8_t                           tier;
+                    std::shared_ptr<const ExPolygon> unsupported;
                 };
                 std::vector<TaggedFrag> frags;
-                for (const BridgeWithAngle &ba : detected) {
-                    const double scan_angle = (ba.angle >= 0.0) ? ba.angle : 0.0;
-                    std::vector<TieredBridgeFragment> parts = partition_bridge_by_span_length(ba.expolygon, scan_angle, tier_params);
-                    for (TieredBridgeFragment &part : parts) {
-                        if (!part.expolygon.empty())
-                            frags.push_back(TaggedFrag{ std::move(part.expolygon), ba.angle, part.tier });
+                if (region_config.bridge_tier_interpolate.value) {
+                    // Smooth per-strand interpolation: keep each bridge polygon whole without discrete
+                    // Short/Medium/Long band cuts, retaining the pre-expansion unsupported area so
+                    // Fill can measure each individual strand's exact unsupported span length.
+                    frags.reserve(detected.size());
+                    for (BridgeWithAngle &ba : detected) {
+                        if (ba.expolygon.empty())
+                            continue;
+                        auto unsup_ptr = std::make_shared<ExPolygon>(ba.expolygon);
+                        frags.push_back(TaggedFrag{ std::move(ba.expolygon), ba.angle, int8_t(0), std::move(unsup_ptr) });
+                    }
+                } else {
+                    for (const BridgeWithAngle &ba : detected) {
+                        const double scan_angle = (ba.angle >= 0.0) ? ba.angle : 0.0;
+                        std::vector<TieredBridgeFragment> parts = partition_bridge_by_span_length(ba.expolygon, scan_angle, tier_params);
+                        for (TieredBridgeFragment &part : parts) {
+                            if (!part.expolygon.empty())
+                                frags.push_back(TaggedFrag{ std::move(part.expolygon), ba.angle, part.tier, nullptr });
+                        }
                     }
                 }
 
@@ -796,8 +810,9 @@ void LayerRegion::process_external_surfaces(const Layer *lower_layer, const Poly
                         if (!claimed.empty())
                             merged = diff_ex(merged, claimed);
                         Surface templ{ stBottomBridge, {} };
-                        templ.bridge_angle = frags[k].angle;
-                        templ.bridge_tier  = frags[k].tier;
+                        templ.bridge_angle       = frags[k].angle;
+                        templ.bridge_tier        = frags[k].tier;
+                        templ.bridge_unsupported = frags[k].unsupported;
                         for (ExPolygon &ex : merged) {
                             if (ex.empty())
                                 continue;

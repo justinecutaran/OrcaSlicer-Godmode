@@ -283,11 +283,13 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 #### Global Controls (`Quality → Bridging`)
 | UI Label | Config Key | Default | Range | Purpose |
 |---|---|---|---|---|
-| **Enable length-tiered bridges** | `enable_length_tiered_bridges` | `false` | Boolean | Activates scanline partitioning into Short, Medium, and Long bridge tiers. |
-| **Apply length tiers to internal bridges** | `bridge_tier_apply_to_internal` | `false` | Boolean | Extends span partitioning and tier settings to internal bridges over sparse infill. |
+| **Enable length-tiered bridges** | `enable_length_tiered_bridges` | `false` | Boolean | Activates span-length-aware bridge control (discrete Short/Medium/Long tiers or continuous per-strand interpolation). |
+| **Apply length tiers to internal bridges** | `bridge_tier_apply_to_internal` | `false` | Boolean | Extends span partitioning / continuous interpolation to internal bridges over sparse infill. |
+| **Continuous length interpolation** | `bridge_tier_interpolate` | `false` | Boolean | Smoothly interpolates speed, flow, density (variable scanline pitch), acceleration, and fan speed per individual bridge strand from its exact unsupported span `L_mm` instead of 3 discrete bands. |
+| **Bridge length curve (JSON)** | `bridge_length_curve` | `""` | JSON knot array | Optional multi-knot curve `[{"span":5,"speed":...,"flow":...,"density":...,"accel":...,"fan":...}, ...]` auto-populated by Bayesian Parameter Studio's **Apply Smooth Bridge Curve** (empty = auto-synthesizes a 3-knot curve from Short/Medium/Long). |
 | **Short bridge max span** | `bridge_tier_short_max_len` | `5.0 mm` | `0.5 – 100.0 mm` | Spans `<=` this length use the **Short** tier. |
 | **Medium bridge max span** | `bridge_tier_medium_max_len` | `20.0 mm` | `1.0 – 300.0 mm` | Spans between Short max and this length use **Medium**; longer spans use **Long**. |
-| **Bridge tier fan pre-spin** | `bridge_fan_prespin_ms` | `0 ms` | `0 – 1500 ms` | Lookahead time to spin up the cooling fan *before* entering a tiered bridge requesting higher fan speed. |
+| **Bridge tier fan pre-spin** | `bridge_fan_prespin_ms` | `0 ms` | `0 – 1500 ms` | Lookahead time to spin up the cooling fan *before* entering a bridge requesting higher fan speed. |
 
 #### Per-Tier Settings (`short`, `medium`, `long` — `0` inherits base bridge setting)
 | Parameter | Config Key Pattern | Short Default | Medium Default | Long Default |
@@ -540,7 +542,7 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 
 **How it works:**
 - Solid pillar perimeter walls print first for reliable anchoring, while bridge-adjacent overhang perimeter edge walls are detached per span and absorbed into their matching bridge span via `build_welded_bridge_ribbon()`.
-- Detached outer bridge edges are promoted to full bridge settings (`;TYPE:Bridge` — bridge speed, flow, fan speed, acceleration, and Short/Medium/Long overrides under `enable_length_tiered_bridges`), tucked slightly inward toward the bridge mat (`min(0.92 * pitch, 0.80 * width)` center-to-center spacing) so they weld laterally onto the adjacent bridge strand instead of hanging off in mid-air, and extended onto the solid pillars within the layer's interior contour.
+- Detached outer bridge edges are promoted to the adjacent end strand's full bridge settings (`;TYPE:Bridge` — speed, flow, fan speed, acceleration, width, height, and discrete or continuous length-interpolated bridge overrides), tucked strictly to the exact local bridge pitch (`min(0.92 * local_pitch, 0.80 * local_width)`) against the adjacent bridge strand with zero air gap and zero squeezing, supplemented with additional full welded strands at exact pitch whenever they still fit inside the original outer perimeter boundary (maximizing integer bridge line count while leaving any sub-pitch remainder cleanly on the outside), and extended onto the solid pillars within the layer's interior contour.
 - Connected bridge strands (`Bridge` and `Internal Bridge`) together with both tucked outer edges print as one uninterrupted, monotonic cross-bridge serpentine ribbon (outer edge → bridge mat → far outer edge, parity-aligned with zero cross-span jumps and no outer walls printed last), even when a single bridge spans multiple tiers under `enable_length_tiered_bridges`.
 - Unnecessary retractions and Z-hops between adjacent strands of the same welded bridge ribbon are suppressed while standard retractions are preserved when entering or leaving a bridge island.
 - Preserves sparse-before-bridge ordering and produces byte-identical G-code when disabled.  

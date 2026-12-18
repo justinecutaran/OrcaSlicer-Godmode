@@ -886,7 +886,7 @@
                 opt.textContent = '—';
                 sel.appendChild(opt);
                 sel.disabled = true;
-            } else {
+        } else {
                 sel.disabled = false;
                 if (cube[a.prop] < 0) {
                     const noneOpt = document.createElement('option');
@@ -1647,7 +1647,7 @@
                     if (!wasPrinted && v == null) {
                         rowHtml += `<td><span class="span-cell-excluded" title="${sp} mm was finalized/excluded when Batch ${s.batch || 1} was printed">&mdash;</span></td>`;
                     } else {
-                        rowHtml += `<td><input type="number" class="score-input compact ctx-score" min="1" max="10" step="0.5" placeholder="-" value="${v != null ? v : ''}" data-id="${s.id}" data-span="${sp}" /></td>`;
+                    rowHtml += `<td><input type="number" class="score-input compact ctx-score" min="1" max="10" step="0.5" placeholder="-" value="${v != null ? v : ''}" data-id="${s.id}" data-span="${sp}" /></td>`;
                     }
                 }
             } else {
@@ -1706,7 +1706,7 @@
                 if (newlyFin.length > 0) {
                     renderTableAndMap();
                 } else {
-                    refreshCppModelAndHeatmaps();
+                refreshCppModelAndHeatmaps();
                 }
             });
         });
@@ -1985,24 +1985,39 @@
 
     document.getElementById('btn-derive-tiers').addEventListener('click', () => {
         const obs = collectObservations();
+        const sortedSpans = (state.bridgeSpans || [5, 15, 30, 50]).slice().sort((a, b) => a - b);
+        const curveSpans = [];
+        for (let i = 0; i < sortedSpans.length; i++) {
+            curveSpans.push(sortedSpans[i]);
+            if (i + 1 < sortedSpans.length && (sortedSpans[i + 1] - sortedSpans[i]) >= 6)
+                curveSpans.push(roundTo(0.5 * (sortedSpans[i] + sortedSpans[i + 1]), 1));
+        }
         callCpp('bo_derive_bridge_tiers', {
             params: state.params,
             observations: obs,
-            shortSpan: 4.0,
-            mediumSpan: 12.0,
-            longSpan: 35.0
+            shortSpan: sortedSpans[0] || 5.0,
+            mediumSpan: sortedSpans[Math.floor(sortedSpans.length / 2)] || 15.0,
+            longSpan: sortedSpans[sortedSpans.length - 1] || 50.0,
+            curveSpans: curveSpans
         }, (res) => {
             state.derivedTiers = res;
             const fmt = (t) => {
                 const v = t.values || {};
                 return `Speed ${v.bridge_speed ?? '—'} mm/s, Flow ${v.bridge_flow != null ? Number(v.bridge_flow).toFixed(2) : '—'}, Dens ${v.bridge_density ?? '—'}%, Fan ${v.bridge_fan_speed ?? '—'}% (pred ${Number(t.mean).toFixed(1)})`;
             };
-            document.getElementById('derived-tiers-summary').innerHTML =
-                `<b>Short (4 mm):</b> ${fmt(res.shortTier)}<br>` +
-                `<b>Medium (12 mm):</b> ${fmt(res.mediumTier)}<br>` +
-                `<b>Long (35 mm):</b> ${fmt(res.longTier)}`;
+            const knots = Array.isArray(res.curveKnots) && res.curveKnots.length > 0 ? res.curveKnots : null;
+            if (knots) {
+                document.getElementById('derived-tiers-summary').innerHTML = knots
+                    .map(k => `<b>${k.span} mm:</b> ${fmt(k)}`)
+                    .join('<br>');
+            } else {
+                document.getElementById('derived-tiers-summary').innerHTML =
+                    `<b>Short (4 mm):</b> ${fmt(res.shortTier)}<br>` +
+                    `<b>Medium (12 mm):</b> ${fmt(res.mediumTier)}<br>` +
+                    `<b>Long (35 mm):</b> ${fmt(res.longTier)}`;
+            }
             document.getElementById('btn-apply-tiers').disabled = false;
-            setStatus('Derived optimal Short / Medium / Long bridge profiles from Contextual GP.');
+            setStatus(`Derived smooth ${knots ? knots.length + '-knot ' : ''}bridge span curve from Contextual GP.`);
         });
     });
 
@@ -2014,7 +2029,9 @@
             mediumMaxLen: 20.0,
             shortValues: state.derivedTiers.shortTier.values,
             mediumValues: state.derivedTiers.mediumTier.values,
-            longValues: state.derivedTiers.longTier.values
+            longValues: state.derivedTiers.longTier.values,
+            curveKnots: state.derivedTiers.curveKnots || [],
+            interpolate: true
         });
     });
 

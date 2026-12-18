@@ -18257,6 +18257,8 @@ bool Plater::calib_bayesian_batch(const BoBatchPlateRequest &req, std::string *e
             // specimen on the plate (including CloneSelectedModel) gets its own independent
             // per-object bridge fan speed, speed, flow, and density.
             if (mirror_tiered_bridges) {
+                apply_bo_value_to_config(obj_overrides, "bridge_tier_interpolate", 0.0);
+                apply_bo_value_to_config(obj_overrides, "bridge_length_curve", 0.0, "");
                 if (key == "bridge_fan_speed" || key == "overhang_fan_speed") {
                     apply_bo_value_to_config(obj_overrides, "enable_length_tiered_bridges", 1.0);
                     apply_bo_value_to_config(obj_overrides, "bridge_short_fan_speed", val_pair.first);

@@ -1527,6 +1527,8 @@ static std::vector<std::string> s_Preset_print_options{
     "internal_bridge_density",
     "enable_length_tiered_bridges",
     "bridge_tier_apply_to_internal",
+    "bridge_tier_interpolate",
+    "bridge_length_curve",
     "bridge_tier_short_max_len",
     "bridge_tier_medium_max_len",
     "bridge_short_speed",

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <algorithm>
 #include <iterator>
+#include <memory>
 #include "BoundingBox.hpp"
 
 namespace Slic3r {
@@ -49,6 +50,7 @@ public:
     double          bridge_angle;       // in radians, ccw, 0 = East, only 0+ (negative means undefined)
     unsigned short  extra_perimeters;
     int8_t          bridge_tier;        // -1 = untiered/legacy, 0 = Short, 1 = Medium, 2 = Long
+    std::shared_ptr<const ExPolygon> bridge_unsupported; // Pre-expansion unsupported bridge area for per-strand length interpolation
 
     Surface(SurfaceType _surface_type = stInternal)
         : surface_type(_surface_type),
@@ -58,7 +60,7 @@ public:
         : surface_type(rhs.surface_type), expolygon(rhs.expolygon),
             thickness(rhs.thickness), thickness_layers(rhs.thickness_layers),
             bridge_angle(rhs.bridge_angle), extra_perimeters(rhs.extra_perimeters),
-            bridge_tier(rhs.bridge_tier)
+            bridge_tier(rhs.bridge_tier), bridge_unsupported(rhs.bridge_unsupported)
         {};
 
     Surface(SurfaceType _surface_type, const ExPolygon &_expolygon)
@@ -69,13 +71,13 @@ public:
         : surface_type(other.surface_type), expolygon(_expolygon),
             thickness(other.thickness), thickness_layers(other.thickness_layers),
             bridge_angle(other.bridge_angle), extra_perimeters(other.extra_perimeters),
-            bridge_tier(other.bridge_tier)
+            bridge_tier(other.bridge_tier), bridge_unsupported(other.bridge_unsupported)
         {};
     Surface(Surface &&rhs) noexcept
         : surface_type(rhs.surface_type), expolygon(std::move(rhs.expolygon)),
             thickness(rhs.thickness), thickness_layers(rhs.thickness_layers),
             bridge_angle(rhs.bridge_angle), extra_perimeters(rhs.extra_perimeters),
-            bridge_tier(rhs.bridge_tier)
+            bridge_tier(rhs.bridge_tier), bridge_unsupported(std::move(rhs.bridge_unsupported))
         {};
     Surface(SurfaceType _surface_type, const ExPolygon &&_expolygon)
         : surface_type(_surface_type), expolygon(std::move(_expolygon)),
@@ -85,30 +87,32 @@ public:
         : surface_type(other.surface_type), expolygon(std::move(_expolygon)),
             thickness(other.thickness), thickness_layers(other.thickness_layers),
             bridge_angle(other.bridge_angle), extra_perimeters(other.extra_perimeters),
-            bridge_tier(other.bridge_tier)
+            bridge_tier(other.bridge_tier), bridge_unsupported(other.bridge_unsupported)
         {};
 
     Surface& operator=(const Surface &rhs)
     {
-        surface_type     = rhs.surface_type;
-        expolygon        = rhs.expolygon;
-        thickness        = rhs.thickness;
-        thickness_layers = rhs.thickness_layers;
-        bridge_angle     = rhs.bridge_angle;
-        extra_perimeters = rhs.extra_perimeters;
-        bridge_tier      = rhs.bridge_tier;
+        surface_type       = rhs.surface_type;
+        expolygon          = rhs.expolygon;
+        thickness          = rhs.thickness;
+        thickness_layers   = rhs.thickness_layers;
+        bridge_angle       = rhs.bridge_angle;
+        extra_perimeters   = rhs.extra_perimeters;
+        bridge_tier        = rhs.bridge_tier;
+        bridge_unsupported = rhs.bridge_unsupported;
         return *this;
     }
 
     Surface& operator=(Surface &&rhs) noexcept
     {
-        surface_type     = rhs.surface_type;
-        expolygon        = std::move(rhs.expolygon);
-        thickness        = rhs.thickness;
-        thickness_layers = rhs.thickness_layers;
-        bridge_angle     = rhs.bridge_angle;
-        extra_perimeters = rhs.extra_perimeters;
-        bridge_tier      = rhs.bridge_tier;
+        surface_type       = rhs.surface_type;
+        expolygon          = std::move(rhs.expolygon);
+        thickness          = rhs.thickness;
+        thickness_layers   = rhs.thickness_layers;
+        bridge_angle       = rhs.bridge_angle;
+        extra_perimeters   = rhs.extra_perimeters;
+        bridge_tier        = rhs.bridge_tier;
+        bridge_unsupported = std::move(rhs.bridge_unsupported);
         return *this;
     }
 

@@ -2,9 +2,14 @@
 
 #include "BoundingBox.hpp"
 #include "ClipperUtils.hpp"
+#include "ExtrusionEntity.hpp"
+#include "ExtrusionEntityCollection.hpp"
 #include "Point.hpp"
 #include "Polygon.hpp"
+#include "PrintConfig.hpp"
 #include "libslic3r.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -311,6 +316,365 @@ std::vector<TieredBridgeFragment> partition_bridge_by_span_length(
     }
 
     return out;
+}
+
+std::vector<BridgeCurveKnot> parse_bridge_length_curve(const std::string &curve_json)
+{
+    std::vector<BridgeCurveKnot> knots;
+    if (curve_json.empty())
+        return knots;
+
+    try {
+        const nlohmann::json j = nlohmann::json::parse(curve_json);
+        if (!j.is_array())
+            return knots;
+
+        knots.reserve(j.size());
+        for (const auto &item : j) {
+            if (!item.is_object())
+                continue;
+            if (!item.contains("span") || !item["span"].is_number())
+                continue;
+            const double span = item["span"].get<double>();
+            if (!std::isfinite(span) || span <= 0.0)
+                continue;
+
+            BridgeCurveKnot k;
+            k.span_mm = span;
+            if (item.contains("speed") && item["speed"].is_number()) {
+                const double v = item["speed"].get<double>();
+                if (std::isfinite(v) && v > 0.0)
+                    k.speed = v;
+            }
+            if (item.contains("flow") && item["flow"].is_number()) {
+                const double v = item["flow"].get<double>();
+                if (std::isfinite(v) && v > 0.0)
+                    k.flow = v;
+            }
+            if (item.contains("density") && item["density"].is_number()) {
+                const double v = item["density"].get<double>();
+                if (std::isfinite(v) && v > 0.0)
+                    k.density = v;
+            }
+            if (item.contains("accel") && item["accel"].is_number()) {
+                const double v = item["accel"].get<double>();
+                if (std::isfinite(v) && v > 0.0)
+                    k.accel = v;
+            }
+            if (item.contains("fan") && item["fan"].is_number()) {
+                const double v = item["fan"].get<double>();
+                if (std::isfinite(v) && v >= 0.0)
+                    k.fan = std::clamp(static_cast<int>(std::llround(v)), 0, 100);
+            }
+            knots.push_back(k);
+        }
+    } catch (...) {
+        return {};
+    }
+
+    std::stable_sort(knots.begin(), knots.end(),
+                     [](const BridgeCurveKnot &a, const BridgeCurveKnot &b) { return a.span_mm < b.span_mm; });
+
+    // Deduplicate knots with nearly identical span lengths (keep later entry).
+    std::vector<BridgeCurveKnot> dedup;
+    dedup.reserve(knots.size());
+    for (const BridgeCurveKnot &k : knots) {
+        if (!dedup.empty() && std::abs(k.span_mm - dedup.back().span_mm) < 1e-3)
+            dedup.back() = k;
+        else
+            dedup.push_back(k);
+    }
+    return dedup;
+}
+
+std::vector<BridgeCurveKnot> resolve_bridge_length_curve(const PrintRegionBridgeTierConfig &cfg)
+{
+    auto parsed = parse_bridge_length_curve(cfg.bridge_length_curve.value);
+    if (!parsed.empty())
+        return parsed;
+
+    const double s_span = std::max(0.5, cfg.bridge_tier_short_max_len.value);
+    const double m_span = std::max(s_span + 0.5, cfg.bridge_tier_medium_max_len.value);
+    const double l_span = std::max(m_span * 2.0, m_span + 15.0);
+
+    BridgeCurveKnot ks;
+    ks.span_mm = s_span;
+    ks.speed   = cfg.bridge_short_speed.value;
+    ks.flow    = cfg.bridge_short_flow.value;
+    ks.density = cfg.bridge_short_density.value;
+    ks.accel   = cfg.bridge_short_acceleration.value;
+    ks.fan     = cfg.bridge_short_fan_speed.value;
+
+    BridgeCurveKnot km;
+    km.span_mm = m_span;
+    km.speed   = cfg.bridge_medium_speed.value;
+    km.flow    = cfg.bridge_medium_flow.value;
+    km.density = cfg.bridge_medium_density.value;
+    km.accel   = cfg.bridge_medium_acceleration.value;
+    km.fan     = cfg.bridge_medium_fan_speed.value;
+
+    BridgeCurveKnot kl;
+    kl.span_mm = l_span;
+    kl.speed   = cfg.bridge_long_speed.value;
+    kl.flow    = cfg.bridge_long_flow.value;
+    kl.density = cfg.bridge_long_density.value;
+    kl.accel   = cfg.bridge_long_acceleration.value;
+    kl.fan     = cfg.bridge_long_fan_speed.value;
+
+    return { ks, km, kl };
+}
+
+BridgeInterpolatedParams eval_bridge_curve(const std::vector<BridgeCurveKnot> &knots, double span_mm)
+{
+    BridgeInterpolatedParams out;
+    if (knots.empty() || !std::isfinite(span_mm))
+        return out;
+
+    auto interp_double = [&](auto getter) -> double {
+        double prev_s = 0.0, prev_v = 0.0;
+        bool   has_prev = false;
+        for (const BridgeCurveKnot &k : knots) {
+            const double v = getter(k);
+            if (!(v > 0.0) || !std::isfinite(v))
+                continue;
+            if (!has_prev) {
+                if (span_mm <= k.span_mm)
+                    return v;
+                prev_s   = k.span_mm;
+                prev_v   = v;
+                has_prev = true;
+            } else {
+                if (span_mm <= k.span_mm) {
+                    const double ds = k.span_mm - prev_s;
+                    const double t  = (ds > 1e-9) ? std::clamp((span_mm - prev_s) / ds, 0.0, 1.0) : 1.0;
+                    return prev_v + t * (v - prev_v);
+                }
+                prev_s = k.span_mm;
+                prev_v = v;
+            }
+        }
+        return has_prev ? prev_v : 0.0;
+    };
+
+    out.speed   = interp_double([](const BridgeCurveKnot &k) { return k.speed; });
+    out.flow    = interp_double([](const BridgeCurveKnot &k) { return k.flow; });
+    out.density = interp_double([](const BridgeCurveKnot &k) { return k.density; });
+    out.accel   = interp_double([](const BridgeCurveKnot &k) { return k.accel; });
+
+    // Fan speed allows 0% as an explicit valid override, with < 0 meaning inherit.
+    {
+        double prev_s = 0.0, prev_v = -1.0;
+        bool   has_prev = false;
+        bool   resolved = false;
+        for (const BridgeCurveKnot &k : knots) {
+            if (k.fan < 0)
+                continue;
+            const double v = static_cast<double>(std::clamp(k.fan, 0, 100));
+            if (!has_prev) {
+                if (span_mm <= k.span_mm) {
+                    out.fan  = static_cast<int>(std::llround(v));
+                    resolved = true;
+                    break;
+                }
+                prev_s   = k.span_mm;
+                prev_v   = v;
+                has_prev = true;
+            } else {
+                if (span_mm <= k.span_mm) {
+                    const double ds = k.span_mm - prev_s;
+                    const double t  = (ds > 1e-9) ? std::clamp((span_mm - prev_s) / ds, 0.0, 1.0) : 1.0;
+                    out.fan  = std::clamp(static_cast<int>(std::llround(prev_v + t * (v - prev_v))), 0, 100);
+                    resolved = true;
+                    break;
+                }
+                prev_s = k.span_mm;
+                prev_v = v;
+            }
+        }
+        if (!resolved && has_prev)
+            out.fan = std::clamp(static_cast<int>(std::llround(prev_v)), 0, 100);
+    }
+
+    return out;
+}
+
+bool generate_interpolated_bridge_infill(
+    const ExPolygon                  &expanded_bridge,
+    const ExPolygons                 &unsupported_bridges,
+    const InterpolatedBridgeFillSpec &spec,
+    ExtrusionEntitiesPtr             &out_entities)
+{
+    if (expanded_bridge.empty() || spec.knots.empty())
+        return false;
+
+    const BoundingBox raw_bb = get_extents(expanded_bridge);
+
+    // Rotate expanded bridge and overlapping unsupported polygons into horizontal-strand frame.
+    ExPolygon exp_rot = expanded_bridge;
+    if (std::abs(spec.bridge_angle_rad) > EPSILON)
+        exp_rot.rotate(-spec.bridge_angle_rad);
+
+    const BoundingBox bb = get_extents(exp_rot);
+    if (bb.max.y() <= bb.min.y() || bb.max.x() <= bb.min.x())
+        return false;
+
+    ExPolygons unsup_rot;
+    BoundingBox unsup_bb;
+    for (const ExPolygon &up : unsupported_bridges) {
+        if (up.empty())
+            continue;
+        if (!get_extents(up).overlap(raw_bb))
+            continue;
+        ExPolygon ur = up;
+        if (std::abs(spec.bridge_angle_rad) > EPSILON)
+            ur.rotate(-spec.bridge_angle_rad);
+        unsup_bb.merge(get_extents(ur));
+        unsup_rot.emplace_back(std::move(ur));
+    }
+
+    auto collect_expoly_intervals = [](const ExPolygon &ep, coord_t y_scan, std::vector<std::pair<double, double>> &intervals) {
+        std::vector<double> xs;
+        collect_scanline_crossings(ep.contour, y_scan, xs);
+        for (const Polygon &hole : ep.holes)
+            collect_scanline_crossings(hole, y_scan, xs);
+        if (xs.size() < 2)
+            return;
+        std::sort(xs.begin(), xs.end());
+        for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+            if (xs[i + 1] > xs[i] + 1.0)
+                intervals.emplace_back(xs[i], xs[i + 1]);
+        }
+    };
+
+    auto measure_span_mm = [&](coord_t y_scan, double x0, double x1) -> double {
+        const double fallback_mm = std::max(0.1, unscale<double>(x1 - x0));
+        if (unsup_rot.empty() || !unsup_bb.defined || unsup_bb.max.y() <= unsup_bb.min.y())
+            return fallback_mm;
+
+        // Clamp probe Y inside unsupported bbox so strands near the anchor edge inherit the true
+        // adjacent free-hanging span rather than reading zero on the pillar lip.
+        const coord_t y_probe = std::clamp(y_scan, unsup_bb.min.y() + 1, unsup_bb.max.y() - 1);
+        double best_overlap_mm = 0.0;
+        double nearest_mm      = 0.0;
+        double nearest_dist    = std::numeric_limits<double>::max();
+        const double x_mid     = 0.5 * (x0 + x1);
+
+        std::vector<std::pair<double, double>> u_ints;
+        for (const ExPolygon &ur : unsup_rot) {
+            u_ints.clear();
+            collect_expoly_intervals(ur, y_probe, u_ints);
+            for (const auto &[ux0, ux1] : u_ints) {
+                const double span_len = unscale<double>(ux1 - ux0);
+                const double ov = std::min(x1, ux1) - std::max(x0, ux0);
+                if (ov > 0.0) {
+                    best_overlap_mm = std::max(best_overlap_mm, span_len);
+                } else {
+                    const double d = (x_mid < ux0) ? (ux0 - x_mid) : (x_mid - ux1);
+                    if (d < nearest_dist) {
+                        nearest_dist = d;
+                        nearest_mm   = span_len;
+                    }
+                }
+            }
+        }
+        if (best_overlap_mm > 0.05)
+            return best_overlap_mm;
+        if (nearest_mm > 0.05)
+            return nearest_mm;
+        return fallback_mm;
+    };
+
+    auto make_strand_flow = [&](double flow_ratio) -> Flow {
+        const double eff_flow = (flow_ratio > 0.0) ? flow_ratio : std::max(0.1, spec.base_bridge_flow);
+        if (spec.thick_bridges) {
+            float thread_d = (spec.base_line_width > 0.f) ? spec.base_line_width : spec.nozzle_diameter;
+            thread_d *= static_cast<float>(std::sqrt(std::max(0.1, eff_flow)));
+            return Flow::bridging_flow(thread_d, spec.nozzle_diameter);
+        }
+        Flow f = spec.base_flow;
+        if (spec.base_line_width > 0.f)
+            f = Flow(spec.base_line_width, f.height(), spec.nozzle_diameter);
+        return f.with_flow_ratio(eff_flow);
+    };
+
+    auto pitch_for_params = [&](const BridgeInterpolatedParams &p, const Flow &sf) -> coord_t {
+        const double dens_frac = std::clamp(
+            (p.density > 0.0) ? (p.density * 0.01) : std::max(0.1, spec.base_bridge_density),
+            0.40, 2.50);
+        const double pitch_mm = std::max(0.12, static_cast<double>(sf.spacing()) / dens_frac);
+        return std::max<coord_t>(scale_(0.12), coord_t(std::llround(scale_(pitch_mm))));
+    };
+
+    // Estimate initial pitch at bottom of bridge so the first strand starts cleanly inside bb.min.y().
+    const double init_span_mm = measure_span_mm(bb.min.y() + 1, double(bb.min.x()), double(bb.max.x()));
+    const BridgeInterpolatedParams init_p = eval_bridge_curve(spec.knots, init_span_mm);
+    const Flow init_flow = make_strand_flow(init_p.flow);
+    coord_t cur_pitch = pitch_for_params(init_p, init_flow);
+
+    std::vector<ExtrusionPath> paths;
+    std::vector<std::pair<double, double>> row_ints;
+    const coord_t min_seg_len = std::max<coord_t>(scale_(0.15), coord_t(std::llround(0.25 * double(init_flow.scaled_width()))));
+
+    coord_t y = bb.min.y() + cur_pitch / 2;
+    size_t  row_idx = 0;
+    while (y <= bb.max.y() - cur_pitch / 2 + 1) {
+        row_ints.clear();
+        collect_expoly_intervals(exp_rot, y, row_ints);
+
+        coord_t row_min_pitch = cur_pitch;
+        bool    row_has_seg   = false;
+        const bool reverse_row = (row_idx % 2) == 1;
+
+        if (!row_ints.empty()) {
+            const size_t n_ints = row_ints.size();
+            for (size_t idx = 0; idx < n_ints; ++idx) {
+                const size_t ii = reverse_row ? (n_ints - 1 - idx) : idx;
+                const double x0 = row_ints[ii].first;
+                const double x1 = row_ints[ii].second;
+                if (coord_t(std::llround(x1 - x0)) < min_seg_len)
+                    continue;
+
+                const double L_mm = measure_span_mm(y, x0, x1);
+                const BridgeInterpolatedParams ip = eval_bridge_curve(spec.knots, L_mm);
+                const Flow sf = make_strand_flow(ip.flow);
+                const coord_t p_seg = pitch_for_params(ip, sf);
+                row_min_pitch = row_has_seg ? std::min(row_min_pitch, p_seg) : p_seg;
+                row_has_seg = true;
+
+                Point pa(coord_t(std::llround(x0)), y);
+                Point pb(coord_t(std::llround(x1)), y);
+                if (reverse_row)
+                    std::swap(pa, pb);
+                if (std::abs(spec.bridge_angle_rad) > EPSILON) {
+                    pa.rotate(spec.bridge_angle_rad);
+                    pb.rotate(spec.bridge_angle_rad);
+                }
+
+                ExtrusionPath ep(spec.role, sf.mm3_per_mm(), sf.width(), sf.height());
+                ep.polyline.points.emplace_back(pa.x(), pa.y(), coord_t(0));
+                ep.polyline.points.emplace_back(pb.x(), pb.y(), coord_t(0));
+                ep.bridge_tier    = 0;
+                ep.bridge_span_mm = static_cast<float>(L_mm);
+                paths.emplace_back(std::move(ep));
+            }
+            if (row_has_seg)
+                ++row_idx;
+        }
+
+        cur_pitch = std::max<coord_t>(scale_(0.12), row_min_pitch);
+        y += cur_pitch;
+    }
+
+    if (paths.empty())
+        return false;
+
+    auto *coll = new ExtrusionEntityCollection();
+    coll->no_sort = true;
+    coll->entities.reserve(paths.size());
+    for (ExtrusionPath &p : paths)
+        coll->entities.push_back(new ExtrusionPath(std::move(p)));
+    out_entities.push_back(coll);
+    return true;
 }
 
 } // namespace Slic3r

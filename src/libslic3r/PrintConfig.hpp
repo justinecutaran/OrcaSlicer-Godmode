@@ -1611,6 +1611,8 @@ PRINT_CONFIG_CLASS_DEFINE(
 
     ((ConfigOptionBool,                 enable_length_tiered_bridges))
     ((ConfigOptionBool,                 bridge_tier_apply_to_internal))
+    ((ConfigOptionBool,                 bridge_tier_interpolate))
+    ((ConfigOptionString,               bridge_length_curve))
     ((ConfigOptionFloat,                bridge_tier_short_max_len))
     ((ConfigOptionFloat,                bridge_tier_medium_max_len))
     ((ConfigOptionFloat,                bridge_short_speed))

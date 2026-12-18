@@ -73,11 +73,46 @@ and `TYPE_BRIDGE_TIER_FAN_END`:
   skipping the bridge's own speed-header line) to issue the `M106` ramp-up early so
   the fan reaches target RPM as the nozzle enters the span.
 
+## Continuous per-strand interpolation (`bridge_tier_interpolate` & `bridge_length_curve`)
+
+When both `enable_length_tiered_bridges` and `bridge_tier_interpolate` are enabled,
+the pipeline avoids cutting bridges into 3 coarse polygon bands and instead
+interpolates **speed, flow, density (variable scanline pitch), acceleration, and
+fan speed** continuously for every individual bridge strand based on its exact
+unsupported span length `L_mm`:
+
+1. **Whole-bridge preservation (`LayerRegion.cpp`, `PrintObject.cpp`):** Each
+   detected bridge polygon stays whole (no discrete Short/Medium/Long band cuts)
+   and stores its pre-expansion unsupported `ExPolygon` in
+   `Surface::bridge_unsupported` (`std::shared_ptr<const ExPolygon>`).
+2. **Multi-knot curve resolution (`BridgeTierPartition.cpp`):**
+   `resolve_bridge_length_curve()` parses `bridge_length_curve` (compact JSON knot
+   array `[{"span":5,"speed":...,"flow":...,"density":...,"accel":...,"fan":...}]`
+   derived directly from the Contextual GP in Bayesian Parameter Studio via
+   **Derive Smooth Curve** / **Apply Smooth Bridge Curve**), or synthesizes a
+   3-knot curve from Short/Medium/Long when empty. `eval_bridge_curve()` evaluates
+   each parameter with piecewise-linear interpolation and flat endpoint clamping.
+3. **Variable-pitch strand synthesis (`generate_interpolated_bridge_infill()`):**
+   Invoked from `Layer::make_fills()` (`Fill.cpp`), rotates the expanded bridge
+   and overlapping `bridge_unsupported` polygons by `-bridge_angle_rad`, measures
+   each strand's exact unsupported chord `L_mm`, evaluates local flow and pitch,
+   advances `y` by the local row pitch without squeezing, and emits serpentine
+   `ExtrusionPath` leaves tagged with `bridge_span_mm = L_mm`.
+4. **Per-strand G-code overrides (`GCode.cpp`):** `GCode::_extrude_piece()` checks
+   `is_interp_bridge` (`path.bridge_span_mm >= 0 && enable_length_tiered_bridges && bridge_tier_interpolate`),
+   feeds `eval_bridge_curve()` into speed, acceleration, flow, and parameterized
+   `;_BRIDGE_TIER_FAN_START` fan markers (reusing `CoolingBuffer` pre-spin), and
+   bypasses stock overhang speed/fan clamping (`!is_any_length_bridge`).
+   `Plater::calib_bayesian_batch()` explicitly forces `bridge_tier_interpolate = 0`
+   and clears `bridge_length_curve` on calibration coupons so previously applied
+   curves never override fresh calibration batches.
+
 ## Configuration & backward compatibility
 
-All 26 options live in `PrintRegionBridgeTierConfig` (`PrintConfig.hpp/.cpp`,
+All 28 options live in `PrintRegionBridgeTierConfig` (`PrintConfig.hpp/.cpp`,
 `Preset.cpp`, `PrintObject.cpp`, `Tab.cpp`, `ConfigManipulation.cpp`):
 - Global controls: `enable_length_tiered_bridges`, `bridge_tier_apply_to_internal`,
+  `bridge_tier_interpolate`, `bridge_length_curve`,
   `bridge_tier_short_max_len`, `bridge_tier_medium_max_len`, `bridge_fan_prespin_ms`.
 - Per-tier (`short`, `medium`, `long`): `bridge_<tier>_speed`, `bridge_<tier>_flow`,
   `bridge_<tier>_density`, `bridge_<tier>_line_width`, `bridge_<tier>_acceleration`,

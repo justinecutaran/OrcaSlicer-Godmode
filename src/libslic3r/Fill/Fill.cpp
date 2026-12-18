@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "../BridgeTierPartition.hpp"
 #include "../ClipperUtils.hpp"
 #include "../ElephantFootCompensation.hpp"
 #include "../Geometry.hpp"
@@ -440,6 +441,7 @@ struct SurfaceFill {
     // BBS
     std::vector<size_t> region_id_group;
     ExPolygons          no_overlap_expolygons;
+    ExPolygons          bridge_unsupported;
 };
 
 
@@ -1229,7 +1231,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 	        	const SurfaceFillParams *params = region_to_surface_params[region_id][&surface - &layerm.fill_surfaces.surfaces.front()];
 				if (params != nullptr) {
 	        		SurfaceFill &fill = surface_fills[params->idx];
-                    if (fill.region_id == size_t(-1)) {
+					if (fill.region_id == size_t(-1)) {
 	        			fill.region_id = region_id;
 	        			fill.surface = surface;
             		    fill.surface.bridge_angle = params->bridge_angle;
@@ -1246,6 +1248,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
 							fill.no_overlap_expolygons = union_ex(fill.no_overlap_expolygons, layerm.fill_no_overlap_expolygons);
 						}
 					}
+					if (surface.bridge_unsupported && !surface.bridge_unsupported->empty())
+						fill.bridge_unsupported.push_back(*surface.bridge_unsupported);
 				}
 	        }
 	}
@@ -1647,10 +1651,48 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             }
             // make fill
             const size_t prev_entity_count = m_regions[surface_fill.region_id]->fills.entities.size();
-			f->fill_surface_extrusion(&surface_fill.surface,
-				params,
-				m_regions[surface_fill.region_id]->fills.entities);
-            if (surface_fill.params.bridge_tier >= 0) {
+            const PrintRegionConfig &fill_rcfg = layerm->region().config();
+            const bool use_interp_bridge =
+                fill_rcfg.enable_length_tiered_bridges.value &&
+                fill_rcfg.bridge_tier_interpolate.value &&
+                surface_fill.params.bridge &&
+                (surface_fill.params.extrusion_role == erBridgeInfill ||
+                 (surface_fill.params.extrusion_role == erInternalBridgeInfill && fill_rcfg.bridge_tier_apply_to_internal.value));
+            bool interp_bridge_done = false;
+            if (use_interp_bridge) {
+                const PrintObject &po = *this->object();
+                const float nozzle_d = float(nozzle_diameter_for_filament(
+                    po.print()->config(),
+                    layerm->region().extruder(frSolidInfill),
+                    po.print()->is_BBL_printer()));
+                InterpolatedBridgeFillSpec ib_spec;
+                ib_spec.bridge_angle_rad    = (surface_fill.surface.bridge_angle >= 0.0) ? surface_fill.surface.bridge_angle : 0.0;
+                ib_spec.role                = surface_fill.params.extrusion_role;
+                ib_spec.nozzle_diameter     = nozzle_d;
+                ib_spec.base_flow           = layerm->flow(frSolidInfill);
+                ib_spec.base_bridge_flow    = (surface_fill.params.extrusion_role == erInternalBridgeInfill)
+                    ? fill_rcfg.internal_bridge_flow.value
+                    : fill_rcfg.bridge_flow.value;
+                ib_spec.base_bridge_density = (surface_fill.params.extrusion_role == erInternalBridgeInfill)
+                    ? f->print_object_config->internal_bridge_density.get_abs_value(1.0)
+                    : fill_rcfg.bridge_density.get_abs_value(1.0);
+                ib_spec.base_line_width     = float(fill_rcfg.bridge_line_width.get_abs_value(nozzle_d));
+                ib_spec.thick_bridges       = (surface_fill.params.extrusion_role == erInternalBridgeInfill)
+                    ? f->print_object_config->thick_internal_bridges.value
+                    : f->print_object_config->thick_bridges.value;
+                ib_spec.knots               = resolve_bridge_length_curve(fill_rcfg);
+                interp_bridge_done = generate_interpolated_bridge_infill(
+                    surface_fill.surface.expolygon,
+                    surface_fill.bridge_unsupported,
+                    ib_spec,
+                    m_regions[surface_fill.region_id]->fills.entities);
+            }
+            if (!interp_bridge_done) {
+                f->fill_surface_extrusion(&surface_fill.surface,
+                    params,
+                    m_regions[surface_fill.region_id]->fills.entities);
+            }
+            if (!interp_bridge_done && surface_fill.params.bridge_tier >= 0) {
                 auto tag_entity = [](auto &&self, ExtrusionEntity *entity, int8_t tier) -> void {
                     if (!entity)
                         return;

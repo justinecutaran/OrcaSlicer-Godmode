@@ -1781,6 +1781,8 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "internal_bridge_density"
             || opt_key == "enable_length_tiered_bridges"
             || opt_key == "bridge_tier_apply_to_internal"
+            || opt_key == "bridge_tier_interpolate"
+            || opt_key == "bridge_length_curve"
             || opt_key == "bridge_tier_short_max_len"
             || opt_key == "bridge_tier_medium_max_len"
             || opt_key == "bridge_short_flow"
@@ -4530,6 +4532,12 @@ void PrintObject::bridge_over_infill()
             rebuilt.reserve(region->fill_surfaces.surfaces.size());
             for (Surface &surf : region->fill_surfaces.surfaces) {
                 if (surf.surface_type != stInternalBridge) {
+                    rebuilt.emplace_back(std::move(surf));
+                    continue;
+                }
+                if (rcfg.bridge_tier_interpolate.value) {
+                    surf.bridge_tier        = 0;
+                    surf.bridge_unsupported = std::make_shared<ExPolygon>(surf.expolygon);
                     rebuilt.emplace_back(std::move(surf));
                     continue;
                 }

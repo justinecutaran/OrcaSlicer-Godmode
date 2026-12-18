@@ -163,6 +163,10 @@ bool apply_bo_value_to_config(DynamicPrintConfig &cfg,
             cfg.set_key_value(resolved_key, new ConfigOptionBool(num_val >= 0.5));
             return true;
 
+        case coString:
+            cfg.set_key_value(resolved_key, new ConfigOptionString(str_val));
+            return true;
+
         case coBools: {
             const size_t n = existing_vector_size(cfg, resolved_key);
             const unsigned char bv = (num_val >= 0.5) ? 1 : 0;

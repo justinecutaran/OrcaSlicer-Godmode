@@ -1,6 +1,7 @@
 #include "ArcFitter.hpp"
 #include <tuple>
 #include "BoundingBox.hpp"
+#include "BridgeTierPartition.hpp"
 #include "Circle.hpp"
 #include "Config.hpp"
 #include "GCode/GCodeProcessor.hpp"
@@ -9769,6 +9770,8 @@ WeldedBridgeRibbon build_welded_bridge_ribbon(
     double s_max = std::numeric_limits<double>::lowest();
     double left_t_lo = 0.0, left_t_hi = 0.0;
     double right_t_lo = 0.0, right_t_hi = 0.0;
+    const ExtrusionPath *left_ref  = ref;
+    const ExtrusionPath *right_ref = ref;
     std::vector<double> infill_s;
     for (const ExtrusionPath &bp : bridge_paths) {
         const auto &pts = bp.polyline.points;
@@ -9783,8 +9786,8 @@ WeldedBridgeRibbon build_welded_bridge_ribbon(
             const double t_lo = std::min(proj_t(pa), proj_t(pb));
             const double t_hi = std::max(proj_t(pa), proj_t(pb));
             infill_s.push_back(s);
-            if (s < s_min) { s_min = s; left_t_lo  = t_lo; left_t_hi  = t_hi; }
-            if (s > s_max) { s_max = s; right_t_lo = t_lo; right_t_hi = t_hi; }
+            if (s < s_min) { s_min = s; left_t_lo  = t_lo; left_t_hi  = t_hi; left_ref  = &bp; }
+            if (s > s_max) { s_max = s; right_t_lo = t_lo; right_t_hi = t_hi; right_ref = &bp; }
         }
     }
     if (infill_s.empty()) {
@@ -9793,13 +9796,15 @@ WeldedBridgeRibbon build_welded_bridge_ribbon(
             const double ta = proj_t(bp.first_point());
             const double tb = proj_t(bp.last_point());
             infill_s.push_back(s);
-            if (s < s_min) { s_min = s; left_t_lo  = std::min(ta, tb); left_t_hi  = std::max(ta, tb); }
-            if (s > s_max) { s_max = s; right_t_lo = std::min(ta, tb); right_t_hi = std::max(ta, tb); }
+            if (s < s_min) { s_min = s; left_t_lo  = std::min(ta, tb); left_t_hi  = std::max(ta, tb); left_ref  = &bp; }
+            if (s > s_max) { s_max = s; right_t_lo = std::min(ta, tb); right_t_hi = std::max(ta, tb); right_ref = &bp; }
         }
     }
     const double s_mid = 0.5 * (s_min + s_max);
 
     // Measure actual bridge strand pitch from sorted adjacent bridge infill strands.
+    // On variable-pitch interpolated bridges, use the local end pitches for the left/right edges
+    // while falling back to the median pitch on uniform bridges.
     std::sort(infill_s.begin(), infill_s.end());
     std::vector<double> pitches;
     for (size_t i = 1; i < infill_s.size(); ++i) {
@@ -9807,13 +9812,22 @@ WeldedBridgeRibbon build_welded_bridge_ribbon(
         if (ds > 0.20 * strand_w)
             pitches.push_back(ds);
     }
+    const double left_strand_w  = std::max<double>(double(scale_(left_ref->width)),  double(scale_(0.2)));
+    const double right_strand_w = std::max<double>(double(scale_(right_ref->width)), double(scale_(0.2)));
     double strand_pitch = strand_w;
+    double left_pitch   = left_strand_w;
+    double right_pitch  = right_strand_w;
     if (!pitches.empty()) {
+        const double raw_left_pitch  = pitches.front();
+        const double raw_right_pitch = pitches.back();
         std::nth_element(pitches.begin(), pitches.begin() + pitches.size() / 2, pitches.end());
         strand_pitch = std::clamp(pitches[pitches.size() / 2], 0.55 * strand_w, 1.25 * strand_w);
+        left_pitch   = std::clamp(raw_left_pitch,  0.55 * left_strand_w,  1.25 * left_strand_w);
+        right_pitch  = std::clamp(raw_right_pitch, 0.55 * right_strand_w, 1.25 * right_strand_w);
     }
     // Guarantee solid ~20-23% lateral fusion between welded outer edge and adjacent bridge strand across all densities.
-    const double target_step = std::min(0.92 * strand_pitch, 0.80 * strand_w);
+    const double left_target_step  = std::min(0.92 * left_pitch,  0.80 * left_strand_w);
+    const double right_target_step = std::min(0.92 * right_pitch, 0.80 * right_strand_w);
 
     // Safe interior contour for pillar anchor extensions (prevents extending outside the part).
     ExPolygons anchor_bound;
@@ -9860,82 +9874,127 @@ WeldedBridgeRibbon build_welded_bridge_ribbon(
 
     struct TaggedEdge {
         ExtrusionPath path;
-        double        s = 0.0;
+        double        s      = 0.0;
+        double        orig_s = 0.0;
+        double        orig_w = 0.0;
     };
     std::vector<TaggedEdge> left_edges;
     std::vector<TaggedEdge> right_edges;
 
-    // 3) Promote detached edges to bridge settings and classify parallel left/right vs non-parallel.
+    // 3) Promote detached edges to bridge settings (inheriting the adjacent end strand's flow, width,
+    //    height, tier, and interpolated span) and classify parallel left/right vs non-parallel.
     for (auto &dep : edges) {
         if (dep.emitted || dep.path.polyline.size() < 2)
             continue;
         dep.emitted = true;
 
-        ExtrusionPath welded(ref->role(), ref->mm3_per_mm, ref->width, ref->height);
-        welded.polyline    = dep.path.polyline;
-        welded.bridge_tier = ref->bridge_tier;
-
-        const Vec2d e_vec = (welded.last_point() - welded.first_point()).cast<double>();
+        const Vec2d e_vec = (dep.path.last_point() - dep.path.first_point()).cast<double>();
         const double e_len = e_vec.norm();
         if (e_len > double(SCALED_EPSILON) && std::abs(e_vec.normalized().dot(t_dir)) >= 0.85) {
-            const double se = path_mid_s(welded);
-            if (se < s_mid)
-                left_edges.push_back(TaggedEdge{ std::move(welded), se });
+            const double se = path_mid_s(dep.path);
+            const bool is_left = (se < s_mid);
+            const ExtrusionPath *side_ref = is_left ? left_ref : right_ref;
+            const double side_w = is_left ? left_strand_w : right_strand_w;
+            const double orig_edge_w = std::max<double>(double(scale_(dep.path.width)), side_w);
+            ExtrusionPath welded(side_ref->role(), side_ref->mm3_per_mm, side_ref->width, side_ref->height);
+            welded.polyline       = dep.path.polyline;
+            welded.bridge_tier    = side_ref->bridge_tier;
+            welded.bridge_span_mm = side_ref->bridge_span_mm;
+            if (is_left)
+                left_edges.push_back(TaggedEdge{ std::move(welded), se, se, orig_edge_w });
             else
-                right_edges.push_back(TaggedEdge{ std::move(welded), se });
+                right_edges.push_back(TaggedEdge{ std::move(welded), se, se, orig_edge_w });
         } else {
+            ExtrusionPath welded(ref->role(), ref->mm3_per_mm, ref->width, ref->height);
+            welded.polyline       = dep.path.polyline;
+            welded.bridge_tier    = ref->bridge_tier;
+            welded.bridge_span_mm = ref->bridge_span_mm;
             out.trailing.push_back(std::move(welded));
         }
     }
 
-    // 4) Tuck left and right bridge edges inward (innermost first) and anchor their ends onto pillars.
-    //    Collinear segments on the same side (within 0.35 * strand_w) share the same wall rank so split
-    //    outer walls align flush rather than stair-stepping.
-    auto assign_ranks = [&](std::vector<TaggedEdge> &vec) {
+    // 4) Tuck left and right bridge edges strictly to exact side target_step against the adjacent bridge strand
+    //    (zero air gap between infill and outer wall, zero squeezing). If additional full strand(s) at exact
+    //    side target_step still fit inside the original outer perimeter boundary, append them to maximize bridge
+    //    line count while keeping any sub-pitch remainder cleanly on the outside.
+    auto assign_ranks = [&](std::vector<TaggedEdge> &vec, double side_w) {
         std::vector<size_t> ranks(vec.size(), 0);
         size_t cur_rank = 0;
         for (size_t i = 0; i < vec.size(); ++i) {
-            if (i > 0 && std::abs(vec[i].s - vec[i - 1].s) > 0.35 * strand_w)
+            if (i > 0 && std::abs(vec[i].s - vec[i - 1].s) > 0.35 * side_w)
                 ++cur_rank;
             ranks[i] = cur_rank;
         }
         return ranks;
     };
 
+    auto shift_path_s = [&](ExtrusionPath &p, double ds) {
+        const coord_t dx = coord_t(std::llround(n_dir.x() * ds));
+        const coord_t dy = coord_t(std::llround(n_dir.y() * ds));
+        for (Point3 &pt : p.polyline.points) {
+            pt.x() += dx;
+            pt.y() += dy;
+        }
+    };
+
     std::sort(left_edges.begin(), left_edges.end(),
         [](const TaggedEdge &a, const TaggedEdge &b) { return a.s > b.s; });
-    const std::vector<size_t> left_ranks = assign_ranks(left_edges);
+    const std::vector<size_t> left_ranks = assign_ranks(left_edges, left_strand_w);
+    double left_min_valid = std::numeric_limits<double>::max();
+    for (const TaggedEdge &e : left_edges)
+        left_min_valid = std::min(left_min_valid, e.orig_s - 0.5 * std::max(0.0, e.orig_w - left_strand_w));
     for (size_t r = 0; r < left_edges.size(); ++r) {
-        const double s_target = s_min - double(left_ranks[r] + 1) * target_step;
+        const double s_target = s_min - double(left_ranks[r] + 1) * left_target_step;
         if (left_edges[r].s < s_target) {
-            const double ds = s_target - left_edges[r].s;
-            const coord_t dx = coord_t(std::llround(n_dir.x() * ds));
-            const coord_t dy = coord_t(std::llround(n_dir.y() * ds));
-            for (Point3 &pt : left_edges[r].path.polyline.points) {
-                pt.x() += dx;
-                pt.y() += dy;
-            }
+            shift_path_s(left_edges[r].path, s_target - left_edges[r].s);
             left_edges[r].s = s_target;
         }
         extend_anchors(left_edges[r].path, left_t_lo, left_t_hi);
     }
+    if (!left_edges.empty() && left_target_step > 0.1 * left_strand_w) {
+        const TaggedEdge tmpl = left_edges.back();
+        double s_cur = tmpl.s;
+        for (const TaggedEdge &e : left_edges)
+            s_cur = std::min(s_cur, e.s);
+        int added = 0;
+        while (added < 8 && (s_cur - left_target_step) >= (left_min_valid - 0.02 * left_strand_w)) {
+            s_cur -= left_target_step;
+            ExtrusionPath extra = tmpl.path;
+            shift_path_s(extra, s_cur - tmpl.s);
+            extend_anchors(extra, left_t_lo, left_t_hi);
+            left_edges.push_back(TaggedEdge{ std::move(extra), s_cur, s_cur, left_strand_w });
+            ++added;
+        }
+    }
 
     std::sort(right_edges.begin(), right_edges.end(),
         [](const TaggedEdge &a, const TaggedEdge &b) { return a.s < b.s; });
-    const std::vector<size_t> right_ranks = assign_ranks(right_edges);
+    const std::vector<size_t> right_ranks = assign_ranks(right_edges, right_strand_w);
+    double right_max_valid = std::numeric_limits<double>::lowest();
+    for (const TaggedEdge &e : right_edges)
+        right_max_valid = std::max(right_max_valid, e.orig_s + 0.5 * std::max(0.0, e.orig_w - right_strand_w));
     for (size_t r = 0; r < right_edges.size(); ++r) {
-        const double s_target = s_max + double(right_ranks[r] + 1) * target_step;
+        const double s_target = s_max + double(right_ranks[r] + 1) * right_target_step;
         if (right_edges[r].s > s_target) {
-            const double ds = s_target - right_edges[r].s;
-            const coord_t dx = coord_t(std::llround(n_dir.x() * ds));
-            const coord_t dy = coord_t(std::llround(n_dir.y() * ds));
-            for (Point3 &pt : right_edges[r].path.polyline.points) {
-                pt.x() += dx;
-                pt.y() += dy;
-            }
+            shift_path_s(right_edges[r].path, s_target - right_edges[r].s);
             right_edges[r].s = s_target;
         }
         extend_anchors(right_edges[r].path, right_t_lo, right_t_hi);
+    }
+    if (!right_edges.empty() && right_target_step > 0.1 * right_strand_w) {
+        const TaggedEdge tmpl = right_edges.back();
+        double s_cur = tmpl.s;
+        for (const TaggedEdge &e : right_edges)
+            s_cur = std::max(s_cur, e.s);
+        int added = 0;
+        while (added < 8 && (s_cur + right_target_step) <= (right_max_valid + 0.02 * right_strand_w)) {
+            s_cur += right_target_step;
+            ExtrusionPath extra = tmpl.path;
+            shift_path_s(extra, s_cur - tmpl.s);
+            extend_anchors(extra, right_t_lo, right_t_hi);
+            right_edges.push_back(TaggedEdge{ std::move(extra), s_cur, s_cur, right_strand_w });
+            ++added;
+        }
     }
 
     // 5) Merge outer edges + bridge infill into ONE monotonic cross-bridge serpentine ribbon.
@@ -10883,28 +10942,41 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     gcode += this->unretract();
     m_config.apply(m_calib_config);
 
-    const bool is_tiered_bridge = (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
+    const bool is_interp_bridge = (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
+                                  path.bridge_span_mm >= 0.f &&
+                                  m_config.enable_length_tiered_bridges.value &&
+                                  m_config.bridge_tier_interpolate.value;
+    const bool is_tiered_bridge = !is_interp_bridge &&
+                                  (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
                                   path.bridge_tier >= 0 && path.bridge_tier <= 2 &&
                                   m_config.enable_length_tiered_bridges.value;
+    const bool is_any_length_bridge = is_interp_bridge || is_tiered_bridge;
+    const BridgeInterpolatedParams interp_bridge_params = is_interp_bridge
+        ? eval_bridge_curve(resolve_bridge_length_curve(m_config), double(path.bridge_span_mm))
+        : BridgeInterpolatedParams{};
     const auto bridge_tier_speed_override = [&]() -> double {
+        if (is_interp_bridge) return interp_bridge_params.speed;
         if (!is_tiered_bridge) return 0.;
         return (path.bridge_tier == 0) ? m_config.bridge_short_speed.value :
                (path.bridge_tier == 1) ? m_config.bridge_medium_speed.value :
                                          m_config.bridge_long_speed.value;
     };
     const auto bridge_tier_accel_override = [&]() -> double {
+        if (is_interp_bridge) return interp_bridge_params.accel;
         if (!is_tiered_bridge) return 0.;
         return (path.bridge_tier == 0) ? m_config.bridge_short_acceleration.value :
                (path.bridge_tier == 1) ? m_config.bridge_medium_acceleration.value :
                                          m_config.bridge_long_acceleration.value;
     };
     const auto bridge_tier_flow_override = [&]() -> double {
+        if (is_interp_bridge) return interp_bridge_params.flow;
         if (!is_tiered_bridge) return 0.;
         return (path.bridge_tier == 0) ? m_config.bridge_short_flow.value :
                (path.bridge_tier == 1) ? m_config.bridge_medium_flow.value :
                                          m_config.bridge_long_flow.value;
     };
     const auto bridge_tier_fan_override = [&]() -> int {
+        if (is_interp_bridge) return interp_bridge_params.fan;
         if (!is_tiered_bridge) return -2;
         return (path.bridge_tier == 0) ? m_config.bridge_short_fan_speed.value :
                (path.bridge_tier == 1) ? m_config.bridge_medium_fan_speed.value :
@@ -10999,7 +11071,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     } else if (path.role() == erBottomSurface) {
         _mm3_per_mm *= m_config.bottom_solid_infill_flow_ratio;
     } else if (path.role() == erInternalBridgeInfill) {
-        if (!(is_tiered_bridge && bridge_tier_flow_override() > 0.))
+        if (!(is_any_length_bridge && bridge_tier_flow_override() > 0.))
             _mm3_per_mm *= m_config.internal_bridge_flow;
     } else if (path.role() == erBrim) {
         _mm3_per_mm *= m_config.brim_flow_ratio;
@@ -11239,8 +11311,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         use_geometry_overhangs;
 
     const bool run_overhang_block = need_overhang_detection && !path_on_first_layer && !object_layer_over_raft() &&
-        !is_tiered_bridge && (is_bridge(path.role()) || is_perimeter(path.role()));
-    const bool run_outer_wall_geom_block = use_outer_wall_geometry && !path_on_first_layer && !is_tiered_bridge;
+        !is_any_length_bridge && (is_bridge(path.role()) || is_perimeter(path.role()));
+    const bool run_outer_wall_geom_block = use_outer_wall_geometry && !path_on_first_layer && !is_any_length_bridge;
 
     if (run_overhang_block || run_outer_wall_geom_block) {
         float fan_overlap_threshold = -1.f;
@@ -11634,7 +11706,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     auto overhang_fan_threshold = FILAMENT_CONFIG(overhang_fan_threshold);
     auto enable_overhang_bridge_fan = FILAMENT_CONFIG(enable_overhang_bridge_fan);
 
-    if (enable_overhang_bridge_fan && !is_tiered_bridge &&
+    if (enable_overhang_bridge_fan && !is_any_length_bridge &&
         (path.role() == erBridgeInfill || path.role() == erOverhangPerimeter ||
          (overhang_fan_threshold == Overhang_threshold_none && is_external_perimeter(path.role()))))
         path_overhang_fan_active = true;
@@ -11680,7 +11752,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         }
     };
     auto apply_role_based_fan_speed = [
-        this, &gcode, &path, &append_role_based_fan_marker, is_tiered_bridge,
+        this, &gcode, &path, &append_role_based_fan_marker, is_any_length_bridge,
         tier_fan_speed           = bridge_tier_fan_override(),
         supp_interface_fan_speed = FILAMENT_CONFIG(support_material_interface_fan_speed),
         ironing_fan_speed        = FILAMENT_CONFIG(ironing_fan_speed)
@@ -11689,7 +11761,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                                      supp_interface_fan_speed >= 0 && path.role() == erSupportMaterialInterface);
         append_role_based_fan_marker(erIroning, "_IRONING"sv,
                                      ironing_fan_speed >= 0 && path.role() == erIroning);
-        if (is_tiered_bridge) {
+        if (is_any_length_bridge) {
             if (m_bridge_tier_fan_active_speed != tier_fan_speed || m_bridge_tier_fan_marker_layer != m_layer_index) {
                 if (m_bridge_tier_fan_active_speed != -2 && m_bridge_tier_fan_marker_layer == m_layer_index)
                     gcode += ";_BRIDGE_TIER_FAN_END\n";
@@ -11804,7 +11876,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                     append_role_based_fan_marker(erOverhangPerimeter, "_OVERHANG"sv, path_overhang_fan_active);
 
                     // ORCA: Add support for separate internal bridge fan speed control
-                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_tiered_bridge && path.role() == erInternalBridgeInfill);
+                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_any_length_bridge && path.role() == erInternalBridgeInfill);
                 }
 
                 apply_role_based_fan_speed();
@@ -11975,7 +12047,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                     pre_fan_enabled = cur_fan_enabled;
 
                     // ORCA: Add support for separate internal bridge fan speed control
-                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_tiered_bridge && path.role() == erInternalBridgeInfill);
+                    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, !is_any_length_bridge && path.role() == erInternalBridgeInfill);
                 }
 
                 apply_role_based_fan_speed(pre_processed_point.fan_speed);

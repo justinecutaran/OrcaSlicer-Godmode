@@ -1934,6 +1934,20 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("bridge_tier_interpolate", coBool);
+    def->label = L("Smooth per-strand interpolation");
+    def->category = L("Quality");
+    def->tooltip = L("Continuously interpolate bridge speed, flow, density (variable scanline pitch), acceleration, and fan speed for each individual bridge strand from its exact unsupported length instead of splitting into discrete Short/Medium/Long bands.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("bridge_length_curve", coString);
+    def->label = L("Bridge span curve");
+    def->category = L("Quality");
+    def->tooltip = L("Optional JSON array of {span, speed, flow, density, fan, accel} curve knots for smooth per-strand bridge interpolation (auto-populated by Bayesian Parameter Studio). When empty, smoothly interpolates across the Short, Medium, and Long tier settings.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString(""));
+
     def = this->add("bridge_tier_short_max_len", coFloat);
     def->label = L("Short bridge max span");
     def->category = L("Quality");

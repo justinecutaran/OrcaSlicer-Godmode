@@ -3222,6 +3222,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("bridge_fan_prespin_ms", "quality_settings_bridging");
         optgroup->append_single_option_line("enable_length_tiered_bridges", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_apply_to_internal", "quality_settings_bridging");
+        optgroup->append_single_option_line("bridge_tier_interpolate", "quality_settings_bridging");
+        optgroup->append_single_option_line("bridge_length_curve", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_short_max_len", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_tier_medium_max_len", "quality_settings_bridging");
         optgroup->append_single_option_line("bridge_short_speed", "quality_settings_bridging");

@@ -193,6 +193,7 @@ public:
     // GCode::_extrude() uses path.mm3_per_mm directly instead of applying ZAA's (height + z_diff)/height scaling.
     bool z_preserve_flow = false;
     int8_t bridge_tier = -1; // -1 = untiered/legacy, 0 = Short, 1 = Medium, 2 = Long
+    float  bridge_span_mm = -1.f; // >= 0: exact unsupported strand span (mm) for smooth per-strand interpolation
 
     ExtrusionPath() : mm3_per_mm(-1), width(-1), height(-1), m_role(erNone), m_no_extrusion(false) {}
     ExtrusionPath(ExtrusionRole role) : mm3_per_mm(-1), width(-1), height(-1), m_role(role), m_no_extrusion(false) {}
@@ -210,6 +211,7 @@ public:
         , z_contoured(rhs.z_contoured)
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
+        , bridge_span_mm(rhs.bridge_span_mm)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -226,6 +228,7 @@ public:
         , z_contoured(rhs.z_contoured)
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
+        , bridge_span_mm(rhs.bridge_span_mm)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -242,6 +245,7 @@ public:
         , z_contoured(rhs.z_contoured)
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
+        , bridge_span_mm(rhs.bridge_span_mm)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -258,6 +262,7 @@ public:
         , z_contoured(rhs.z_contoured)
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
+        , bridge_span_mm(rhs.bridge_span_mm)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -275,6 +280,7 @@ public:
         this->z_contoured = rhs.z_contoured;
         this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
+        this->bridge_span_mm = rhs.bridge_span_mm;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = rhs.polyline;
@@ -292,6 +298,7 @@ public:
         this->z_contoured = rhs.z_contoured;
         this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
+        this->bridge_span_mm = rhs.bridge_span_mm;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = std::move(rhs.polyline);
