@@ -1136,17 +1136,27 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                 kb_y_norm.conservativeResize(kb_y_norm.size() + 1);
                 kb_y_norm(kb_y_norm.size() - 1) = y_f_norm;
             } else {
-                const Eigen::Index old_n = kb_y_norm.size();
-                kb_y_norm.conservativeResize(old_n + static_cast<Eigen::Index>(fixed_contexts.size()));
+                // Evaluate all per-context fantasy means against the CURRENT (kb_u, kb_llt, kb_alpha)
+                // BEFORE mutating kb_u; pushing mid-loop makes k_star larger than kb_alpha/kb_llt
+                // on c >= 1 and triggers out-of-bounds reads in Release builds.
+                std::vector<std::vector<double>> fant_u;
+                std::vector<double>              fant_y_norm;
+                fant_u.reserve(fixed_contexts.size());
+                fant_y_norm.reserve(fixed_contexts.size());
                 for (size_t c = 0; c < fixed_contexts.size(); ++c) {
                     std::vector<double> x_ctx = x_best;
                     for (size_t k = 0; k < m_context_indices.size() && k < fixed_contexts[c].size(); ++k)
                         x_ctx[m_context_indices[k]] = fixed_contexts[c][k];
-                    const std::vector<double> u_fant = normalize_point(x_ctx);
+                    std::vector<double> u_fant = normalize_point(x_ctx);
                     const BoPrediction fp = kb_predict_u(u_fant, kb_best_y_norm_ctx[c]);
-                    const double y_f_norm = (fp.mean - m_y_mean) / m_y_std;
-                    kb_u.push_back(u_fant);
-                    kb_y_norm(old_n + static_cast<Eigen::Index>(c)) = y_f_norm;
+                    fant_y_norm.push_back((fp.mean - m_y_mean) / m_y_std);
+                    fant_u.push_back(std::move(u_fant));
+                }
+                const Eigen::Index old_n = kb_y_norm.size();
+                kb_y_norm.conservativeResize(old_n + static_cast<Eigen::Index>(fant_u.size()));
+                for (size_t c = 0; c < fant_u.size(); ++c) {
+                    kb_u.push_back(std::move(fant_u[c]));
+                    kb_y_norm(old_n + static_cast<Eigen::Index>(c)) = fant_y_norm[c];
                 }
             }
             kb_refit_cholesky();

@@ -634,8 +634,18 @@ TEST_CASE("BayesianOptimizer: noisy contextual BO avoids corner collapse and tog
     bo.fit(obs);
     REQUIRE(bo.is_fitted());
 
-    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.15, active_ctx, 360);
+    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.085, active_ctx, 360);
     REQUIRE(batch.size() == 6);
+
+    // 0) Multi-context Kriging Believer must be strictly deterministic (guards against kb_u/kb_alpha size mismatch on c >= 1).
+    auto batch_repeat = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.085, active_ctx, 360);
+    REQUIRE(batch_repeat.size() == batch.size());
+    for (size_t i = 0; i < batch.size(); ++i) {
+        REQUIRE(batch_repeat[i].x.size() == batch[i].x.size());
+        for (size_t d = 0; d < batch[i].x.size(); ++d)
+            CHECK_THAT(batch_repeat[i].x[d], Catch::Matchers::WithinAbs(batch[i].x[d], 1e-12));
+        CHECK_THAT(batch_repeat[i].prediction.mean, Catch::Matchers::WithinAbs(batch[i].prediction.mean, 1e-12));
+    }
 
     // 1) ARD lengthscales on continuous tuning axes must stay well-resolved (not collapsed to flat 5.0 planes).
     const auto &ells = bo.fitted_lengthscales();
@@ -645,9 +655,14 @@ TEST_CASE("BayesianOptimizer: noisy contextual BO avoids corner collapse and tog
     CHECK(ells[2] < 2.2);
     CHECK(ells[4] < 1.0); // span is strongest driver
 
-    // 2) Top proposal must achieve genuinely high predicted mean & EI (not crushed into negative-Z corner chasing).
-    CHECK(batch[0].prediction.mean > 5.0);
+    // 2) Top proposal and majority of the batch must target genuinely high-scoring regions (mean >= 5.0).
+    CHECK(batch[0].prediction.mean > 5.2);
     CHECK(batch[0].prediction.ei > 0.15);
+    int high_mean_count = 0;
+    for (const auto &s : batch)
+        if (s.prediction.mean >= 5.0)
+            ++high_mean_count;
+    CHECK(high_mean_count >= 4);
 
     // 3) No toggle-only clones, wide intra-batch diversity, multiple speeds, and interior flow exploration.
     int interior_flow_count = 0;
