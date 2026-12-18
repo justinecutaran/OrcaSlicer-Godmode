@@ -189,6 +189,9 @@ public:
     float height;
     double smooth_speed = 0;
     bool z_contoured = false;
+    // When true on a z_contoured path (e.g., stagger perimeters or non-planar sine interlock),
+    // GCode::_extrude() uses path.mm3_per_mm directly instead of applying ZAA's (height + z_diff)/height scaling.
+    bool z_preserve_flow = false;
     int8_t bridge_tier = -1; // -1 = untiered/legacy, 0 = Short, 1 = Medium, 2 = Long
 
     ExtrusionPath() : mm3_per_mm(-1), width(-1), height(-1), m_role(erNone), m_no_extrusion(false) {}
@@ -205,6 +208,7 @@ public:
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
         , z_contoured(rhs.z_contoured)
+        , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
@@ -220,6 +224,7 @@ public:
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
         , z_contoured(rhs.z_contoured)
+        , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
@@ -235,6 +240,7 @@ public:
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
         , z_contoured(rhs.z_contoured)
+        , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
@@ -250,6 +256,7 @@ public:
         , height(rhs.height)
         , smooth_speed(rhs.smooth_speed)
         , z_contoured(rhs.z_contoured)
+        , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
@@ -266,6 +273,7 @@ public:
         this->height = rhs.height;
         this->smooth_speed = rhs.smooth_speed;
         this->z_contoured = rhs.z_contoured;
+        this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
@@ -282,6 +290,7 @@ public:
         this->height = rhs.height;
         this->smooth_speed = rhs.smooth_speed;
         this->z_contoured = rhs.z_contoured;
+        this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;

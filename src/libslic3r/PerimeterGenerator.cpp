@@ -1623,7 +1623,7 @@ void PerimeterGenerator::process_classic()
         // detect how many perimeters must be generated for this island
         int loop_number = m_spiral_vase ? 0 : (this->config->wall_loops + surface.extra_perimeters - 1);  // 0-indexed loops
         int sparse_infill_density = this->config->sparse_infill_density.value;
-        if (this->config->alternate_extra_wall && this->layer_id % 2 == 1 && !m_spiral_vase && sparse_infill_density > 0) // add alternating extra wall
+        if ((this->config->alternate_extra_wall || this->config->interlocking_solid) && this->layer_id % 2 == 1 && !m_spiral_vase && sparse_infill_density > 0) // add alternating extra wall
             loop_number++;
         if (this->layer_id == object_config->raft_layers && only_one_wall_first_layer)
             loop_number = 0;
@@ -2835,7 +2835,7 @@ void PerimeterGenerator::process_arachne()
             // detect how many perimeters must be generated for this island
             int loop_number = this->config->wall_loops + surface.extra_perimeters - 1; // 0-indexed loops
             int sparse_infill_density = this->config->sparse_infill_density.value;
-            if (this->config->alternate_extra_wall && this->layer_id % 2 == 1 && !m_spiral_vase && sparse_infill_density > 0) // add alternating extra wall
+            if ((this->config->alternate_extra_wall || this->config->interlocking_solid) && this->layer_id % 2 == 1 && !m_spiral_vase && sparse_infill_density > 0) // add alternating extra wall
                 loop_number++;
 
             // Set the bottommost layer to be one wall

@@ -3288,6 +3288,8 @@ void TabPrint::build()
         optgroup->append_single_option_line("wall_loops", "strength_settings_walls#wall-loops");
         optgroup->append_single_option_line("merge_outer_walls", "strength_settings_walls#merge-outer-walls");
         optgroup->append_single_option_line("alternate_extra_wall", "strength_settings_walls#alternate-extra-wall");
+        optgroup->append_single_option_line("stagger_perimeters", "strength_settings_walls#stagger-perimeters");
+        optgroup->append_single_option_line("stagger_perimeters_flow", "strength_settings_walls#stagger-perimeters");
         optgroup->append_single_option_line("detect_thin_wall", "strength_settings_walls#detect-thin-wall");
 
         optgroup = page->new_optgroup(L("Top/bottom shells"), L"param_shell");
@@ -3347,6 +3349,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("infill_anchor_max", "strength_settings_infill#anchor");
         optgroup->append_single_option_line("infill_anchor", "strength_settings_infill#anchor");
         optgroup->append_single_option_line("internal_solid_infill_pattern", "strength_settings_infill#internal-solid-infill");
+        optgroup->append_single_option_line("interlocking_solid", "strength_settings_infill#interlocking-solid");
+        optgroup->append_single_option_line("non_planar_sine_interlock", "strength_settings_infill#non-planar-sine-interlock");
+        optgroup->append_single_option_line("non_planar_sine_amplitude", "strength_settings_infill#non-planar-sine-interlock");
+        optgroup->append_single_option_line("non_planar_sine_wavelength", "strength_settings_infill#non-planar-sine-interlock");
         optgroup->append_single_option_line("solid_infill_direction", "strength_settings_infill#direction");
         optgroup->append_single_option_line("solid_infill_rotate_template", "strength_settings_infill_rotation_template_metalanguage");
         optgroup->append_single_option_line("gap_fill_target", "strength_settings_infill#apply-gap-fill");

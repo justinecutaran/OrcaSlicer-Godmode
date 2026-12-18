@@ -7150,6 +7150,63 @@ void PrintConfigDef::init_fff_params()
                      "Using lightning infill together with this option is not recommended as there is limited infill to anchor the extra perimeters to.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("stagger_perimeters", coBool);
+    def->label = L("Stagger perimeters");
+    def->category = L("Strength");
+    def->tooltip = L("Print inner walls on odd layers half a layer higher (print_z + 0.5 * layer_height) to form an interlocking running bond across layers and improve Z layer adhesion.\n\n"
+                     "The outer wall always stays on the nominal layer Z with its preset flow so external XY dimensions and surface finish stay unchanged. "
+                     "First layer, top solid layers, bridge layers, overhangs/slopes without full support, and support structures remain on nominal layer Z. "
+                     "Disabled automatically when spiral vase mode is active.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("stagger_perimeters_flow", coString);
+    def->label = L("Stagger inner wall flow");
+    def->category = L("Strength");
+    def->tooltip = L("Flow multiplier applied only to inner walls when Stagger perimeters is enabled, to fill the diamond-shaped voids opened by the half-layer Z shift.\n\n"
+                     "Enter 'auto' to compute the void-fill multiplier from bead geometry (clamped to 1.02–1.05), or enter a manual multiplier in 1.00–1.08 (values above 1.08 are clamped). "
+                     "The outer wall always stays on outer_wall_flow_ratio.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString("auto"));
+
+    def = this->add("interlocking_solid", coBool);
+    def->label = L("Interlocking solid");
+    def->category = L("Strength");
+    def->tooltip = L("Interlock concentric solid infill rings across alternating layers without moving Z. "
+                     "Automatically enables Alternate extra wall, forces internal solid infill pattern to Concentric, and keeps inner-wall line width at half the internal solid infill line width (1.0x vs 2.0x nozzle diameter) across nozzle size changes.\n\n"
+                     "Designed for 100% solid parts; sparse infill density stays where you set it. Disabled automatically when spiral vase mode is active.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("non_planar_sine_interlock", coBool);
+    def->label = L("Non-planar sine interlock");
+    def->category = L("Strength");
+    def->tooltip = L("Modulate inner walls and internal infill with a small world-coherent Z sine wave so consecutive beads nest vertically into each other.\n\n"
+                     "The outer wall stays completely planar on nominal layer Z, arc fitting is disabled on modulated paths, and amplitude is clamped to nozzle clearance. "
+                     "First layer, top solid layers, bottom skin, bridge layers, and supports stay planar. Disabled automatically in spiral vase mode.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("non_planar_sine_amplitude", coPercent);
+    def->label = L("Sine interlock amplitude");
+    def->category = L("Strength");
+    def->tooltip = L("Peak Z wave amplitude for Non-planar sine interlock, expressed as a percentage of layer height (5–45%). Further clamped to physical nozzle clearance and safe slope.");
+    def->sidetext = L("%");
+    def->min = 5;
+    def->max = 45;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(25));
+
+    def = this->add("non_planar_sine_wavelength", coFloat);
+    def->label = L("Sine interlock wavelength");
+    def->category = L("Strength");
+    def->tooltip = L("Spatial wavelength (mm) of the Z sine wave used by Non-planar sine interlock.");
+    def->sidetext = L("mm");
+    def->min = 2.0;
+    def->max = 40.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(8.0));
     
     def = this->add("post_process", coStrings);
     def->label = L("Post-processing Scripts");
@@ -16264,9 +16321,12 @@ void normalize_spiral_vase_object_config(PrintObjectConfig &config)
 
 void normalize_spiral_vase_region_config(PrintRegionConfig &config)
 {
-    config.wall_loops.value            = 1;
-    config.alternate_extra_wall.value  = false;
-    config.top_shell_layers.value      = 0;
+    config.wall_loops.value                = 1;
+    config.alternate_extra_wall.value      = false;
+    config.stagger_perimeters.value        = false;
+    config.interlocking_solid.value        = false;
+    config.non_planar_sine_interlock.value = false;
+    config.top_shell_layers.value          = 0;
     config.sparse_infill_density.value = 0.;
     config.detect_thin_wall.value      = false;
     config.overhang_reverse.value      = false;

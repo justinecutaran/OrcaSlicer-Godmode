@@ -949,6 +949,17 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_field("top_shell_thickness", ! has_spiral_vase && has_top_shell_layers, -1, _L("Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."));
     toggle_field("bottom_shell_thickness", ! has_spiral_vase && has_bottom_shell, -1, _L("Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."));
 
+    // Interlocking strength toolpaths (Mode A, Mode B, Mode C) are disabled while spiral vase mode is active.
+    const bool has_stagger_perimeters = !has_spiral_vase && config->has("stagger_perimeters") && config->opt_bool("stagger_perimeters");
+    const bool has_sine_interlock     = !has_spiral_vase && config->has("non_planar_sine_interlock") && config->opt_bool("non_planar_sine_interlock");
+    const wxString spiral_interlock_reason = _L("Disable spiral vase mode to use interlocking strength toolpaths.");
+    toggle_field("stagger_perimeters", !has_spiral_vase && have_perimeters, -1, spiral_interlock_reason);
+    toggle_line("stagger_perimeters_flow", has_stagger_perimeters && have_perimeters, -1, _L("Enable Stagger perimeters to edit the inner-wall void-fill flow multiplier."));
+    toggle_field("interlocking_solid", !has_spiral_vase, -1, spiral_interlock_reason);
+    toggle_field("non_planar_sine_interlock", !has_spiral_vase, -1, spiral_interlock_reason);
+    toggle_line("non_planar_sine_amplitude", has_sine_interlock, -1, _L("Enable Non-planar sine interlock to edit wave amplitude."));
+    toggle_line("non_planar_sine_wavelength", has_sine_interlock, -1, _L("Enable Non-planar sine interlock to edit wave wavelength."));
+
     // Gap fill is newly allowed in between perimeter lines even for empty infill (see GH #1476).
     toggle_field("gap_infill_speed", have_perimeters, variant_index, wall_loops_reason);
     

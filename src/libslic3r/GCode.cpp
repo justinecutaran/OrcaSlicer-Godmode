@@ -9356,7 +9356,9 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
         // inside the model
         if(discoveredTouchingLines > 1){
             // use extrude instead of travel_to_xy to trigger the unretract
-            ExtrusionPath fake_path_wipe(Polyline3(Points3{Point3(pt), Point3(current_point)}), paths.front());
+            const coord_t wipe_z = paths.front().z_contoured && !paths.front().polyline.points.empty()
+                ? paths.front().polyline.points.front().z() : 0;
+            ExtrusionPath fake_path_wipe(Polyline3(Points3{Point3(pt, wipe_z), Point3(current_point, wipe_z)}), paths.front());
             fake_path_wipe.set_force_no_extrusion(true);
             fake_path_wipe.mm3_per_mm = 0;
             //fake_path_wipe.set_extrusion_role(erExternalPerimeter);
@@ -9389,6 +9391,9 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
         m_multi_flow_segment_path_average_mm3_per_mm = weighted_sum_mm3_per_mm / total_multipath_length;
     // Orca: end of multipath average mm3_per_mm value calculation
     
+    if (enable_seam_slope && std::any_of(paths.begin(), paths.end(), [](const ExtrusionPath &p) { return p.z_contoured; }))
+        enable_seam_slope = false;
+
     if (!enable_seam_slope) {
         for (const ExtrusionPath& path : paths) {
             gcode += this->_extrude(path, description, speed_for_path(path));
@@ -10275,7 +10280,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         m_belt_travel_target = nullptr;
 
         // Orca: ensure Z matches planned layer height
-        if (!slope_need_z_travel && (_last_pos_undefined || m_need_change_layer_lift_z)) {
+        if (!slope_need_z_travel && !path.z_contoured && (_last_pos_undefined || m_need_change_layer_lift_z)) {
             const std::string z_sync_comment = _last_pos_undefined ?
                 "ensure Z matches planned layer height" : ""; // no comment for normal layer-Z lift
             gcode += this->writer().travel_to_z(m_nominal_z, z_sync_comment, true);
@@ -11266,7 +11271,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         coordf_t z_diff = unscale_(line.b.z());
 
                         double extrusion_ratio = 1;
-                        if (path.role() != erIroning) {
+                        if (path.role() != erIroning && !path.z_preserve_flow) {
                             extrusion_ratio = (path.height + z_diff) / path.height;
                         }
 
@@ -11485,7 +11490,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 coordf_t z_diff = unscale_(processed_point.p.z());
 
                 double extrusion_ratio = 1;
-                if (path.role() != erIroning) {
+                if (path.role() != erIroning && !path.z_preserve_flow) {
                     extrusion_ratio = (path.height + z_diff) / path.height;
                 }
 

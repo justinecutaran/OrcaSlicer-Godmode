@@ -17,6 +17,7 @@
 #include "ConnectedBodies.hpp"
 #include "Geometry.hpp"
 #include "I18N.hpp"
+#include "InterlockingToolpaths.hpp"
 #include "Layer.hpp"
 #include "MutablePolygon.hpp"
 #include "PerimeterGenerator.hpp"
@@ -620,6 +621,8 @@ void PrintObject::make_perimeters()
         [this](const tbb::blocked_range<size_t>& range) {
             for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                 m_print->throw_if_canceled();
+                for (LayerRegion *r : m_layers[layer_idx]->regions())
+                    r->interlocking_perimeters_applied = false;
                 m_layers[layer_idx]->make_perimeters();
             }
         }
@@ -836,6 +839,10 @@ void PrintObject::infill()
         );
         m_print->throw_if_canceled();
         BOOST_LOG_TRIVIAL(debug) << "Filling layers in parallel - end";
+        if (object_needs_interlocking_toolpaths(*this)) {
+            apply_interlocking_toolpaths(*this);
+            m_print->throw_if_canceled();
+        }
         /*  we could free memory now, but this would make this step not idempotent
         ### $_->fill_surfaces->clear for map @{$_->regions}, @{$object->layers};
         */
@@ -1510,6 +1517,12 @@ bool PrintObject::invalidate_state_by_config_options(
                opt_key == "wall_loops"
             || opt_key == "merge_outer_walls"
             || opt_key == "alternate_extra_wall"
+            || opt_key == "stagger_perimeters"
+            || opt_key == "stagger_perimeters_flow"
+            || opt_key == "interlocking_solid"
+            || opt_key == "non_planar_sine_interlock"
+            || opt_key == "non_planar_sine_amplitude"
+            || opt_key == "non_planar_sine_wavelength"
             || opt_key == "top_one_wall_type"
             || opt_key == "min_width_top_surface"
             || opt_key == "only_one_wall_first_layer"
@@ -5250,8 +5263,12 @@ void PrintObject::combine_infill()
         // Support internal solid infill when sparse_infill_density is 100%
         const bool          use_solid_infill = fabs(region.config().sparse_infill_density.value - 100.) < EPSILON;
         const SurfaceType   surface_type     = use_solid_infill ? stInternalSolid : stInternal;
-        const InfillPattern infill_pattern   = use_solid_infill ? region.config().internal_solid_infill_pattern :
-                                                                  region.config().sparse_infill_pattern;
+        const InfillPattern internal_solid_pattern =
+            (region.config().interlocking_solid.value && !this->print_config().spiral_mode.value)
+            ? ipConcentric
+            : region.config().internal_solid_infill_pattern.value;
+        const InfillPattern infill_pattern   = use_solid_infill ? internal_solid_pattern :
+                                                                  region.config().sparse_infill_pattern.value;
 
         // Limit the number of combined layers to the maximum height allowed by this regions' nozzle.
         //FIXME limit the layer height to max_layer_height

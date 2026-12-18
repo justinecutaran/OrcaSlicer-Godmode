@@ -77,6 +77,8 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset)
   42. [Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance](#42-bambu-safe-travel-gated--deadband-filtered-adaptive-pressure-advance)
   43. [Unified Typed Support Painting & Parametric Custom Supports](#43-unified-typed-support-painting--parametric-custom-supports)
+  44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
+  45. [Interlocking Strength Toolpaths (Stagger Perimeters, Interlocking Solid & Non-Planar Sine)](#45-interlocking-strength-toolpaths-stagger-perimeters-interlocking-solid--non-planar-sine)
 
 ---
 
@@ -859,6 +861,51 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 *(Full design doc: [`docs/HLSD/typed-painted-supports.md`](HLSD/typed-painted-supports.md))*
 
 ---
+
+## 44. Process settings by feature (two-column navigation)
+
+Prepare → Process can list settings by what they do, instead of only by the Frequent / Quality / Strength / Speed tabs.
+
+The icon on the right of that tab row switches the layout. The left column is the groups already on those pages: Layer height, Line width, Seam, Bridging, Overhangs, Walls, Infill, Support, and the rest. The right column is the fields for the group you click. Frequent is not repeated in the column. The choice is remembered. Global, Plate, Object, Part, and Layer all use it.
+
+The sidebar opens at `56 * em` (about 560px at the normal UI scale) so that row and the feature column fit. Reset window layout uses this width. A width you already dragged is kept. Both the feature column and the process settings list use a custom theme-aware scrollbar so dark mode on Windows 11 renders cleanly.
+
+---
+
+### 45. Interlocking Strength Toolpaths (Stagger Perimeters, Interlocking Solid & Non-Planar Sine)
+
+**Problem solved:** Standard FDM prints stack every wall and infill layer on flat horizontal planes, making Z-axis layer adhesion the weakest direction of every part. OrcaSlicer Godmode adds three strictly opt-in, software-only interlocking toolpath modes—requiring zero hardware changes and zero post-processing scripts—while leaving default slices 100% byte-identical when off.
+
+#### Mode A — Stagger Perimeters (`Strength → Walls`)
+
+Prints inner walls on odd layers half a layer higher (`print_z + 0.5 * layer_height`) to create a running-bond vertical interlock across layers while keeping the **outer wall strictly on nominal `print_z` with its preset flow, line width, and XY centerline** so external dimensions and surface quality stay calibrated.
+
+| Setting | Key | Default | Role |
+|---|---|---|---|
+| **Stagger perimeters** | `stagger_perimeters` | `false` | Master switch for Mode A (works with both Classic and Arachne wall generators; disabled in `spiral_mode`). |
+| **Stagger inner wall flow** | `stagger_perimeters_flow` | `auto` | Inner-wall-only void-fill flow multiplier. `auto` computes from bead fillet geometry and clamps to `1.02–1.05`; manual values are accepted and clamped to `1.00–1.08`. Outer wall stays on `outer_wall_flow_ratio`. |
+
+- **Why inner-wall overextrusion is built in:** Shifting alternate walls by half a layer opens diamond-shaped voids between round beads; uncompensated `1.00×` stagger is actually weaker than unstaggered parts, while a controlled `1.02–1.05×` inner-wall-only boost fills those voids without fattening external XY dimensions.
+- **Safety rules:** First/raft layers, top solid layers, bridge layers, support structures, and support interfaces always stay on nominal `print_z`. On sloped pyramids and overhangs, any inner wall whose full bead width does not sit inside both the lower and upper layers stays on nominal `print_z` so a shifted bead is never extruded in air.
+
+#### Mode B — Interlocking Solid (`Strength → Infill`)
+
+A planar (no Z motion) interlocking recipe for 100% solid parts (`interlocking_solid`, default `false`, `Strength → Infill`):
+- Automatically enables **Alternate extra wall** (`alternate_extra_wall`),
+- Forces **Internal solid infill pattern** to **Concentric**,
+- Automatically locks inner-wall line width to **`1.0×` nozzle diameter** and internal solid infill line width to **`2.0×` nozzle diameter** on non-first layers—preserving the exact 2:1 half-bead concentric groove stagger automatically whenever you change nozzle size.
+
+#### Mode C — Non-Planar Sine Interlock (`Strength → Infill`)
+
+Modulates inner walls and internal infill with a small world-coherent Z sine wave (`dz(x, y) = A * sin(2π * (x + y) / λ)`) so consecutive beads nest vertically into the trough of the layer beneath them, while keeping external walls, top/bottom skins, bridges, and supports completely planar and disabling G2/G3 arc fitting on modulated paths.
+
+| Setting | Key | Default | Role |
+|---|---|---|---|
+| **Non-planar sine interlock** | `non_planar_sine_interlock` | `false` | Master switch for Mode C (disabled in `spiral_mode`). |
+| **Sine interlock amplitude** | `non_planar_sine_amplitude` | `25%` | Peak Z amplitude as % of layer height (`5–45%`), further clamped to nozzle bevel clearance and safe slope. |
+| **Sine interlock wavelength** | `non_planar_sine_wavelength` | `8.0 mm` | Spatial wavelength (`2–40 mm`) of the world-coherent Z wave. |
+
+*(Full design doc: [`docs/HLSD/interlocking-toolpaths.md`](HLSD/interlocking-toolpaths.md))*
 
 ## Credits & License Summary
 

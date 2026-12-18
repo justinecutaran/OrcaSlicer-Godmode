@@ -998,7 +998,9 @@ std::vector<SurfaceFill> group_fills(const Layer &layer, LockRegionParam &lock_p
                             params.density = float(region_config.bottom_surface_density);
                         }
                     } else if (surface.is_solid_infill()) {
-                        params.pattern = region_config.internal_solid_infill_pattern.value;
+                        params.pattern = (region_config.interlocking_solid.value && !layer.object()->print_config().spiral_mode.value)
+                            ? ipConcentric
+                            : region_config.internal_solid_infill_pattern.value;
                         params.density = 100.f;
                     } else {
                         if (is_bridge && !surface.is_internal_bridge() && region_config.enable_wave_overhangs.value) {

@@ -120,6 +120,8 @@ set(lisbslic3r_sources
     ConnectedBodies.cpp
     ConnectedBodies.hpp
     ContourZ.cpp
+    InterlockingToolpaths.hpp
+    InterlockingToolpaths.cpp
     CustomGCode.cpp
     CustomGCode.hpp
     CutUtils.cpp

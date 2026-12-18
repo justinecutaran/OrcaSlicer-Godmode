@@ -24,6 +24,7 @@ add_executable(${_TEST_NAME}_tests
 	test_gcodewriter.cpp
 	test_imex_mode_gcode.cpp
 	test_imex_slice_offset.cpp
+	test_interlocking_toolpaths.cpp
 	test_ironing_thin_tops.cpp
 	test_length_tiered_bridges.cpp
 	test_overhang_geometry.cpp

@@ -85,6 +85,10 @@ public:
     // (this collection contains only ExtrusionEntityCollection objects)
     ExtrusionEntityCollection   perimeters;
 
+    // Guards Mode A / Mode C perimeter post-processing against double-application when posInfill
+    // re-runs without posPerimeters being invalidated. Reset in PrintObject::make_perimeters().
+    bool                        interlocking_perimeters_applied = false;
+
     // ordered collection of extrusion paths to fill surfaces
     // (this collection contains only ExtrusionEntityCollection objects)
     ExtrusionEntityCollection   fills;

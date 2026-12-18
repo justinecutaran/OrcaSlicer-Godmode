@@ -58,6 +58,17 @@ Flow PrintRegion::flow(const PrintObject &object, FlowRole role, double layer_he
     // Get the configured nozzle_diameter for the extruder associated to the flow role requested.
     // Here this->extruder(role) - 1 may underflow to MAX_INT, but then the get_at() will follback to zero'th element, so everything is all right.
     auto nozzle_diameter = float(nozzle_diameter_for_filament(print_config, this->extruder(role), object.print()->is_BBL_printer()));
+
+    // Interlocking solid (Mode B): keep inner-wall line width at half the internal solid infill
+    // line width (1.0x vs 2.0x nozzle diameter) across nozzle size changes. Disabled in spiral mode
+    // and skipped on the first layer to preserve bed adhesion.
+    if (m_config.interlocking_solid.value && !print_config.spiral_mode.value && !first_layer &&
+        (role == frPerimeter || role == frSolidInfill)) {
+        const double base_nozzle = nozzle_diameter_for_filament(
+            print_config, this->extruder(frPerimeter), object.print()->is_BBL_printer());
+        config_width = ConfigOptionFloatOrPercent(role == frPerimeter ? base_nozzle : 2.0 * base_nozzle, false);
+    }
+
     return Flow::new_from_config_width(role, config_width, nozzle_diameter, float(layer_height));
 }
 

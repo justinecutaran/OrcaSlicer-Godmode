@@ -55,6 +55,9 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 40. [Annealed Shrinkage Compensation (X/Y/Z Overrides + Per-Object `Others` Toggle) & Dimensional Shrinkage Calibration Studio](#40-annealed-shrinkage-compensation-xyz-overrides--per-object-others-toggle--dimensional-shrinkage-calibration-studio)
 41. [Built-In Multi-Patch Z-Offset Calibration Test (`Calibration → Z-Offset (Multi-Patch)`)](#41-built-in-multi-patch-z-offset-calibration-test-calibration--z-offset-multi-patch)
 42. [Bambu-Safe Travel-Gated & Deadband-Filtered Adaptive Pressure Advance (`adaptive_pa_travel_only`, `adaptive_pa_min_delta`)](#42-bambu-safe-travel-gated--deadband-filtered-adaptive-pressure-advance-adaptive_pa_travel_only-adaptive_pa_min_delta)
+43. [Unified Typed Support Painting & Parametric Custom Supports](#43-unified-typed-support-painting--parametric-custom-supports-solidlinewall-triangularfin-wallgusset-localized-normaltree)
+44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
+45. [Interlocking Strength Toolpaths (`stagger_perimeters`, `interlocking_solid`, `non_planar_sine_interlock`)](#45-interlocking-strength-toolpaths-stagger_perimeters-interlocking_solid-non_planar_sine_interlock)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -818,7 +821,43 @@ Upgrades the `Support Painting` gizmo (`GLGizmoFdmSupports`) into a unified manu
 
 ---
 
+## 44. Process settings by feature (two-column navigation)
+
+The Prepare process list can be browsed by the setting group instead of by Frequent / Quality / Strength / Speed.
+
+- The split icon on the right of that tab row switches the layout. The left column lists the groups already on the pages (Layer height, Line width, Seam, Bridging, Overhangs, Walls, Infill, Support, and the rest). The right column is that group's fields. Frequent is omitted from the column because those rows already live on the other pages.
+- The choice is stored in app config as `process_topic_nav` and applies to Global, Plate, Object, Part, and Layer process tabs.
+- The docked sidebar's default width is `56 * em_unit()` (about 560px at the standard em size), matching a sidebar wide enough for the tab row and this column. A layout already saved under `window_layout` is left as the user dragged it. Reset layout picks up the new default.
+- Key files: `src/slic3r/GUI/AuiMgr.cpp`, `src/slic3r/GUI/Tab.{hpp,cpp}`, `src/slic3r/GUI/ParamsPanel.{hpp,cpp}`.
+
+---
+
+## 45. Interlocking Strength Toolpaths (`stagger_perimeters`, `interlocking_solid`, `non_planar_sine_interlock`)
+
+Adds three opt-in, software-only interlocking toolpath modes in `PrintRegionConfig` (print, plate, object, part, modifier, and height-range overrideable; 100% byte-identical when off, and automatically disabled in `spiral_mode`):
+- **Mode A — Stagger perimeters (`Strength → Walls`):**
+  - `stagger_perimeters` (`bool`, default `false`) & `stagger_perimeters_flow` (`string`, default `"auto"`, manual clamped to `1.00–1.08`).
+  - Shifts eligible inner walls (`erPerimeter`, `inset_idx != 0`) on odd layers to `print_z + 0.5 * layer_height` while keeping `erExternalPerimeter` strictly on nominal `print_z` with unchanged flow, width, and XY centerline.
+  - Multiplies inner-wall flow on body layers to fill the half-layer diamond void (`auto` computes from stadium bead fillet area clamped to `1.02–1.05`; manual clamped to `1.00–1.08`; outer wall never multiplied).
+  - Supports both Classic and Arachne wall generators, emits unshifted outer walls before shifted inner walls on staggered layers, keeps first/raft layers, top solid layers, bridge layers, and supports strictly on nominal `print_z`, and verifies full bead width support against both `lower_layer->lslices` and `upper_layer->lslices` so sloped pyramids never lay a shifted full bead in air.
+- **Mode B — Interlocking solid (`Strength → Infill`):**
+  - `interlocking_solid` (`bool`, default `false`).
+  - Automatically activates `alternate_extra_wall`, forces internal solid infill to `ipConcentric`, and maintains an exact 2:1 line-width ratio (`1.0×` nozzle inner wall / `2.0×` nozzle internal solid infill on non-first layers) automatically across nozzle diameter changes without moving Z.
+- **Mode C — Non-planar sine interlock (`Strength → Infill`):**
+  - `non_planar_sine_interlock` (`bool`, default `false`), `non_planar_sine_amplitude` (`percent`, default `25%`, `5–45%`), `non_planar_sine_wavelength` (`float`, default `8.0 mm`, `2–40 mm`).
+  - Modulates eligible inner walls and internal infill with a world-coherent Z sine wave \(\Delta z(x, y) = A \sin(2\pi(x+y)/\lambda)\) clamped to physical nozzle bevel clearance and safe slope, subdivided along paths with `z_contoured = true` / `z_preserve_flow = true` (auto-disabling arc fitting), while keeping external walls, skins, bridges, and supports completely planar.
+- Key files: `src/libslic3r/InterlockingToolpaths.{hpp,cpp}`, `src/libslic3r/ExtrusionEntity.{hpp,cpp}`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintRegion.cpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/Layer.hpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/interlocking-toolpaths.md`.
+- Tests: `tests/fff_print/test_interlocking_toolpaths.cpp` (`[InterlockingToolpaths]`).
+
+---
+
 ## Verified Fixes
+
+- **Contextual Bayesian Optimizer EI Baseline, Batch Deduplication & Out-of-Bounds Clamping (`BayesianOptimizer.cpp`, `test_bayesian_optimizer.cpp`):** Removed `[0, 1]` clamping in `normalize_single()` so out-of-bounds historical points keep their true normalized coordinates instead of collapsing onto `0`/`1` walls with conflicting scores; switched contextual EI to per-context incumbent baselines (`kb_best_y_norm_ctx[c]`) updated independently during Kriging Believer fantasy steps so harder contexts (e.g. long bridges) receive real EI instead of flat zero; added quantized tunable deduplication in `suggest_batch()` so high-noise runs no longer emit duplicate proposals.
+- **Bridge Fan Pre-Spin Unlocked for Standard External & Internal Bridges (`CoolingBuffer.cpp`, `ConfigManipulation.cpp`, `PrintConfig.cpp`, `Tab.cpp`, `test_length_tiered_bridges.cpp`):** Extended `bridge_fan_prespin_ms` lookahead in `CoolingBuffer` to fire on standard `TYPE_OVERHANG_FAN_START` and `TYPE_INTERNAL_BRIDGE_FAN_START` transitions as well as tiered bridges (remaining a 100% no-op when `0`), removed its `enable_length_tiered_bridges` UI lock, and placed it directly above `enable_length_tiered_bridges` under Bridging.
+- **Printer Settings Crash (`OptionsGroup.cpp`, `Tab.cpp`):** Fixed `0xC0000005` crash when opening Printer settings by switching `Bed plate Z-offset profiles` in `TabPrinter::build_fff()` to `line.widget` (matching `custom_ctrl` layout instead of pushing an extra widget onto a null `sizer`), guarding `!custom_ctrl` in `OptionsGroup::activate_line()`, guarding unguarded option lookups in `TabPrinter::toggle_options()` / `update_fff()`, clamping `Tab::restore_last_select_item()`, and null-checking preset controls in `Tab::set_just_edit()`.
+- **Plate-Level Modifiers & Plate Children Unselectable After Assemble + 3D Bed Picking (`GUI_ObjectList.{hpp,cpp}`, `GUI_ObjectSettings.cpp`, `GLCanvas3D.cpp`):** Added early-out in `ObjectList::update_selections_on_canvas()` when all selected items are `itPlate` or `IsPlateChild` so canvas selection clears cleanly without snapping focus back to an assembled object; extended `update_selections()` sticky guard to all `IsPlateChild` and `itPlate` rows; unwrapped `itSettings` under plate children in `get_item_config()` and `ObjectSettings::update_settings_list()`; synced `update_selections_on_canvas()` on plate height-range creation; and added 3D ray-mesh picking in `GLCanvas3D` (`LeftUp`) so clicking a plate modifier directly on the 3D bed selects it in Objects and opens its settings.
+- **Windows 11 Dark-Mode Solid Black Process Scrollbar (`ParamsPanel.{hpp,cpp}`):** Replaced the native Win32 non-client scrollbar on `m_page_view` and `m_topic_panel` with a custom theme-aware `ThemedVScrollbar` (rounded pill thumb, drag, track click, mouse wheel) and `ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER)`, eliminating the solid-black bar on Windows 11 dark mode.
 
 - **Stale `plate_z_offset` & `plate_bed_temp_*` UI Values Across New Projects / Plates (`Tab.cpp`, `GUI_ObjectSettings.cpp`, `PartPlate.cpp`):** Explicitly reset `plate_bed_temp_initial_layer` (`0`), `plate_bed_temp_initial_layers` (`1`), `plate_bed_temp` (`0`), and `plate_z_offset` (`0.0`) inside `TabPrintModel::update_model_config()` when absent from `plate_config`, added all four `plate_*` keys to `kPlateSyncKeys` in `GUI_ObjectSettings.cpp` so `.3mf`-loaded plate overrides sync cleanly to the UI, and included non-default plate hardware overrides in `PartPlate::has_plate_settings`.
 
