@@ -23,6 +23,10 @@
         tileSize: 24,
         tileHeight: 2.0,
         bridgeSpans: [5, 15, 30, 50],
+        excludedSpans: [],
+        autoFinalizeEnabled: true,
+        finalizeThreshold: 9.0,
+        spanManualOverride: {},
         bridgeWidth: 6,
         pillarHeight: 6,
         params: [],          // [{ key, label, type, min, max, step, categories, isContext }]
@@ -153,11 +157,156 @@
         return state.params.some(p => p.isContext);
     }
 
+    function isSpanExcluded(sp) {
+        const n = Number(sp);
+        return Array.isArray(state.excludedSpans) && state.excludedSpans.some(v => Number(v) === n);
+    }
+
+    function activeBridgeSpans() {
+        const math = window.TopSurfaceMath;
+        if (math && typeof math.getActiveBridgeSpans === 'function')
+            return math.getActiveBridgeSpans(state.bridgeSpans, state.excludedSpans);
+        return state.bridgeSpans.filter(sp => !isSpanExcluded(sp));
+    }
+
+    function spanBestScores() {
+        const math = window.TopSurfaceMath;
+        if (math && typeof math.computeBridgeSpanBestScores === 'function')
+            return math.computeBridgeSpanBestScores(state.samples, state.bridgeSpans);
+        const best = {};
+        for (const sp of state.bridgeSpans) best[String(sp)] = null;
+        for (const s of state.samples) {
+            const map = s.spanScores || {};
+            for (const sp of state.bridgeSpans) {
+                const v = map[String(sp)];
+                if (typeof v === 'number' && isFinite(v)) {
+                    if (best[String(sp)] === null || v > best[String(sp)]) best[String(sp)] = v;
+                }
+            }
+        }
+        return best;
+    }
+
+    function updateContextSpansLabel() {
+        const lbl = document.getElementById('context-spans-label');
+        if (!lbl) return;
+        const active = activeBridgeSpans();
+        const excluded = state.bridgeSpans.filter(sp => isSpanExcluded(sp));
+        if (excluded.length === 0) {
+            lbl.textContent = '{' + state.bridgeSpans.join(', ') + '} mm';
+        } else if (active.length === 0) {
+            lbl.textContent = 'All finalized ({' + state.bridgeSpans.join(', ') + '} mm)';
+        } else {
+            lbl.textContent = '{' + active.join(', ') + '} mm (' + excluded.length + ' finalized: ' + excluded.join(', ') + ')';
+        }
+    }
+
+    function renderBridgeSpanControls() {
+        const wrap = document.getElementById('bridge-span-controls');
+        const box = document.getElementById('bridge-span-checkboxes');
+        const autoEl = document.getElementById('bridge-auto-finalize');
+        const thrEl = document.getElementById('bridge-finalize-threshold');
+        if (!wrap || !box) return;
+
+        const show = (state.specimenType === 'multi_span_bridge') || hasContextParam();
+        wrap.style.display = show ? 'flex' : 'none';
+        if (autoEl) autoEl.checked = !!state.autoFinalizeEnabled;
+        if (thrEl && document.activeElement !== thrEl) thrEl.value = Number(state.finalizeThreshold || 9.0).toFixed(1);
+        updateContextSpansLabel();
+        if (!show) return;
+
+        const best = spanBestScores();
+        const thr = Number(state.finalizeThreshold || 9.0);
+        box.innerHTML = '';
+
+        for (const sp of state.bridgeSpans) {
+            const excluded = isSpanExcluded(sp);
+            const b = best[String(sp)];
+            const met = (b !== null && b >= thr);
+            const lbl = document.createElement('label');
+            lbl.className = 'span-chip ' + (excluded ? 'is-excluded' : (met ? 'is-met' : 'is-active'));
+            lbl.title = excluded
+                ? `${sp} mm is finalized/excluded from future coupons & BO acquisition (historical scores kept for GP & tier derivation). Click to re-enable.`
+                : `${sp} mm is active for future coupons & BO acquisition${met ? ` (best ${b.toFixed(1)} ≥ ${thr.toFixed(1)} threshold)` : ''}. Uncheck to finalize/exclude.`;
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = !excluded;
+            cb.dataset.span = String(sp);
+            cb.addEventListener('change', () => {
+                const key = String(sp);
+                if (cb.checked) {
+                    state.excludedSpans = state.excludedSpans.filter(v => Number(v) !== Number(sp));
+                    if (b !== null && b >= thr)
+                        state.spanManualOverride[key] = true;
+                    setStatus(`Re-enabled ${sp} mm span for future batches & BO acquisition.`);
+                } else {
+                    if (!isSpanExcluded(sp))
+                        state.excludedSpans = state.bridgeSpans.filter(v => isSpanExcluded(v) || Number(v) === Number(sp));
+                    delete state.spanManualOverride[key];
+                    const rem = activeBridgeSpans();
+                    setStatus(rem.length > 0
+                        ? `Finalized/excluded ${sp} mm span. Active spans: ${rem.join(', ')} mm.`
+                        : `Finalized/excluded ${sp} mm — all spans finalized! Click Derive Optimal Tiers or re-enable a span.`);
+                }
+                saveSession();
+                renderBridgeSpanControls();
+                renderTableAndMap();
+            });
+
+            const txt = document.createElement('span');
+            txt.textContent = `${sp} mm`;
+
+            const scoreBadge = document.createElement('span');
+            scoreBadge.className = 'span-chip-score';
+            if (excluded) {
+                scoreBadge.textContent = b !== null ? `${b.toFixed(1)} ✓` : '✓';
+            } else if (b !== null) {
+                scoreBadge.textContent = b.toFixed(1);
+            } else {
+                scoreBadge.textContent = '—';
+            }
+
+            lbl.appendChild(cb);
+            lbl.appendChild(txt);
+            lbl.appendChild(scoreBadge);
+            box.appendChild(lbl);
+        }
+    }
+
+    function applyAutoFinalize(showNotice) {
+        if (!hasContextParam() && state.specimenType !== 'multi_span_bridge') return [];
+        const math = window.TopSurfaceMath;
+        if (!math || typeof math.computeAutoFinalizedSpans !== 'function') return [];
+        const res = math.computeAutoFinalizedSpans(
+            state.bridgeSpans,
+            state.samples,
+            state.excludedSpans,
+            state.spanManualOverride,
+            Number(state.finalizeThreshold || 9.0),
+            !!state.autoFinalizeEnabled
+        );
+        state.excludedSpans = res.excludedSpans;
+        if (showNotice && res.newlyFinalized.length > 0) {
+            const active = activeBridgeSpans();
+            const finStr = res.newlyFinalized.map(v => `${v} mm`).join(', ');
+            const thrStr = Number(state.finalizeThreshold || 9.0).toFixed(1);
+            if (active.length === 0) {
+                setStatus(`Auto-finalized ${finStr} (score ≥ ${thrStr}). All spans finalized — ready to Derive Optimal Tiers!`);
+            } else {
+                setStatus(`Auto-finalized ${finStr} (score ≥ ${thrStr}). Remaining active spans: ${active.join(', ')} mm.`);
+            }
+        }
+        return res.newlyFinalized;
+    }
+
     function parseSpansInput() {
         const raw = document.getElementById('bridge-spans-input').value || '5, 15, 30, 50';
         const vals = raw.split(',').map(s => parseFloat(s.trim())).filter(v => isFinite(v) && v >= 2 && v <= 120);
         state.bridgeSpans = vals.length > 0 ? vals : [5, 15, 30, 50];
-        document.getElementById('context-spans-label').textContent = '{' + state.bridgeSpans.join(', ') + '} mm';
+        const validSet = new Set(state.bridgeSpans.map(v => Number(v)));
+        state.excludedSpans = (state.excludedSpans || []).filter(v => validSet.has(Number(v)));
+        renderBridgeSpanControls();
     }
 
     function saveSession() {
@@ -171,6 +320,10 @@
                 tileSize: state.tileSize,
                 tileHeight: state.tileHeight,
                 bridgeSpans: state.bridgeSpans,
+                excludedSpans: state.excludedSpans,
+                autoFinalizeEnabled: state.autoFinalizeEnabled,
+                finalizeThreshold: state.finalizeThreshold,
+                spanManualOverride: state.spanManualOverride,
                 bridgeWidth: state.bridgeWidth,
                 loadedSetId: state.loadedSetId,
                 loadedSetMeta: state.loadedSetMeta,
@@ -279,6 +432,10 @@
         state.tileSize = vs.tileSize || 24;
         state.tileHeight = vs.tileHeight || 2.0;
         state.bridgeSpans = Array.isArray(vs.bridgeSpans) && vs.bridgeSpans.length > 0 ? vs.bridgeSpans.slice() : [5, 15, 30, 50];
+        state.excludedSpans = Array.isArray(vs.excludedSpans) ? vs.excludedSpans.slice() : [];
+        state.autoFinalizeEnabled = (vs.autoFinalizeEnabled !== undefined) ? !!vs.autoFinalizeEnabled : true;
+        state.finalizeThreshold = (typeof vs.finalizeThreshold === 'number' && isFinite(vs.finalizeThreshold)) ? vs.finalizeThreshold : 9.0;
+        state.spanManualOverride = (vs.spanManualOverride && typeof vs.spanManualOverride === 'object') ? Object.assign({}, vs.spanManualOverride) : {};
         state.bridgeWidth = vs.bridgeWidth || 6;
         state.params = vs.params.map(p => Object.assign({}, p));
         state.samples = Array.isArray(vs.samples) ? vs.samples.map(s => Object.assign({}, s, {
@@ -588,6 +745,7 @@
         document.getElementById('specimen-select').value = state.specimenType;
         document.getElementById('flat-tile-opts').style.display = (state.specimenType === 'flat_tile') ? 'flex' : 'none';
         document.getElementById('bridge-coupon-opts').style.display = (state.specimenType === 'multi_span_bridge') ? 'flex' : 'none';
+        renderBridgeSpanControls();
     }
 
     function scoreToColor(val) {
@@ -678,12 +836,13 @@
         if (hasContextParam()) {
             const map = sample.spanScores || {};
             const filt = state.cube.spanFilter;
-            if (filt && filt !== 'avg') {
+            if (filt && filt !== 'avg' && filt !== 'avg_active') {
                 const v = map[String(filt)];
                 return (typeof v === 'number' && isFinite(v)) ? v : null;
             }
+            const spanList = (filt === 'avg_active') ? activeBridgeSpans() : state.bridgeSpans;
             let sum = 0, cnt = 0;
-            for (const sp of state.bridgeSpans) {
+            for (const sp of spanList) {
                 const v = map[String(sp)];
                 if (typeof v === 'number' && isFinite(v)) { sum += v; cnt++; }
             }
@@ -756,13 +915,23 @@
                 avgOpt.value = 'avg';
                 avgOpt.textContent = 'Avg (all)';
                 spanSel.appendChild(avgOpt);
+                const active = activeBridgeSpans();
+                const hasExcl = active.length > 0 && active.length < state.bridgeSpans.length;
+                if (hasExcl) {
+                    const actOpt = document.createElement('option');
+                    actOpt.value = 'avg_active';
+                    actOpt.textContent = `Avg (active: ${active.join(',')})`;
+                    spanSel.appendChild(actOpt);
+                }
                 for (const sp of state.bridgeSpans) {
                     const opt = document.createElement('option');
                     opt.value = String(sp);
-                    opt.textContent = `${sp} mm`;
+                    opt.textContent = `${sp} mm${isSpanExcluded(sp) ? ' ✓' : ''}`;
                     spanSel.appendChild(opt);
                 }
-                const hasPrev = (prev === 'avg') || state.bridgeSpans.some(sp => String(sp) === prev);
+                const hasPrev = (prev === 'avg')
+                    || (prev === 'avg_active' && hasExcl)
+                    || state.bridgeSpans.some(sp => String(sp) === prev);
                 cube.spanFilter = hasPrev ? prev : 'avg';
                 spanSel.value = cube.spanFilter;
             } else {
@@ -1311,11 +1480,15 @@
         const gridAnchor = anchor.slice();
         const ctxIdx = state.params.findIndex(p => p.isContext);
         if (ctxIdx >= 0) {
-            if (cube.spanFilter && cube.spanFilter !== 'avg') {
+            if (cube.spanFilter && cube.spanFilter !== 'avg' && cube.spanFilter !== 'avg_active') {
                 const spVal = parseFloat(cube.spanFilter);
                 if (isFinite(spVal)) gridAnchor[ctxIdx] = spVal;
-            } else if (state.bridgeSpans.length > 0) {
-                gridAnchor[ctxIdx] = state.bridgeSpans[Math.floor(state.bridgeSpans.length / 2)];
+            } else {
+                const pool = (cube.spanFilter === 'avg_active' && activeBridgeSpans().length > 0)
+                    ? activeBridgeSpans()
+                    : state.bridgeSpans;
+                if (pool.length > 0)
+                    gridAnchor[ctxIdx] = pool[Math.floor(pool.length / 2)];
             }
         }
 
@@ -1339,10 +1512,20 @@
 
     function refreshCppModelAndHeatmaps() {
         syncCubeControls();
+        renderBridgeSpanControls();
         const obs = collectObservations();
-        const totalSlots = hasContextParam() ? (state.samples.length * state.bridgeSpans.length) : state.samples.length;
+        const isCtx = hasContextParam();
+        const totalSlots = isCtx
+            ? state.samples.reduce((sum, s) => sum + ((Array.isArray(s.spans) && s.spans.length > 0) ? s.spans.length : state.bridgeSpans.length), 0)
+            : state.samples.length;
         document.getElementById('kpi-scored').textContent = `${obs.length} / ${totalSlots}`;
-        document.getElementById('btn-suggest-bo').disabled = obs.length < 2;
+        const activeSpans = activeBridgeSpans();
+        const suggestBtn = document.getElementById('btn-suggest-bo');
+        const noActiveSpans = isCtx && activeSpans.length === 0;
+        suggestBtn.disabled = obs.length < 2 || noActiveSpans;
+        suggestBtn.title = noActiveSpans
+            ? 'All bridge spans are finalized/excluded. Re-enable a span or click Derive Optimal Tiers.'
+            : '';
         document.getElementById('btn-reprint-batch').disabled = state.samples.length === 0;
         document.getElementById('btn-derive-tiers').disabled = obs.length < 4;
 
@@ -1371,7 +1554,10 @@
             return;
         }
 
-        const fixedContexts = hasContextParam() ? state.bridgeSpans.map(sp => [sp]) : [];
+        const activeForFit = activeBridgeSpans();
+        const fixedContexts = hasContextParam()
+            ? (activeForFit.length > 0 ? activeForFit : state.bridgeSpans).map(sp => [sp])
+            : [];
         callCpp('bo_fit_and_suggest', {
             params: state.params,
             observations: obs,
@@ -1425,7 +1611,12 @@
         let hdrHtml = '<th>#</th><th>Batch</th>';
         for (const t of tune) hdrHtml += `<th>${t.p.label}</th>`;
         if (isContextual) {
-            for (const sp of state.bridgeSpans) hdrHtml += `<th>${sp}mm</th>`;
+            for (const sp of state.bridgeSpans) {
+                const fin = isSpanExcluded(sp);
+                hdrHtml += fin
+                    ? `<th class="span-th-finalized" title="${sp} mm finalized/excluded from future batches">${sp}mm<span class="span-done-tag">&#10003;</span></th>`
+                    : `<th>${sp}mm</th>`;
+            }
         } else {
             hdrHtml += '<th>GP Pred</th><th>Score (1-10)</th>';
         }
@@ -1449,9 +1640,15 @@
 
             if (isContextual) {
                 const map = s.spanScores || {};
+                const printedSpans = (Array.isArray(s.spans) && s.spans.length > 0) ? s.spans : null;
                 for (const sp of state.bridgeSpans) {
                     const v = map[String(sp)];
-                    rowHtml += `<td><input type="number" class="score-input compact ctx-score" min="1" max="10" step="0.5" placeholder="-" value="${v != null ? v : ''}" data-id="${s.id}" data-span="${sp}" /></td>`;
+                    const wasPrinted = !printedSpans || printedSpans.some(p => Number(p) === Number(sp));
+                    if (!wasPrinted && v == null) {
+                        rowHtml += `<td><span class="span-cell-excluded" title="${sp} mm was finalized/excluded when Batch ${s.batch || 1} was printed">&mdash;</span></td>`;
+                    } else {
+                        rowHtml += `<td><input type="number" class="score-input compact ctx-score" min="1" max="10" step="0.5" placeholder="-" value="${v != null ? v : ''}" data-id="${s.id}" data-span="${sp}" /></td>`;
+                    }
                 }
             } else {
                 const gpText = s.predictedMean != null ? `${Number(s.predictedMean).toFixed(2)} ±${Number(s.predictedStd).toFixed(2)}` : '—';
@@ -1504,8 +1701,13 @@
                         e.target.value = sample.spanScores[sp];
                     }
                 }
+                const newlyFin = applyAutoFinalize(true);
                 saveSession();
-                refreshCppModelAndHeatmaps();
+                if (newlyFin.length > 0) {
+                    renderTableAndMap();
+                } else {
+                    refreshCppModelAndHeatmaps();
+                }
             });
         });
 
@@ -1527,11 +1729,19 @@
         return overrides;
     }
 
-    function sendSpecimensToPlate(samples, clearPlate) {
+    function sendSpecimensToPlate(samples, clearPlate, overrideSpans) {
         state.tileSize = Math.max(14, Math.min(50, parseFloat(document.getElementById('tile-size').value) || 24));
         state.tileHeight = Math.max(1.2, Math.min(6.0, parseFloat(document.getElementById('tile-height').value) || 2.0));
         state.bridgeWidth = Math.max(3, Math.min(20, parseFloat(document.getElementById('bridge-width-input').value) || 6));
         parseSpansInput();
+
+        const spansToPrint = (Array.isArray(overrideSpans) && overrideSpans.length > 0)
+            ? overrideSpans.slice()
+            : activeBridgeSpans();
+        if (state.specimenType === 'multi_span_bridge' && spansToPrint.length === 0) {
+            setStatus('All bridge spans are finalized/excluded. Re-enable at least one span checkbox to generate coupons, or click Derive Optimal Tiers.');
+            return;
+        }
 
         const specimens = samples.map(s => ({
             id: s.id,
@@ -1546,7 +1756,7 @@
             templateId: state.templateId,
             tileSize: state.tileSize,
             tileHeight: state.tileHeight,
-            bridgeSpans: state.bridgeSpans,
+            bridgeSpans: spansToPrint,
             bridgeWidth: state.bridgeWidth,
             pillarHeight: state.pillarHeight,
             clearPlate: !!clearPlate,
@@ -1562,6 +1772,8 @@
         state.params = tpl.params.map(p => Object.assign({}, p));
         if (resetSamples) {
             state.samples = [];
+            state.excludedSpans = [];
+            state.spanManualOverride = {};
             state.derivedTiers = null;
             document.getElementById('derived-tiers-summary').textContent = 'Score at least 2 multi-span coupons, then click Derive.';
             document.getElementById('btn-apply-tiers').disabled = true;
@@ -1597,6 +1809,79 @@
         saveSession();
     });
 
+    const autoFinEl = document.getElementById('bridge-auto-finalize');
+    if (autoFinEl) {
+        autoFinEl.addEventListener('change', () => {
+            state.autoFinalizeEnabled = !!autoFinEl.checked;
+            if (state.autoFinalizeEnabled) applyAutoFinalize(true);
+            saveSession();
+            renderBridgeSpanControls();
+            renderTableAndMap();
+        });
+    }
+
+    const finThrEl = document.getElementById('bridge-finalize-threshold');
+    if (finThrEl) {
+        finThrEl.addEventListener('change', () => {
+            const v = parseFloat(finThrEl.value);
+            state.finalizeThreshold = isFinite(v) ? Math.max(5.0, Math.min(10.0, v)) : 9.0;
+            finThrEl.value = state.finalizeThreshold.toFixed(1);
+            if (state.autoFinalizeEnabled) applyAutoFinalize(true);
+            saveSession();
+            renderBridgeSpanControls();
+            renderTableAndMap();
+        });
+    }
+
+    const finMetBtn = document.getElementById('btn-finalize-met');
+    if (finMetBtn) {
+        finMetBtn.addEventListener('click', () => {
+            const thr = Number(state.finalizeThreshold || 9.0);
+            const best = spanBestScores();
+            const met = [];
+            for (const sp of state.bridgeSpans) {
+                const key = String(sp);
+                if (best[key] !== null && best[key] >= thr) {
+                    delete state.spanManualOverride[key];
+                    met.push(Number(sp));
+                }
+            }
+            if (met.length === 0) {
+                setStatus(`No bridge spans have reached score ≥ ${thr.toFixed(1)} yet.`);
+                return;
+            }
+            const exSet = new Set(state.excludedSpans.map(v => Number(v)));
+            for (const sp of met) exSet.add(sp);
+            state.excludedSpans = state.bridgeSpans.filter(sp => exSet.has(Number(sp)));
+            const rem = activeBridgeSpans();
+            setStatus(rem.length > 0
+                ? `Finalized ${met.map(v => v + ' mm').join(', ')} (≥ ${thr.toFixed(1)}). Active spans: ${rem.join(', ')} mm.`
+                : `Finalized ${met.map(v => v + ' mm').join(', ')} — all spans finalized! Ready to Derive Optimal Tiers.`);
+            saveSession();
+            renderBridgeSpanControls();
+            renderTableAndMap();
+        });
+    }
+
+    const enableAllSpansBtn = document.getElementById('btn-spans-enable-all');
+    if (enableAllSpansBtn) {
+        enableAllSpansBtn.addEventListener('click', () => {
+            const thr = Number(state.finalizeThreshold || 9.0);
+            const best = spanBestScores();
+            state.excludedSpans = [];
+            state.spanManualOverride = {};
+            for (const sp of state.bridgeSpans) {
+                const key = String(sp);
+                if (best[key] !== null && best[key] >= thr)
+                    state.spanManualOverride[key] = true;
+            }
+            saveSession();
+            renderBridgeSpanControls();
+            renderTableAndMap();
+            setStatus(`Re-enabled all bridge spans (${state.bridgeSpans.join(', ')} mm).`);
+        });
+    }
+
     document.getElementById('bo-exploration').addEventListener('input', e => {
         document.getElementById('bo-exp-label').textContent = parseFloat(e.target.value).toFixed(2);
     });
@@ -1604,6 +1889,11 @@
     document.getElementById('btn-gen-doe').addEventListener('click', () => {
         const nPts = Math.max(4, Math.min(32, parseInt(document.getElementById('doe-count').value, 10) || 13));
         parseSpansInput();
+        const activeSpans = activeBridgeSpans();
+        if (state.specimenType === 'multi_span_bridge' && activeSpans.length === 0) {
+            setStatus('All bridge spans are finalized/excluded. Check at least one span length before generating Batch 1.');
+            return;
+        }
         callCpp('bo_init_doe', {
             params: state.params,
             nPoints: nPts,
@@ -1618,11 +1908,12 @@
                 source: srcLabel,
                 x: x,
                 score: null,
-                spanScores: {}
+                spanScores: {},
+                spans: (state.specimenType === 'multi_span_bridge' || hasContextParam()) ? activeSpans.slice() : undefined
             }));
             saveSession();
             renderTableAndMap();
-            sendSpecimensToPlate(state.samples, true);
+            sendSpecimensToPlate(state.samples, true, activeSpans);
         });
     });
 
@@ -1632,12 +1923,17 @@
             setStatus('Score at least 2 observations before requesting a Bayesian batch.');
             return;
         }
+        const activeSpans = activeBridgeSpans();
+        if ((hasContextParam() || state.specimenType === 'multi_span_bridge') && activeSpans.length === 0) {
+            setStatus('All bridge spans are finalized/excluded. Click Derive Optimal Tiers or re-enable a span checkbox.');
+            return;
+        }
         const batchSize = parseInt(document.getElementById('bo-batch-size').value, 10) || 4;
         const exploration = parseFloat(document.getElementById('bo-exploration').value);
         const acquisition = document.getElementById('bo-acq').value || 'ei';
         const autoExpandEl = document.getElementById('bo-auto-expand');
         const autoExpandBounds = autoExpandEl ? !!autoExpandEl.checked : true;
-        const fixedContexts = hasContextParam() ? state.bridgeSpans.map(sp => [sp]) : [];
+        const fixedContexts = hasContextParam() ? activeSpans.map(sp => [sp]) : [];
 
         callCpp('bo_fit_and_suggest', {
             params: state.params,
@@ -1677,12 +1973,13 @@
                 predictedMean: s.mean,
                 predictedStd: s.std,
                 score: null,
-                spanScores: {}
+                spanScores: {},
+                spans: (state.specimenType === 'multi_span_bridge' || hasContextParam()) ? activeSpans.slice() : undefined
             }));
             state.samples = state.samples.concat(added);
             saveSession();
             renderTableAndMap();
-            sendSpecimensToPlate(added, true);
+            sendSpecimensToPlate(added, true, activeSpans);
         });
     });
 
@@ -1725,7 +2022,10 @@
         if (state.samples.length === 0) return;
         const maxBatch = state.samples.reduce((m, s) => Math.max(m, s.batch || 1), 1);
         const latest = state.samples.filter(s => (s.batch || 1) === maxBatch);
-        sendSpecimensToPlate(latest, true);
+        const batchSpans = (latest.length > 0 && Array.isArray(latest[0].spans) && latest[0].spans.length > 0)
+            ? latest[0].spans
+            : activeBridgeSpans();
+        sendSpecimensToPlate(latest, true, batchSpans);
     });
 
     document.getElementById('btn-apply-best').addEventListener('click', () => {
@@ -1741,11 +2041,14 @@
 
     document.getElementById('btn-reset').addEventListener('click', () => {
         state.samples = [];
+        state.excludedSpans = [];
+        state.spanManualOverride = {};
         state.derivedTiers = null;
         state.loadedSetId = null;
         state.loadedSetMeta = null;
         document.getElementById('derived-tiers-summary').textContent = 'Score at least 2 multi-span coupons, then click Derive.';
         document.getElementById('btn-apply-tiers').disabled = true;
+        renderBridgeSpanControls();
         renderTableAndMap();
         renderActiveContextAndValueSets();
         saveSession();
@@ -1799,6 +2102,10 @@
             tileSize: state.tileSize,
             tileHeight: state.tileHeight,
             bridgeSpans: state.bridgeSpans.slice(),
+            excludedSpans: state.excludedSpans.slice(),
+            autoFinalizeEnabled: !!state.autoFinalizeEnabled,
+            finalizeThreshold: Number(state.finalizeThreshold || 9.0),
+            spanManualOverride: Object.assign({}, state.spanManualOverride),
             bridgeWidth: state.bridgeWidth,
             params: state.params.map(p => {
                 const copy = Object.assign({}, p);
@@ -1862,6 +2169,10 @@
                 state.tileSize = msg.session.tileSize || 24;
                 state.tileHeight = msg.session.tileHeight || 2.0;
                 state.bridgeSpans = Array.isArray(msg.session.bridgeSpans) ? msg.session.bridgeSpans : [5, 15, 30, 50];
+                state.excludedSpans = Array.isArray(msg.session.excludedSpans) ? msg.session.excludedSpans : [];
+                state.autoFinalizeEnabled = (msg.session.autoFinalizeEnabled !== undefined) ? !!msg.session.autoFinalizeEnabled : true;
+                state.finalizeThreshold = (typeof msg.session.finalizeThreshold === 'number' && isFinite(msg.session.finalizeThreshold)) ? msg.session.finalizeThreshold : 9.0;
+                state.spanManualOverride = (msg.session.spanManualOverride && typeof msg.session.spanManualOverride === 'object') ? Object.assign({}, msg.session.spanManualOverride) : {};
                 state.bridgeWidth = msg.session.bridgeWidth || 6;
                 state.loadedSetId = msg.session.loadedSetId || null;
                 state.loadedSetMeta = msg.session.loadedSetMeta || null;

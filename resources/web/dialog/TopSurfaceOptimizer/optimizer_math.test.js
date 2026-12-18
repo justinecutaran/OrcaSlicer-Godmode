@@ -51,4 +51,36 @@ const scoredBatch2 = batch2.map(s => Object.assign({}, s, { score: trueSurface(s
 const maxBatch2 = Math.max(...scoredBatch2.map(s => s.score));
 assert(maxBatch2 >= maxBatch1 - 0.1 && maxBatch2 > 8.8, `Expected BO batch 2 to reach near-optimum (>8.8), got ${maxBatch2}`);
 
+// 4. Bridge span finalization / exclusion helpers
+{
+    const spans = [5, 15, 30, 50];
+    const samples = [
+        { id: 1, spanScores: { '5': 9.5, '15': 8.5, '30': 7.0, '50': 5.5 } },
+        { id: 2, spanScores: { '5': 9.0, '15': 9.0, '30': 8.0, '50': 6.5 } }
+    ];
+    const best = M.computeBridgeSpanBestScores(samples, spans);
+    assert.strictEqual(best['5'], 9.5);
+    assert.strictEqual(best['15'], 9.0);
+    assert.strictEqual(best['30'], 8.0);
+    assert.strictEqual(best['50'], 6.5);
+
+    // Auto-finalize at >= 9.0 excludes 5 and 15, leaving [30, 50] active
+    const r1 = M.computeAutoFinalizedSpans(spans, samples, [], {}, 9.0, true);
+    assert.deepStrictEqual(r1.excludedSpans, [5, 15]);
+    assert.deepStrictEqual(r1.newlyFinalized, [5, 15]);
+    assert.deepStrictEqual(M.getActiveBridgeSpans(spans, r1.excludedSpans), [30, 50]);
+
+    // Manual override keeps 15 active even when best score >= threshold
+    const r2 = M.computeAutoFinalizedSpans(spans, samples, [5], { '15': true }, 9.0, true);
+    assert.deepStrictEqual(r2.excludedSpans, [5]);
+    assert.deepStrictEqual(r2.newlyFinalized, []);
+    assert.deepStrictEqual(M.getActiveBridgeSpans(spans, r2.excludedSpans), [15, 30, 50]);
+
+    // Auto-finalize disabled preserves manual exclusions without auto-adding
+    const r3 = M.computeAutoFinalizedSpans(spans, samples, [50], {}, 9.0, false);
+    assert.deepStrictEqual(r3.excludedSpans, [50]);
+    assert.deepStrictEqual(r3.newlyFinalized, []);
+    assert.deepStrictEqual(M.getActiveBridgeSpans(spans, r3.excludedSpans), [5, 15, 30]);
+}
+
 console.log(`ALL TOP SURFACE OPTIMIZER MATH TESTS PASSED! (R^2=${rsm.r2.toFixed(4)}, B1 best=${maxBatch1.toFixed(2)}, B2 best=${maxBatch2.toFixed(2)})`);

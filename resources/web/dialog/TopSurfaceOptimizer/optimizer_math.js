@@ -481,6 +481,57 @@
         return { grid, minV, maxV, resolution: res };
     }
 
+    function computeBridgeSpanBestScores(samples, spans) {
+        const best = {};
+        const list = Array.isArray(spans) ? spans : [];
+        for (const sp of list) best[String(sp)] = null;
+        if (!Array.isArray(samples)) return best;
+        for (const s of samples) {
+            const map = (s && s.spanScores && typeof s.spanScores === 'object') ? s.spanScores : null;
+            if (!map) continue;
+            for (const sp of list) {
+                const key = String(sp);
+                const v = map[key];
+                if (typeof v === 'number' && isFinite(v)) {
+                    if (best[key] === null || v > best[key]) best[key] = v;
+                }
+            }
+        }
+        return best;
+    }
+
+    function getActiveBridgeSpans(spans, excludedSpans) {
+        const list = Array.isArray(spans) ? spans : [];
+        const ex = new Set((Array.isArray(excludedSpans) ? excludedSpans : []).map(v => Number(v)));
+        return list.filter(sp => !ex.has(Number(sp)));
+    }
+
+    function computeAutoFinalizedSpans(spans, samples, excludedSpans, manualOverrides, threshold, autoEnabled) {
+        const list = Array.isArray(spans) ? spans : [];
+        const validSet = new Set(list.map(v => Number(v)));
+        const ex = new Set((Array.isArray(excludedSpans) ? excludedSpans : []).map(v => Number(v)).filter(v => validSet.has(v)));
+        const newlyFinalized = [];
+        const best = computeBridgeSpanBestScores(samples, list);
+        const overrides = (manualOverrides && typeof manualOverrides === 'object') ? manualOverrides : {};
+        const thr = (typeof threshold === 'number' && isFinite(threshold)) ? threshold : 9.0;
+
+        if (autoEnabled) {
+            for (const sp of list) {
+                const key = String(sp);
+                const b = best[key];
+                if (b !== null && b >= thr && !ex.has(Number(sp)) && !overrides[key]) {
+                    ex.add(Number(sp));
+                    newlyFinalized.push(Number(sp));
+                }
+            }
+        }
+        return {
+            excludedSpans: list.filter(sp => ex.has(Number(sp))),
+            newlyFinalized,
+            bestScores: best
+        };
+    }
+
     return {
         BB3_CODED,
         decodePoint,
@@ -490,6 +541,9 @@
         fitGaussianProcess,
         suggestNextBayesianBatch,
         sampleContourGrid,
-        roundTo
+        roundTo,
+        computeBridgeSpanBestScores,
+        getActiveBridgeSpans,
+        computeAutoFinalizedSpans
     };
 }));

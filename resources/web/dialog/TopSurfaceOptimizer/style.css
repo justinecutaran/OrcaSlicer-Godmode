@@ -700,3 +700,106 @@ body.light .cube-tooltip .tt-sub {
     color: #60a5fa;
     vertical-align: middle;
 }
+
+/* Multi-Span Bridge Finalize / Exclude Controls */
+.span-controls {
+    margin-top: 8px;
+    padding: 8px 9px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+.span-controls-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted);
+}
+.span-link-btn {
+    padding: 1px 7px;
+    font-size: 10px;
+    border-radius: 4px;
+}
+.span-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+.span-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s, opacity 0.15s, background 0.15s;
+}
+.span-chip input[type="checkbox"] {
+    margin: 0;
+    cursor: pointer;
+}
+.span-chip.is-active {
+    border-color: rgba(59, 130, 246, 0.45);
+}
+.span-chip.is-met {
+    border-color: rgba(0, 174, 66, 0.55);
+}
+.span-chip.is-excluded {
+    opacity: 0.72;
+    background: rgba(0, 174, 66, 0.08);
+    border-color: rgba(0, 174, 66, 0.45);
+    color: var(--muted);
+}
+.span-chip-score {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 4px;
+    border-radius: 99px;
+    background: rgba(154, 160, 166, 0.14);
+    color: var(--muted);
+}
+.span-chip.is-met .span-chip-score,
+.span-chip.is-excluded .span-chip-score {
+    background: rgba(0, 174, 66, 0.18);
+    color: var(--accent);
+}
+.span-threshold-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.span-auto-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted);
+    cursor: pointer;
+    flex: 1;
+}
+.span-action-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+}
+.span-th-finalized {
+    color: var(--accent);
+}
+.span-done-tag {
+    font-size: 9px;
+    margin-left: 2px;
+    color: var(--accent);
+}
+.span-cell-excluded {
+    color: var(--muted);
+    opacity: 0.45;
+    font-size: 11px;
+}

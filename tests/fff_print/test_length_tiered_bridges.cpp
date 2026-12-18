@@ -450,3 +450,99 @@ TEST_CASE("bridge_print_together Option A: prints bridge infill together with ad
     REQUIRE(st_off.total_e > 1.0);
     CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.08);
 }
+
+TEST_CASE("bridge_print_together preserves all outer edge strands on 1-wall 6mm multi-span coupon", "[LengthTieredBridges]")
+{
+    // Exact 6 mm wide coupon geometry (5, 15, 30, 50 mm spans separated by 4 mm pillars).
+    auto make_coupon = []() {
+        auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+            TriangleMesh m = make_cube(x1 - x0, y1 - y0, z1 - z0);
+            m.translate(float(x0), float(y0), float(z0));
+            return m;
+        };
+        const std::vector<double> spans = { 5.0, 15.0, 30.0, 50.0 };
+        const double bw = 6.0, ph = 5.0, base_h = 1.2, deck_h = 1.6, pillar_len = 4.0;
+        double total_x = pillar_len;
+        for (double sp : spans) total_x += sp + pillar_len;
+        TriangleMesh m = box(0.0, 0.0, 0.0, total_x, bw, base_h);
+        double cx = 0.0;
+        m.merge(box(cx, 0.0, base_h - 0.05, cx + pillar_len, bw, base_h + ph + 0.05));
+        cx += pillar_len;
+        for (double sp : spans) {
+            cx += sp;
+            m.merge(box(cx, 0.0, base_h - 0.05, cx + pillar_len, bw, base_h + ph + 0.05));
+            cx += pillar_len;
+        }
+        m.merge(box(0.0, 0.0, base_h + ph, total_x, bw, base_h + ph + deck_h));
+        return m;
+    };
+
+    auto slice_coupon = [&](bool together, int walls) {
+        DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+        cfg.set_deserialize_strict({
+            { "layer_height", 0.2 },
+            { "initial_layer_print_height", 0.2 },
+            { "enable_support", false },
+            { "skirt_loops", 0 },
+            { "brim_type", "no_brim" },
+            { "wall_loops", walls },
+            { "sparse_infill_density", "15%" },
+            { "enable_length_tiered_bridges", false },
+            { "bridge_print_together", together },
+            { "use_relative_e_distances", true },
+            { "gcode_comments", true }
+        });
+        return Test::slice({ make_coupon() }, cfg);
+    };
+
+    auto count_long_strands = [](const std::string &gcode, double min_dx) {
+        int bridge_n = 0, oh_n = 0, outer_n = 0;
+        bool in_layer = false;
+        std::string cur_type;
+        double cx = 0.0, cy = 0.0;
+        auto parse = [](const std::string &l, const char *k, double &o) {
+            const size_t p = l.find(k);
+            if (p == std::string::npos) return false;
+            o = std::atof(l.c_str() + p + 2);
+            return true;
+        };
+        std::istringstream iss(gcode);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind(";Z:", 0) == 0) {
+                const double z = std::stod(line.substr(3));
+                in_layer = (z >= 6.25 && z <= 6.55);
+                cur_type.clear();
+                continue;
+            }
+            if (!in_layer) continue;
+            if (line.rfind(";TYPE:", 0) == 0) {
+                cur_type = line.substr(6);
+            } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+                const double px = cx, py = cy;
+                const bool hx = parse(line, " X", cx);
+                const bool hy = parse(line, " Y", cy);
+                const size_t ep = line.find(" E");
+                if (ep != std::string::npos && (hx || hy) && std::atof(line.c_str() + ep + 2) > 0.0) {
+                    const double dx = std::abs(cx - px);
+                    const double dy = std::abs(cy - py);
+                    if (dx >= min_dx && dy < 0.2) {
+                        if (cur_type == "Bridge") ++bridge_n;
+                        else if (cur_type == "Overhang wall") ++oh_n;
+                        else if (cur_type == "Outer wall") ++outer_n;
+                    }
+                }
+            }
+        }
+        return std::tuple<int, int, int>{ bridge_n, oh_n, outer_n };
+    };
+
+    for (int walls : { 1, 2 }) {
+        const auto [b_off, oh_off, ow_off] = count_long_strands(slice_coupon(false, walls), 25.0);
+        const auto [b_on,  oh_on,  ow_on]  = count_long_strands(slice_coupon(true,  walls), 25.0);
+        CAPTURE(walls, b_off, oh_off, ow_off, b_on, oh_on, ow_on);
+        REQUIRE(oh_off >= 2 * walls);
+        CHECK(oh_on == 0);
+        CHECK(b_on == b_off + oh_off);
+    }
+}
