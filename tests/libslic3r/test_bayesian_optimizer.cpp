@@ -539,3 +539,51 @@ TEST_CASE("BayesianOptimizer: adapt_bounds expands pressed bounds and respects h
     CHECK_THAT(specs[1].min_val, Catch::Matchers::WithinAbs(20.0, 1e-6));
     CHECK_THAT(specs[1].max_val, Catch::Matchers::WithinAbs(80.0, 1e-6));
 }
+
+TEST_CASE("BayesianOptimizer: adapt_bounds requires measured edge evidence and ignores unmeasured GP extrapolation", "[BayesianOptimizer]")
+{
+    // Lowest measured flow is 0.72 (far from 0.60 lower bound), and fan is a 2-level axis {90, 100}
+    // where 100 scores slightly better than 90: neither flow_min nor fan_min should expand.
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",     "Speed",   BoParamType::Integer,    25.0, 90.0,  5.0,  {}, false },
+        { "bridge_flow",      "Flow",    BoParamType::Continuous, 0.60, 1.02,  0.01, {}, false },
+        { "bridge_density",   "Density", BoParamType::Integer,    85.0, 120.0, 5.0,  {}, false },
+        { "bridge_fan_speed", "Fan",     BoParamType::Integer,    90.0, 100.0, 10.0, {}, false }
+    };
+    const std::vector<BoHardBounds> hard = {
+        { 10.0, 400.0 },
+        { 0.55, 1.35  },
+        { 70.0, 135.0 },
+        { 0.0,  100.0 }
+    };
+
+    std::vector<BoObservation> obs = {
+        { { 40.0, 0.76,  95.0, 100.0 }, 6.0 },
+        { { 50.0, 0.99,  85.0,  90.0 }, 5.2 },
+        { { 25.0, 0.72, 115.0,  90.0 }, 6.8 },
+        { { 70.0, 0.94, 110.0, 100.0 }, 6.8 },
+        { { 50.0, 0.93, 110.0, 100.0 }, 6.5 },
+        { { 45.0, 0.95, 105.0, 100.0 }, 6.5 }
+    };
+
+    BayesianOptimizer::adapt_bounds(specs, obs, hard, {}, 42);
+    CHECK_THAT(specs[1].min_val, Catch::Matchers::WithinAbs(0.60, 1e-6));
+    CHECK_THAT(specs[3].min_val, Catch::Matchers::WithinAbs(90.0, 1e-6));
+    CHECK_THAT(specs[0].max_val, Catch::Matchers::WithinAbs(90.0, 1e-6));
+
+    // Also verify suggest_batch does not emit two proposals identical on (speed, flow, density)
+    // that only toggle the 2-level fan axis.
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.02, {}, 300);
+    REQUIRE(batch.size() == 6);
+    for (size_t i = 0; i < batch.size(); ++i) {
+        for (size_t j = i + 1; j < batch.size(); ++j) {
+            const bool same_cont =
+                std::abs(batch[i].x[0] - batch[j].x[0]) < 1e-6 &&
+                std::abs(batch[i].x[1] - batch[j].x[1]) < 1e-6 &&
+                std::abs(batch[i].x[2] - batch[j].x[2]) < 1e-6;
+            CHECK_FALSE(same_cont);
+        }
+    }
+}

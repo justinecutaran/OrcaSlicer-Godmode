@@ -161,19 +161,19 @@ std::vector<BoHardBounds> compute_hard_bounds_for_specs(const std::vector<BoPara
             hb.min_val = std::max(hb.min_val, 0.0);
             hb.max_val = std::min(hb.max_val, 100.0);
         } else if (contains_ci(k, "bridge_density")) {
-            hb.min_val = std::max(hb.min_val, 50.0);
-            hb.max_val = std::min(hb.max_val, 150.0);
+            hb.min_val = std::max(hb.min_val, 70.0);
+            hb.max_val = std::min(hb.max_val, 135.0);
         } else if (contains_ci(k, "flow_ratio") || k == "bridge_flow") {
-            hb.min_val = std::max(hb.min_val, 0.45);
-            hb.max_val = std::min(hb.max_val, 1.40);
+            hb.min_val = std::max(hb.min_val, 0.55);
+            hb.max_val = std::min(hb.max_val, 1.35);
         } else if (contains_ci(k, "line_width")) {
             const double lo = std::max(0.15, nozzle_d * 0.55);
             const double hi = std::max(1.20, nozzle_d * 2.50);
             hb.min_val = std::max(hb.min_val, lo);
             hb.max_val = std::min(hb.max_val, hi);
         } else if (contains_ci(k, "speed")) {
-            hb.min_val = std::max(hb.min_val, 3.0);
-            hb.max_val = std::min(hb.max_val, 500.0);
+            hb.min_val = std::max(hb.min_val, 10.0);
+            hb.max_val = std::min(hb.max_val, 400.0);
         } else if (contains_ci(k, "temperature")) {
             hb.min_val = std::max(hb.min_val, 150.0);
             hb.max_val = std::min(hb.max_val, 350.0);

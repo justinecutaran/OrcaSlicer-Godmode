@@ -881,12 +881,22 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         double sum_sq = 0.0;
         for (size_t k = 0; k < D_tune; ++k) {
             const size_t d = m_tune_indices[k];
+            const BoParamSpec &sp = m_specs[d];
             double diff = 0.0;
-            if (m_specs[d].type == BoParamType::Categorical) {
-                diff = (std::abs(a[k] - b_pt[k]) > 0.5) ? 1.0 : 0.0;
+            if (sp.type == BoParamType::Categorical) {
+                diff = (std::abs(a[k] - b_pt[k]) > 0.5) ? 0.5 : 0.0;
             } else {
-                const double span = m_specs[d].max_val - m_specs[d].min_val;
+                const double span = sp.max_val - sp.min_val;
                 diff = (span > 1e-12) ? ((a[k] - b_pt[k]) / span) : 0.0;
+                // A 2-level discrete/stepped axis (e.g. fan in {90, 100}) otherwise yields diff = 1.0
+                // and lets two proposals share identical continuous axes while only toggling one switch.
+                if (sp.step > 0.0 && span > 1e-12) {
+                    const double n_steps = span / sp.step;
+                    if (n_steps <= 1.5)
+                        diff *= 0.35;
+                    else if (n_steps <= 2.5)
+                        diff *= 0.65;
+                }
             }
             sum_sq += diff * diff;
         }
@@ -1242,18 +1252,14 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
     if (tune_indices.empty())
         return expansions;
 
-    // Fit GP on current specs to locate posterior peaks in addition to measured top winners.
-    BayesianOptimizer bo(specs);
-    bo.fit(observations);
-
-    // Collect candidate "pressing" points:
-    //  1) Top 25% (at least 2) unique measured tunable points ranked by average y.
-    //  2) Best observed point per fixed context (when contextual).
-    //  3) GP posterior argmax per context (or overall when non-contextual).
+    // Collect unique measured tunable groups ranked by average observed y.
+    // Expansion is strictly evidence-driven from MEASURED observations (never from unmeasured
+    // GP extrapolation into corners the user hasn't even printed yet).
     struct TuneGroup {
         std::vector<double> x_rep;
         double sum_y { 0.0 };
         size_t count { 0 };
+        double mean_y() const { return count > 0 ? (sum_y / double(count)) : 0.0; }
     };
     std::vector<TuneGroup> groups;
     for (const auto &ob : observations) {
@@ -1283,13 +1289,15 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
             groups.push_back(std::move(g));
         }
     }
-    if (groups.size() < 2)
+    if (groups.size() < 4)
         return expansions;
 
     std::sort(groups.begin(), groups.end(), [](const TuneGroup &a, const TuneGroup &b) {
-        return (a.sum_y / double(a.count)) > (b.sum_y / double(b.count));
+        return a.mean_y() > b.mean_y();
     });
 
+    // Gather measured top-tier candidates: top 25% (at least 2) overall + per-context measured winners
+    // (only for contexts that actually show score differentiation).
     std::vector<std::vector<double>> pressing_pts;
     const size_t n_top_measured = std::clamp<size_t>(std::max<size_t>(2, (groups.size() + 3) / 4), 1, groups.size());
     for (size_t i = 0; i < n_top_measured; ++i)
@@ -1299,6 +1307,7 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
         for (size_t c = 0; c < fixed_contexts.size(); ++c) {
             const auto &ctx = fixed_contexts[c];
             double best_y = -std::numeric_limits<double>::infinity();
+            double worst_y = std::numeric_limits<double>::infinity();
             const BoObservation *best_ob = nullptr;
             for (const auto &ob : observations) {
                 if (ob.x.size() != D || !std::isfinite(ob.y))
@@ -1312,19 +1321,19 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
                         break;
                     }
                 }
-                if (ctx_match && ob.y > best_y) {
-                    best_y  = ob.y;
-                    best_ob = &ob;
+                if (ctx_match) {
+                    worst_y = std::min(worst_y, ob.y);
+                    if (ob.y > best_y) {
+                        best_y  = ob.y;
+                        best_ob = &ob;
+                    }
                 }
             }
-            if (best_ob)
+            if (best_ob && (best_y - worst_y) > 0.25)
                 pressing_pts.push_back(best_ob->x);
-            if (bo.is_fitted())
-                pressing_pts.push_back(bo.optimize_for_context(ctx, seed + 31ULL * (c + 1)));
         }
-    } else if (bo.is_fitted()) {
-        pressing_pts.push_back(bo.optimize_for_context({}, seed + 31ULL));
     }
+    (void)seed;
 
     auto snap_down = [](const BoParamSpec &sp, double v) -> double {
         if (sp.step > 0.0)
@@ -1358,29 +1367,62 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
             ? hard_bounds[d].max_val
             : (old_max + 2.0 * span);
 
-        bool press_low  = false;
-        bool press_high = false;
+        const bool is_two_level = (sp.step > 0.0 && (span / sp.step) <= 1.5);
+
+        bool top_near_low  = false;
+        bool top_near_high = false;
         for (const auto &pt : pressing_pts) {
             if (d >= pt.size() || !std::isfinite(pt[d]))
                 continue;
-            if (pt[d] <= old_min + 0.10 * span + 1e-9)
-                press_low = true;
-            if (pt[d] >= old_max - 0.10 * span - 1e-9)
-                press_high = true;
+            if (pt[d] <= old_min + 0.08 * span + 1e-9)
+                top_near_low = true;
+            if (pt[d] >= old_max - 0.08 * span - 1e-9)
+                top_near_high = true;
         }
+
+        // Verify that measured points near the pressed bound actually outperform the rest of the domain
+        // (prevents expanding bounds on noisy/flat axes or 2-level toggles like 90% vs 100% fan).
+        double low_sum = 0.0, not_low_sum = 0.0;
+        size_t low_cnt = 0,   not_low_cnt = 0;
+        double high_sum = 0.0, not_high_sum = 0.0;
+        size_t high_cnt = 0,   not_high_cnt = 0;
+        for (const auto &g : groups) {
+            const double xv = g.x_rep[d];
+            const double yv = g.mean_y();
+            if (xv <= old_min + 0.12 * span + 1e-9) {
+                low_sum += yv;
+                ++low_cnt;
+            } else {
+                not_low_sum += yv;
+                ++not_low_cnt;
+            }
+            if (xv >= old_max - 0.12 * span - 1e-9) {
+                high_sum += yv;
+                ++high_cnt;
+            } else {
+                not_high_sum += yv;
+                ++not_high_cnt;
+            }
+        }
+
+        const double min_margin = is_two_level ? 0.35 : 0.15;
+        const bool press_low  = top_near_low  && low_cnt > 0  && not_low_cnt > 0
+                             && ((low_sum / double(low_cnt)) > (not_low_sum / double(not_low_cnt)) + min_margin);
+        const bool press_high = top_near_high && high_cnt > 0 && not_high_cnt > 0
+                             && ((high_sum / double(high_cnt)) > (not_high_sum / double(not_high_cnt)) + min_margin);
 
         double new_min = old_min;
         double new_max = old_max;
         if (press_low && old_min > hard_min + 1e-9) {
-            double cand = snap_down(sp, old_min - 0.25 * span);
+            double cand = snap_down(sp, old_min - 0.15 * span);
             if (cand >= old_min - 1e-9)
-                cand = (sp.step > 0.0) ? (old_min - sp.step) : (old_min - 0.25 * span);
+                cand = (sp.step > 0.0) ? (old_min - sp.step) : (old_min - 0.15 * span);
             new_min = std::max(hard_min, cand);
         }
         if (press_high && old_max < hard_max - 1e-9) {
-            double cand = snap_up(sp, old_max + 0.25 * span);
+            double cand = snap_up(sp, old_max + 0.15 * span);
             if (cand <= old_max + 1e-9)
-                cand = (sp.step > 0.0) ? (old_max + sp.step) : (old_max + 0.25 * span);
+                cand = (sp.step > 0.0) ? (old_max + sp.step) : (old_max + 0.15 * span);
             new_max = std::min(hard_max, cand);
         }
 
@@ -1395,11 +1437,11 @@ std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
             exp.new_min     = new_min;
             exp.new_max     = new_max;
             if (new_min < old_min - 1e-9 && new_max > old_max + 1e-9)
-                exp.reason = "top results & GP peak pressed both bounds";
+                exp.reason = "measured top results outperformed along both bounds";
             else if (new_min < old_min - 1e-9)
-                exp.reason = "top results & GP peak pressed lower bound";
+                exp.reason = "measured top results outperformed along lower bound";
             else
-                exp.reason = "top results & GP peak pressed upper bound";
+                exp.reason = "measured top results outperformed along upper bound";
             expansions.push_back(std::move(exp));
         }
     }
