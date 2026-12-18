@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <numeric>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -807,7 +808,36 @@ void TopSurfaceOptimizerDialog::handle_bo_derive_bridge_tiers(const nlohmann::js
     const double l_span  = payload.value("longSpan", 35.0);
     const int    req_id  = payload.value("requestId", 0);
 
-    BayesianOptimizer bo(specs);
+    // Widen derivation bounds to the union of current bounds and ALL historical observed
+    // values so tightening bounds for a later span (e.g. zooming onto 50 mm) never clips
+    // out proven winners for earlier finalized spans (e.g. 5 / 15 / 30 mm).
+    std::vector<BoParamSpec> derive_specs = specs;
+    for (size_t d = 0; d < derive_specs.size(); ++d) {
+        if (derive_specs[d].is_context || derive_specs[d].type == BoParamType::Categorical)
+            continue;
+        for (const BoObservation &o : obs) {
+            if (d < o.x.size() && std::isfinite(o.x[d])) {
+                derive_specs[d].min_val = std::min(derive_specs[d].min_val, o.x[d]);
+                derive_specs[d].max_val = std::max(derive_specs[d].max_val, o.x[d]);
+            }
+        }
+        // If step quantization would skip historically tested values (e.g. min=85 step=10
+        // skipping 90/100), refine integer step to the GCD of step and observed offsets.
+        if (derive_specs[d].step > 0.0 && derive_specs[d].type == BoParamType::Integer) {
+            long long g = std::max(1LL, static_cast<long long>(std::llround(derive_specs[d].step)));
+            const double base = derive_specs[d].min_val;
+            for (const BoObservation &o : obs) {
+                if (d < o.x.size() && std::isfinite(o.x[d])) {
+                    const long long diff = std::llabs(static_cast<long long>(std::llround(o.x[d] - base)));
+                    if (diff > 0)
+                        g = std::gcd(g, diff);
+                }
+            }
+            derive_specs[d].step = static_cast<double>(std::max(1LL, g));
+        }
+    }
+
+    BayesianOptimizer bo(derive_specs);
     bo.fit(obs);
 
     if (!bo.is_fitted()) {

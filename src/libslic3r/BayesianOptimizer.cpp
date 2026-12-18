@@ -1191,12 +1191,31 @@ std::vector<double> BayesianOptimizer::optimize_for_context(
     };
 
     auto cands = generate_sobol_unit(D_tune, 2048, seed);
+    // Seed with all observed training points' tunable coordinates so sharp proven peaks
+    // on narrow ridges are always evaluated and refined even when Sobol misses them.
+    cands.reserve(cands.size() + m_train_u.size());
+    for (const auto &tu : m_train_u) {
+        if (tu.size() < m_specs.size())
+            continue;
+        std::vector<double> u_obs(D_tune, 0.0);
+        bool in_box = true;
+        for (size_t k = 0; k < D_tune; ++k) {
+            const double v = tu[m_tune_indices[k]];
+            if (v < -1e-9 || v > 1.0 + 1e-9) {
+                in_box = false;
+                break;
+            }
+            u_obs[k] = std::clamp(v, 0.0, 1.0);
+        }
+        if (in_box)
+            cands.push_back(std::move(u_obs));
+    }
     std::vector<std::pair<double, size_t>> ranked;
     ranked.reserve(cands.size());
     for (size_t i = 0; i < cands.size(); ++i)
         ranked.emplace_back(eval_mean(cands[i]), i);
 
-    const size_t n_top = std::min<size_t>(8, ranked.size());
+    const size_t n_top = std::min<size_t>(16, ranked.size());
     std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(n_top), ranked.end(),
                       [](const auto &a, const auto &b) { return a.first > b.first; });
 

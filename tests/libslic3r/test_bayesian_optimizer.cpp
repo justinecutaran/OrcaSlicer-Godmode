@@ -688,3 +688,44 @@ TEST_CASE("BayesianOptimizer: noisy contextual BO avoids corner collapse and tog
     CHECK(interior_flow_count >= 2);
     CHECK(has_mid_speed);
 }
+
+TEST_CASE("optimize_for_context evaluates observed sharp ridge peaks cleanly", "[BayesianOptimizer]")
+{
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",     "Speed",   BoParamType::Integer,    10.0,  90.0, 5.0,  {}, false },
+        { "bridge_flow",      "Flow",    BoParamType::Continuous, 0.60,  1.00, 0.01, {}, false },
+        { "bridge_density",   "Density", BoParamType::Integer,    85.0, 145.0, 5.0,  {}, false },
+        { "bridge_fan_speed", "Fan",     BoParamType::Integer,    80.0, 100.0, 5.0,  {}, false },
+        { "bridge_span_mm",   "Span",    BoParamType::Continuous,  4.0,  50.0, 0.0,  {}, true  }
+    };
+
+    // Sharp proven peak at 30 mm (10 mm/s, 0.77, 145%, 100% -> 9.0) surrounded by mediocre points,
+    // and a distinct peak at 15 mm (70 mm/s, 0.94, 110%, 100% -> 9.0).
+    std::vector<BoObservation> obs = {
+        { { 40.0, 0.76,  95.0, 100.0, 15.0 }, 7.0 },
+        { { 40.0, 0.76,  95.0, 100.0, 30.0 }, 5.0 },
+        { { 70.0, 0.94, 110.0, 100.0, 15.0 }, 9.0 },
+        { { 70.0, 0.94, 110.0, 100.0, 30.0 }, 5.5 },
+        { { 35.0, 0.78, 145.0,  90.0, 30.0 }, 2.0 },
+        { { 55.0, 0.77, 145.0,  90.0, 30.0 }, 2.0 },
+        { { 10.0, 0.74,  95.0, 100.0, 30.0 }, 7.0 },
+        { { 10.0, 0.77, 120.0, 100.0, 30.0 }, 8.0 },
+        { { 10.0, 0.77, 145.0, 100.0, 30.0 }, 9.0 },
+        { { 15.0, 0.83, 120.0, 100.0, 30.0 }, 8.0 }
+    };
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    REQUIRE(bo.is_fitted());
+
+    const auto x30 = bo.optimize_for_context({ 30.0 }, 200);
+    const BoPrediction p30 = bo.predict(x30);
+    CHECK(p30.mean >= 8.2);
+    CHECK(x30[0] <= 15.0);
+    CHECK(x30[2] >= 135.0);
+
+    const auto x15 = bo.optimize_for_context({ 15.0 }, 201);
+    const BoPrediction p15 = bo.predict(x15);
+    CHECK(p15.mean >= 8.4);
+    CHECK(x15[0] >= 45.0);
+}
