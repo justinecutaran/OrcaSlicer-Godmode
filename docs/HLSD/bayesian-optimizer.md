@@ -27,17 +27,22 @@ schemas defined via `std::vector<BoParamSpec>`:
     original 13-tile Top Surface workflow).
   - All other `(D_tune, n)`: deterministic Sobol low-discrepancy sequence.
 - **ARD Matérn-5/2 Gaussian Process (`fit` / `predict`):**
-  - Fits per-dimension length scales `ell[d]` (Automatic Relevance Determination),
-    signal variance `sigma_f`, and observation noise `sigma_n` by maximizing log
-    marginal likelihood, automatically down-weighting insensitive parameters.
+  - Fits per-dimension length scales `ell[d]` (Automatic Relevance Determination,
+    bounded in `[0.05, 2.5]` with a weakly-informative Log-Normal MAP prior),
+    signal variance `sigma_f`, and observation noise `sigma_n` by maximizing MAP log
+    marginal likelihood, down-weighting insensitive parameters without collapsing
+    tuning dimensions to flat planes when a context axis dominates total variance.
   - Uses automatic Cholesky jitter escalation (`factorize_with_jitter`) with a
     deterministic isotropic fallback so collinear or duplicate samples never fail.
 - **Scalable batch acquisition (`suggest_batch`):**
-  - Evaluates Expected Improvement (`EI`) or Upper Confidence Bound (`UCB`) over a
-    global Sobol candidate set plus multi-start local refinement around top
-    candidates.
-  - Uses Kriging Believer fantasization to propose diverse parallel batches for
-    single-plate printing.
+  - Evaluates Expected Improvement (`EI`, anchored on a noisy-BO plug-in posterior
+    mean incumbent `mu*` per context and a per-slot exploration ramp) or Upper
+    Confidence Bound (`UCB`) over a global Sobol candidate set plus multi-start
+    local refinement around top candidates.
+  - Uses Kriging Believer fantasization (keeping the real observed incumbent pinned
+    across fantasy updates) plus both a stage-aware historical spacing floor and a
+    wider intra-batch separation floor (`>= 0.22`, down-weighting 2-level toggles)
+    to propose genuinely distinct parallel batches for single-plate printing.
   - When context dimensions are present (`fixed_contexts`), aggregates acquisition
     across all target contexts so the next batch targets whichever spans remain
     uncertain or underperforming.

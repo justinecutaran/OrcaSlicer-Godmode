@@ -587,3 +587,89 @@ TEST_CASE("BayesianOptimizer: adapt_bounds requires measured edge evidence and i
         }
     }
 }
+
+TEST_CASE("BayesianOptimizer: noisy contextual BO avoids corner collapse and toggle-only clones at n=20", "[BayesianOptimizer]")
+{
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",     "Speed",   BoParamType::Integer,    15.0, 90.0,  5.0,  {}, false },
+        { "bridge_flow",      "Flow",    BoParamType::Continuous, 0.60, 1.02,  0.01, {}, false },
+        { "bridge_density",   "Density", BoParamType::Integer,    85.0, 120.0, 5.0,  {}, false },
+        { "bridge_fan_speed", "Fan",     BoParamType::Integer,    90.0, 100.0, 10.0, {}, false },
+        { "bridge_span_mm",   "Span",    BoParamType::Continuous, 4.0,  50.0,  0.0,  {}, true  }
+    };
+
+    struct Row { double spd, flow, dens, fan, s5, s15, s30, s50; };
+    const std::vector<Row> rows = {
+        { 40, 0.76,  95, 100, 9, 7,   6, 2   },
+        { 50, 0.99,  85,  90, 9, 7,   3, 2   },
+        { 25, 0.84, 100, 100, 9, 7,   6, 3   },
+        { 30, 0.72,  95,  90, 9, 7,   6, 3   },
+        { 55, 0.87, 110, 100, 9, 7,   5, 4   },
+        { 45, 0.95, 105, 100, 9, 7,   5, 5   },
+        { 70, 0.80,  90,  90, 9, 7.5, 5, 4   },
+        { 70, 1.01, 105, 100, 9, 7,   5, 3   },
+        { 25, 0.72, 115,  90, 9, 8,   5, 5   },
+        { 25, 0.73, 115,  90, 9, 8,   5, 4   },
+        { 30, 0.79, 100,  90, 9, 7,   5, 4   },
+        { 50, 0.93, 110, 100, 9, 7,   5, 5   },
+        { 70, 0.94, 110, 100, 9, 9,   6, 3   },
+        { 25, 0.87, 110,  90, 9, 8,   5, 4   },
+        { 90, 0.60, 120,  90, 9, 7,   5, 4.5 },
+        { 65, 0.60, 120, 100, 9, 7,   4, 4   },
+        { 90, 0.73, 120, 100, 9, 7,   4, 3   },
+        { 90, 0.60, 100,  90, 9, 7.5, 4, 4   },
+        { 90, 0.60,  85, 100, 9, 8,   5, 4   },
+        { 60, 0.74, 110,  90, 9, 7,   4, 4   }
+    };
+    std::vector<BoObservation> obs;
+    for (const auto &r : rows) {
+        obs.push_back({ { r.spd, r.flow, r.dens, r.fan,  5.0 }, r.s5  });
+        obs.push_back({ { r.spd, r.flow, r.dens, r.fan, 15.0 }, r.s15 });
+        obs.push_back({ { r.spd, r.flow, r.dens, r.fan, 30.0 }, r.s30 });
+        obs.push_back({ { r.spd, r.flow, r.dens, r.fan, 50.0 }, r.s50 });
+    }
+
+    const std::vector<std::vector<double>> active_ctx = { { 30.0 }, { 50.0 } };
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    REQUIRE(bo.is_fitted());
+
+    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.15, active_ctx, 360);
+    REQUIRE(batch.size() == 6);
+
+    // 1) ARD lengthscales on continuous tuning axes must stay well-resolved (not collapsed to flat 5.0 planes).
+    const auto &ells = bo.fitted_lengthscales();
+    REQUIRE(ells.size() == 5);
+    CHECK(ells[0] < 2.2);
+    CHECK(ells[1] < 2.2);
+    CHECK(ells[2] < 2.2);
+    CHECK(ells[4] < 1.0); // span is strongest driver
+
+    // 2) Top proposal must achieve genuinely high predicted mean & EI (not crushed into negative-Z corner chasing).
+    CHECK(batch[0].prediction.mean > 5.0);
+    CHECK(batch[0].prediction.ei > 0.15);
+
+    // 3) No toggle-only clones, wide intra-batch diversity, multiple speeds, and interior flow exploration.
+    int interior_flow_count = 0;
+    bool has_mid_speed = false;
+    for (size_t i = 0; i < batch.size(); ++i) {
+        if (batch[i].x[1] >= 0.63 && batch[i].x[1] <= 0.99)
+            ++interior_flow_count;
+        if (batch[i].x[0] >= 25.0)
+            has_mid_speed = true;
+        for (size_t j = i + 1; j < batch.size(); ++j) {
+            const bool same_cont =
+                std::abs(batch[i].x[0] - batch[j].x[0]) < 1e-6 &&
+                std::abs(batch[i].x[1] - batch[j].x[1]) < 1e-6 &&
+                std::abs(batch[i].x[2] - batch[j].x[2]) < 1e-6;
+            CHECK_FALSE(same_cont);
+            const double d_spd  = (batch[i].x[0] - batch[j].x[0]) / 75.0;
+            const double d_flow = (batch[i].x[1] - batch[j].x[1]) / 0.42;
+            const double d_dens = (batch[i].x[2] - batch[j].x[2]) / 35.0;
+            const double cont_rms = std::sqrt((d_spd * d_spd + d_flow * d_flow + d_dens * d_dens) / 3.0);
+            CHECK(cont_rms >= 0.20);
+        }
+    }
+    CHECK(interior_flow_count >= 2);
+    CHECK(has_mid_speed);
+}
