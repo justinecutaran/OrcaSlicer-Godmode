@@ -17630,7 +17630,7 @@ void Plater::calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tile
         return;
 
     if (new_proj) {
-        if (new_project(false, false, _L("Top Surface Optimizer")) == wxID_CANCEL)
+        if (new_project(false, false, _L("Bayesian Parameter Studio")) == wxID_CANCEL)
             return;
     }
 

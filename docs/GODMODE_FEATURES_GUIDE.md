@@ -446,23 +446,25 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 
 ---
 
-### 21. Universal Bayesian Parameter Studio (ARD GP + Contextual BO)
+### 21. Bayesian Parameter Studio (ARD GP + Contextual BO)
 
-**Entry points:** Top menu **Calibration → Top Surface Optimizer (Box-Behnken + Bayesian)** (opens **Universal Bayesian Parameter Studio**) or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate and is backed by the pure C++ `libslic3r::BayesianOptimizer` engine.
+**Entry points:** Top menu **Calibration → Open Bayesian Parameter Studio** or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate and is backed by the pure C++ `libslic3r::BayesianOptimizer` engine.
 
-#### 5 Built-In Calibration Templates
+#### 6 Built-In Calibration Templates
 | Template | Tuned Parameters | Specimen Type | Special Capability |
 |---|---|---|---|
 | **Top Surface** | `top_surface_line_width`, `top_solid_infill_flow_ratio`, `top_surface_speed` | Flat Tile (`13`-tile Box-Behnken Round 1) | Backward compatible with existing saved sessions. |
 | **Multi-Length Bridges** | `bridge_speed`, `bridge_flow`, `bridge_density`, `bridge_fan_speed` + context `bridge_span_mm` (`5, 15, 30, 50 mm`) | Multi-Span Bridge Comb **or Clone Selected Model** | **Contextual BO:** score each span per coupon, then 1-click **Derive & Apply Short / Medium / Long Bridge Tiers** directly into Feature 13! Bridge batches auto-force per-object `wall_loops = 1`, both bridge-sliver thresholds `= 0`, supports off, and mirror `bridge_*` into Short/Medium/Long tier fields so every specimen gets independent teal Bridge fan/speed/flow/density. |
+| **Seams & Scarf Joint** | `seam_gap`, `seam_slope_min_length`, `seam_slope_steps`, `outer_wall_speed` | Clone Selected Model or Flat Tile | Dial in clean seams and save directly onto the active filament preset for future refinement. |
 | **Ironing** | `ironing_flow`, `ironing_speed`, `ironing_spacing` | Flat Tile | Rapid multi-factor ironing surface finish tuning. |
 | **Overhangs** | `overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed` | Flat Tile or Clone Selected Model | Tune overhang speeds & cooling directly on your actual part. |
 | **Custom (Any Parameter)** | Pick any **1–8** `PrintConfig` process, object, or filament keys (Continuous, Integer, or Categorical) | Flat Tile, Bridge Comb, or **Clone Selected Model** | Universal Bayesian tuning for literally any parameter combination in OrcaSlicer. |
 
 **How the C++ ARD GP engine works:**
 1. **Dimension-Adaptive DoE:** Generates a stratified grid (`D=1`), Central Composite Design (`D=2`), Box-Behnken (`D=3`), or deterministic Sobol sequence (`D >= 4`) for Round 1 and spawns labeled specimens with per-object overrides on the active plate.
-2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales via log marginal likelihood (automatically focusing future tests on parameters that matter most) with Cholesky jitter stabilization and interactive 2D contour slices.
-3. **Kriging Believer Parallel Batching & 1-Click Apply:** Proposes diverse follow-up plates via Expected Improvement / UCB (aggregating across all context spans when contextual BO is active), auto-saves sessions to `data_dir()/top_surface_optimizer_session.json`, and writes winning settings directly into your active Process / Filament presets via `ConfigParamBridge`.  
+2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales via log marginal likelihood (automatically focusing future tests on parameters that matter most) with Cholesky jitter stabilization and interactive 3D Cube / 2D contour slices.
+3. **Stage-Aware Kriging Believer Batching & Auto-Expanding Bounds:** Enforces a stage-aware minimum batch distance so early rounds explore broadly without near-duplicate candidates, and treats your initial min/max bounds as a baseline that automatically expands (within safe physical caps) whenever winners or the GP optimum press against an edge.
+4. **Per-Filament × Process / Layer-Height Calibration Value Sets:** Automatically tracks OrcaSlicer's active filament, active process, `layer_height`, and `nozzle_diameter`. Save, load, or delete named calibration sets directly baked into your User filament preset (`filament_bayesian_sets`) with all prior measurements intact as a refinement baseline; sets calibrated on a different process or layer height are flagged (`Diff process` or `Invalid · LH mismatch`) with one-click **Refine for `<LH>`mm**.  
 *(Beginner walkthrough & troubleshooting guide: [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md) · Full design doc: [`docs/HLSD/bayesian-optimizer.md`](HLSD/bayesian-optimizer.md))*
 
 ---
@@ -537,9 +539,10 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 | **Always print bridges together** | `Quality → Bridging` | `bridge_print_together` | `false` | Global, Plate, Object, Modifier, Height Range |
 
 **How it works:**
-- Connected bridge strands (`Bridge` and `Internal Bridge`) on the same layer, region, and extruder are grouped into a single atomic block and printed monotonically strand-by-strand without interleaving non-bridge features—even when a single bridge spans Short, Medium, and Long length tiers under `enable_length_tiered_bridges`.
-- Unnecessary retractions and Z-hops between adjacent strands of the same bridge are suppressed while standard retractions are preserved when entering or leaving a bridge island.
-- Preserves sparse-before-bridge ordering when `unsupported_wall_last` or narrow bridge-sliver filters are active, and produces byte-identical G-code when disabled.  
+- Solid pillar perimeter walls print first for reliable anchoring, while bridge-adjacent overhang perimeter edge walls are detached per span and paired with their matching bridge span.
+- Connected bridge strands (`Bridge` and `Internal Bridge`) on the same layer, region, and extruder are grouped into a single atomic block and printed monotonically strand-by-strand—immediately followed by that span's adjacent overhang perimeter walls (innermost-to-outermost)—without interleaving non-bridge features, even when a single bridge spans Short, Medium, and Long length tiers under `enable_length_tiered_bridges`.
+- Unnecessary retractions and Z-hops between adjacent strands and overhang edges of the same bridge are suppressed while standard retractions are preserved when entering or leaving a bridge island.
+- Preserves sparse-before-bridge ordering and produces byte-identical G-code when disabled.  
 *(Full design doc: [`docs/HLSD/bridge-ordering.md`](HLSD/bridge-ordering.md))*
 
 ---

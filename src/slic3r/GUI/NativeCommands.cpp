@@ -313,7 +313,7 @@ std::vector<NativeCommand> build_command_catalog()
     add_with_icon("calib_input_shaping_damp", L("Input Shaping Damping Calibration"), L("Calibration"), "param_resonance_avoidance",
         [](const std::string&) { return calib_command(CalibKind::InputShapingDamp); });
     add_with_icon("calib_vfa", L("VFA Calibration"), L("Calibration"), "param_speed", [](const std::string&) { return calib_command(CalibKind::VFA); });
-    add_with_icon("calib_top_surface_optimizer", L("Top Surface Optimizer (Box-Behnken + Bayesian)"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
+    add_with_icon("calib_top_surface_optimizer", L("Open Bayesian Parameter Studio"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::TopSurfaceOptimizer); });
 
     // ---- View ----

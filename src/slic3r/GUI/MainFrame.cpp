@@ -3737,10 +3737,10 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
 
-    // Top Surface Optimizer (Box-Behnken + Bayesian Optimization)
+    // Bayesian Parameter Studio (Universal GP + Bayesian Optimization)
     m_topbar->GetCalibMenu()->AppendSeparator();
-    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
-        _L("Optimize Top Surface Line Width, Flow Ratio, and Speed via Box-Behnken RSM and Bayesian Optimization"),
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Open Bayesian Parameter Studio"),
+        _L("Calibrate any slicer parameters (bridges, seams, top surfaces, overhangs, supports, speeds) via Gaussian Process Bayesian Optimization"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
@@ -3869,10 +3869,10 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::VFA); }, "", nullptr,
         [this]() {return m_plater->is_view3D_shown();; }, this);
 
-    // Top Surface Optimizer (Box-Behnken + Bayesian Optimization)
+    // Bayesian Parameter Studio (Universal GP + Bayesian Optimization)
     calib_menu->AppendSeparator();
-    append_menu_item(calib_menu, wxID_ANY, _L("Top Surface Optimizer (Box-Behnken + Bayesian)"),
-        _L("Optimize Top Surface Line Width, Flow Ratio, and Speed via Box-Behnken RSM and Bayesian Optimization"),
+    append_menu_item(calib_menu, wxID_ANY, _L("Open Bayesian Parameter Studio"),
+        _L("Calibrate any slicer parameters (bridges, seams, top surfaces, overhangs, supports, speeds) via Gaussian Process Bayesian Optimization"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::TopSurfaceOptimizer); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
@@ -4838,6 +4838,7 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         }
         m_top_surface_opt_dlg->Show();
         m_top_surface_opt_dlg->Raise();
+        m_top_surface_opt_dlg->sync_active_context();
         break;
     }
     case CalibKind::ShrinkageCalibration: {

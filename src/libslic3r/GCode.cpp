@@ -9613,10 +9613,78 @@ std::string GCode::extrude_path(const ExtrusionPath& path, const std::string& de
     return gcode;
 }
 
+namespace {
+
+bool contains_only_bridge_roles(const ExtrusionEntity *ee)
+{
+    if (!ee)
+        return false;
+    if (const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+        bool saw_any = false;
+        for (const ExtrusionEntity *child : eec->entities) {
+            if (!child)
+                continue;
+            saw_any = true;
+            if (!contains_only_bridge_roles(child))
+                return false;
+        }
+        return saw_any;
+    }
+    const ExtrusionRole role = ee->role();
+    return role == erBridgeInfill || role == erInternalBridgeInfill;
+}
+
+bool is_atomic_bridge_collection(const ExtrusionEntity *ee)
+{
+    const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee);
+    return eec != nullptr && eec->no_sort && contains_only_bridge_roles(eec);
+}
+
+ExPolygons build_atomic_bridge_safe_zone(const ExtrusionEntityCollection &coll, float extra_margin_mm = 0.0f)
+{
+    Polylines lines;
+    coord_t max_w = scale_(0.45);
+    auto collect = [&](auto &&self, const ExtrusionEntity *ee) -> void {
+        if (!ee)
+            return;
+        if (const auto *sub = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+            for (const ExtrusionEntity *c : sub->entities)
+                self(self, c);
+        } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(ee)) {
+            if (!path->polyline.empty())
+                lines.push_back(path->polyline.to_polyline());
+            max_w = std::max(max_w, coord_t(scale_(path->width)));
+        } else if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(ee)) {
+            for (const ExtrusionPath &p : mp->paths) {
+                if (!p.polyline.empty())
+                    lines.push_back(p.polyline.to_polyline());
+                max_w = std::max(max_w, coord_t(scale_(p.width)));
+            }
+        } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(ee)) {
+            for (const ExtrusionPath &p : loop->paths) {
+                if (!p.polyline.empty())
+                    lines.push_back(p.polyline.to_polyline());
+                max_w = std::max(max_w, coord_t(scale_(p.width)));
+            }
+        }
+    };
+    collect(collect, &coll);
+    if (lines.empty())
+        return {};
+    const float base_band = float(std::max(max_w * 2, coord_t(scale_(1.0))));
+    const float band      = extra_margin_mm > 0.0f ? std::max(base_band, float(scale_(extra_margin_mm))) : base_band;
+    return union_ex(offset(lines, band));
+}
+
+} // namespace
+
 // Extrude perimeters: Decide where to put seams (hide or align seams).
 std::string GCode::extrude_perimeters(const Print &print, const std::vector<ObjectByExtruder::Island::Region> &by_region, bool is_first_layer, bool is_infill_first, bool unsupported_loops_only)
 {
     std::string gcode;
+    if (!is_infill_first && !unsupported_loops_only)
+        m_deferred_bridge_edge_groups.clear();
+
     for (const ObjectByExtruder::Island::Region &region : by_region)
         if (! region.perimeters.empty()) {
             m_config.apply(print.get_print_region(&region - &by_region.front()).config());
@@ -9653,6 +9721,165 @@ std::string GCode::extrude_perimeters(const Print &print, const std::vector<Obje
                 return ee->print_after_infill;
             };
 
+            // Option A for bridge_print_together: keep solid pillar perimeters in pass 1, while
+            // detaching bridge-adjacent erOverhangPerimeter edge paths so each bridge span prints
+            // its bridge infill strands + bridge-edge overhang walls together as one hot unit in
+            // extrude_infill().
+            const size_t region_bridge_group_start = m_deferred_bridge_edge_groups.size();
+            const bool detach_bridge_edges = !is_first_layer && !is_infill_first && !unsupported_loops_only
+                && m_config.bridge_print_together.value && !region.infills.empty();
+            if (detach_bridge_edges) {
+                for (const ExtrusionEntity *inf_ee : region.infills) {
+                    if (is_atomic_bridge_collection(inf_ee)) {
+                        const auto *bridge_coll = static_cast<const ExtrusionEntityCollection *>(inf_ee);
+                        ExPolygons match_zone = build_atomic_bridge_safe_zone(*bridge_coll, 2.0f);
+                        if (!match_zone.empty()) {
+                            DeferredBridgeEdgeGroup grp;
+                            grp.orig_bridge = inf_ee;
+                            grp.bbox        = get_extents(match_zone);
+                            grp.zone        = std::move(match_zone);
+                            m_deferred_bridge_edge_groups.push_back(std::move(grp));
+                        }
+                    }
+                }
+            }
+            const bool has_bridge_zones = m_deferred_bridge_edge_groups.size() > region_bridge_group_start;
+
+            auto match_bridge_zone = [&](const ExtrusionPath &p) -> int {
+                if (!has_bridge_zones || p.role() != erOverhangPerimeter || p.polyline.size() < 2)
+                    return -1;
+                const Polyline pl = p.polyline.to_polyline();
+                const double plen = pl.length();
+                if (plen <= double(SCALED_EPSILON))
+                    return -1;
+                const BoundingBox pbb = get_extents(pl);
+                int best_idx = -1;
+                double best_overlap = 0.0;
+                for (size_t gi = region_bridge_group_start; gi < m_deferred_bridge_edge_groups.size(); ++gi) {
+                    const auto &grp = m_deferred_bridge_edge_groups[gi];
+                    if (!grp.bbox.overlap(pbb))
+                        continue;
+                    const Polylines clipped = intersection_pl({ pl }, grp.zone);
+                    double ov = 0.0;
+                    for (const Polyline &cpl : clipped)
+                        ov += cpl.length();
+                    if (ov >= 0.45 * plen && ov > best_overlap) {
+                        best_overlap = ov;
+                        best_idx     = static_cast<int>(gi);
+                    }
+                }
+                return best_idx;
+            };
+
+            auto emit_with_bridge_edge_detach = [&](auto &&self, const ExtrusionEntity *ee) -> void {
+                if (!ee)
+                    return;
+                if (const auto *coll = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
+                    for (const ExtrusionEntity *child : coll->entities)
+                        self(self, child);
+                    return;
+                }
+                if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(ee)) {
+                    std::vector<int> matches(loop->paths.size(), -1);
+                    bool any_matched = false;
+                    for (size_t pi = 0; pi < loop->paths.size(); ++pi) {
+                        matches[pi] = match_bridge_zone(loop->paths[pi]);
+                        if (matches[pi] >= 0)
+                            any_matched = true;
+                    }
+                    if (!any_matched) {
+                        gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
+                                                     wipe_support ? &*wipe_support : nullptr);
+                        if (wipe_support)
+                            wipe_support->append(*ee);
+                        return;
+                    }
+                    // Find a matched path so we rotate iteration to start right after a cut, keeping
+                    // contiguous supported pillar wall runs unbroken across the loop seam.
+                    const size_t n = loop->paths.size();
+                    size_t start_idx = 0;
+                    for (size_t pi = 0; pi < n; ++pi) {
+                        if (matches[pi] >= 0) {
+                            start_idx = (pi + 1) % n;
+                            break;
+                        }
+                    }
+                    ExtrusionMultiPath run;
+                    run.inset_idx = loop->inset_idx;
+                    auto flush_run = [&]() {
+                        if (run.paths.empty())
+                            return;
+                        gcode += this->extrude_entity(run, "perimeter", -1., region.perimeters,
+                                                     wipe_support ? &*wipe_support : nullptr);
+                        if (wipe_support)
+                            wipe_support->append(run);
+                        run.paths.clear();
+                    };
+                    for (size_t k = 0; k < n; ++k) {
+                        const size_t pi = (start_idx + k) % n;
+                        if (matches[pi] >= 0) {
+                            flush_run();
+                            DeferredBridgeEdgePath dep{ loop->paths[pi], loop->inset_idx, false };
+                            m_deferred_bridge_edge_groups[matches[pi]].edges.push_back(std::move(dep));
+                        } else {
+                            run.paths.push_back(loop->paths[pi]);
+                        }
+                    }
+                    flush_run();
+                    return;
+                }
+                if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(ee)) {
+                    std::vector<int> matches(mp->paths.size(), -1);
+                    bool any_matched = false;
+                    for (size_t pi = 0; pi < mp->paths.size(); ++pi) {
+                        matches[pi] = match_bridge_zone(mp->paths[pi]);
+                        if (matches[pi] >= 0)
+                            any_matched = true;
+                    }
+                    if (!any_matched) {
+                        gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
+                                                     wipe_support ? &*wipe_support : nullptr);
+                        if (wipe_support)
+                            wipe_support->append(*ee);
+                        return;
+                    }
+                    ExtrusionMultiPath run;
+                    run.inset_idx = mp->inset_idx;
+                    auto flush_run = [&]() {
+                        if (run.paths.empty())
+                            return;
+                        gcode += this->extrude_entity(run, "perimeter", -1., region.perimeters,
+                                                     wipe_support ? &*wipe_support : nullptr);
+                        if (wipe_support)
+                            wipe_support->append(run);
+                        run.paths.clear();
+                    };
+                    for (size_t pi = 0; pi < mp->paths.size(); ++pi) {
+                        if (matches[pi] >= 0) {
+                            flush_run();
+                            DeferredBridgeEdgePath dep{ mp->paths[pi], mp->inset_idx, false };
+                            m_deferred_bridge_edge_groups[matches[pi]].edges.push_back(std::move(dep));
+                        } else {
+                            run.paths.push_back(mp->paths[pi]);
+                        }
+                    }
+                    flush_run();
+                    return;
+                }
+                if (const auto *path = dynamic_cast<const ExtrusionPath *>(ee)) {
+                    const int gi = match_bridge_zone(*path);
+                    if (gi >= 0) {
+                        DeferredBridgeEdgePath dep{ *path, path->inset_idx, false };
+                        m_deferred_bridge_edge_groups[gi].edges.push_back(std::move(dep));
+                        return;
+                    }
+                }
+                gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
+                                             wipe_support ? &*wipe_support : nullptr);
+                if (wipe_support)
+                    wipe_support->append(*ee);
+            };
+
             // The deferred pass runs after the infill, so the loops the first pass emitted are
             // already down and belong in the prefix an inward wipe may land on.
             if (wipe_support && defer_unsupported && unsupported_loops_only)
@@ -9663,10 +9890,14 @@ std::string GCode::extrude_perimeters(const Print &print, const std::vector<Obje
             for (const ExtrusionEntity* ee : region.perimeters) {
                 if (defer_unsupported && waits_for_infill(ee) != unsupported_loops_only)
                     continue;
-                gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
-                                             wipe_support ? &*wipe_support : nullptr);
-                if (wipe_support)
-                    wipe_support->append(*ee);
+                if (has_bridge_zones)
+                    emit_with_bridge_edge_detach(emit_with_bridge_edge_detach, ee);
+                else {
+                    gcode += this->extrude_entity(*ee, "perimeter", -1., region.perimeters,
+                                                 wipe_support ? &*wipe_support : nullptr);
+                    if (wipe_support)
+                        wipe_support->append(*ee);
+                }
             }
         }
     return gcode;
@@ -9697,63 +9928,6 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
         return ee->role() == erInternalInfill;
     };
 
-    auto contains_only_bridge_roles = [](auto &&self, const ExtrusionEntity *ee) -> bool {
-        if (!ee)
-            return false;
-        if (const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
-            bool saw_any = false;
-            for (const ExtrusionEntity *child : eec->entities) {
-                if (!child)
-                    continue;
-                saw_any = true;
-                if (!self(self, child))
-                    return false;
-            }
-            return saw_any;
-        }
-        const ExtrusionRole role = ee->role();
-        return role == erBridgeInfill || role == erInternalBridgeInfill;
-    };
-
-    auto is_atomic_bridge_collection = [&contains_only_bridge_roles](const ExtrusionEntity *ee) -> bool {
-        const auto *eec = dynamic_cast<const ExtrusionEntityCollection *>(ee);
-        return eec != nullptr && eec->no_sort && contains_only_bridge_roles(contains_only_bridge_roles, eec);
-    };
-
-    auto build_atomic_bridge_safe_zone = [](const ExtrusionEntityCollection &coll) -> ExPolygons {
-        Polylines lines;
-        coord_t max_w = scale_(0.45);
-        auto collect = [&](auto &&self, const ExtrusionEntity *ee) -> void {
-            if (!ee)
-                return;
-            if (const auto *sub = dynamic_cast<const ExtrusionEntityCollection *>(ee)) {
-                for (const ExtrusionEntity *c : sub->entities)
-                    self(self, c);
-            } else if (const auto *path = dynamic_cast<const ExtrusionPath *>(ee)) {
-                if (!path->polyline.empty())
-                    lines.push_back(path->polyline.to_polyline());
-                max_w = std::max(max_w, coord_t(scale_(path->width)));
-            } else if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(ee)) {
-                for (const ExtrusionPath &p : mp->paths) {
-                    if (!p.polyline.empty())
-                        lines.push_back(p.polyline.to_polyline());
-                    max_w = std::max(max_w, coord_t(scale_(p.width)));
-                }
-            } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(ee)) {
-                for (const ExtrusionPath &p : loop->paths) {
-                    if (!p.polyline.empty())
-                        lines.push_back(p.polyline.to_polyline());
-                    max_w = std::max(max_w, coord_t(scale_(p.width)));
-                }
-            }
-        };
-        collect(collect, &coll);
-        if (lines.empty())
-            return {};
-        const float anchor_band = float(std::max(max_w * 2, coord_t(scale_(1.0))));
-        return union_ex(offset(lines, anchor_band));
-    };
-
     struct ScopedAtomicBridgeRegion {
         const ExPolygons *&slot;
         const ExPolygons  *prev;
@@ -9777,6 +9951,33 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
             cost_model.infill_region = &m_layer->lslices;
     }
     const TravelCostModel *cost_ptr = use_physics_cost ? &cost_model : nullptr;
+
+    auto find_deferred_edge_group = [&](const ExtrusionEntity *fill, const ExtrusionEntityCollection &chained) -> DeferredBridgeEdgeGroup * {
+        for (auto &grp : m_deferred_bridge_edge_groups) {
+            if (grp.edges.empty())
+                continue;
+            if (grp.orig_bridge == fill)
+                return &grp;
+        }
+        // If chain_and_reorder_extrusion_entities cloned/reversed the collection, match by spatial containment.
+        if (!chained.entities.empty()) {
+            const Point probe = chained.first_point();
+            for (auto &grp : m_deferred_bridge_edge_groups) {
+                if (grp.edges.empty() || !grp.bbox.contains(probe))
+                    continue;
+                bool has_unemitted = false;
+                for (const auto &e : grp.edges)
+                    if (!e.emitted) { has_unemitted = true; break; }
+                if (!has_unemitted)
+                    continue;
+                const bool inside_zone = std::any_of(grp.zone.begin(), grp.zone.end(),
+                    [&probe](const ExPolygon &ep) { return ep.contains(probe); });
+                if (inside_zone)
+                    return &grp;
+            }
+        }
+        return nullptr;
+    };
 
     auto emit_group = [&](std::vector<const ExtrusionEntity*> &group, const Point *group_end_near, bool keep_bridges_together) {
         if (group.empty())
@@ -9807,14 +10008,33 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                     }
                     chain_and_reorder_extrusion_entities(chained.entities, m_last_pos.to_point(), inner_end, cost_ptr);
                 }
-                if (atomic_bridge && chained.entities.size() > 1) {
-                    const ExPolygons bridge_safe_zone = build_atomic_bridge_safe_zone(chained);
+                DeferredBridgeEdgeGroup *edge_grp = atomic_bridge ? find_deferred_edge_group(fill, chained) : nullptr;
+                const bool has_deferred_edges = edge_grp != nullptr && !edge_grp->edges.empty();
+                if (atomic_bridge && (chained.entities.size() > 1 || has_deferred_edges) && !chained.entities.empty()) {
+                    const ExPolygons bridge_safe_zone = has_deferred_edges
+                        ? edge_grp->zone
+                        : build_atomic_bridge_safe_zone(chained);
                     // Entry move into strand 0 keeps stock retraction; subsequent inter-strand moves
-                    // inside the bridge + anchor envelope suppress unnecessary retraction / Z-hop.
+                    // (and immediately adjacent bridge-edge overhang walls) inside the bridge + anchor
+                    // envelope suppress unnecessary retraction / Z-hop.
                     gcode += this->extrude_entity(*chained.entities[0], extrusion_name);
                     ScopedAtomicBridgeRegion guard(m_active_atomic_bridge_region, bridge_safe_zone.empty() ? nullptr : &bridge_safe_zone);
                     for (size_t ci = 1; ci < chained.entities.size(); ++ci)
                         gcode += this->extrude_entity(*chained.entities[ci], extrusion_name);
+                    if (has_deferred_edges) {
+                        // Print inner bridge-edge overhang walls first so they weld onto the freshly
+                        // laid bridge infill strands, then outer overhang walls leaning on them.
+                        std::stable_sort(edge_grp->edges.begin(), edge_grp->edges.end(),
+                            [](const DeferredBridgeEdgePath &a, const DeferredBridgeEdgePath &b) {
+                                return a.inset_idx > b.inset_idx;
+                            });
+                        for (auto &dep : edge_grp->edges) {
+                            if (dep.emitted)
+                                continue;
+                            gcode += this->extrude_entity(dep.path, "perimeter");
+                            dep.emitted = true;
+                        }
+                    }
                 } else {
                     for (ExtrusionEntity *ee : chained.entities)
                         gcode += this->extrude_entity(*ee, extrusion_name);
@@ -9837,12 +10057,13 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
                 m_config.apply(region_cfg);
                 const Point *reg_end = (reg_idx + 1 == by_region.size()) ? end_near : nullptr;
                 const bool keep_bridges_together = !ironing && region_cfg.bridge_print_together.value;
-                if (!ironing && (region_cfg.unsupported_wall_last.value
+                if (!ironing && (keep_bridges_together
+                                 || region_cfg.unsupported_wall_last.value
                                  || region_cfg.min_external_bridge_sliver_width.value > 0.0
                                  || region_cfg.min_internal_bridge_sliver_width.value > 0.0)) {
                     // Emit sparse infill (erInternalInfill) BEFORE solid infill / bridges so narrow
                     // solid anchor collars and bridge anchors weld onto already-printed sparse infill
-                    // before deferred overhang walls print on pass 3.
+                    // before bridge spans and deferred overhang walls print.
                     std::vector<const ExtrusionEntity*> sparse_group;
                     std::vector<const ExtrusionEntity*> solid_bridge_group;
                     sparse_group.reserve(extrusions.size());
@@ -9865,6 +10086,20 @@ std::string GCode::extrude_infill(const Print &print, const std::vector<ObjectBy
             }
         }
     }
+
+    // Safety sweep: ensure no detached bridge-edge overhang path can ever be dropped.
+    if (!ironing && !m_deferred_bridge_edge_groups.empty()) {
+        for (auto &grp : m_deferred_bridge_edge_groups) {
+            for (auto &dep : grp.edges) {
+                if (!dep.emitted) {
+                    gcode += this->extrude_entity(dep.path, "perimeter");
+                    dep.emitted = true;
+                }
+            }
+        }
+        m_deferred_bridge_edge_groups.clear();
+    }
+
     return gcode;
 }
 

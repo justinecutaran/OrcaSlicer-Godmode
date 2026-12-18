@@ -3,20 +3,21 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Universal Bayesian Parameter Studio</title>
+    <title>Bayesian Parameter Studio</title>
     <link rel="stylesheet" href="style.css" />
 </head>
 <body>
 <div class="app-shell">
     <div class="topbar">
         <div class="topbar-title">
-            <h1>Universal Bayesian Parameter Studio &mdash; C++ ARD Mat&eacute;rn-5/2 GP</h1>
+            <h1>Bayesian Parameter Studio &mdash; C++ ARD Mat&eacute;rn-5/2 GP</h1>
             <span id="template-subtitle">N-dimensional mixed-type &amp; contextual Bayesian optimization for any OrcaSlicer print parameter</span>
         </div>
         <div class="topbar-actions">
             <select id="template-select" style="width:230px;" title="Select calibration template">
                 <option value="top_surface">Top Surface Quality (3D Box-Behnken)</option>
                 <option value="multi_bridge">Multi-Length Bridges (Contextual BO)</option>
+                <option value="seams">Seams &amp; Scarf Joint (Gap &times; Length &times; Steps)</option>
                 <option value="ironing">Ironing (Flow &times; Speed &times; Spacing)</option>
                 <option value="overhangs">Overhangs (Speed &times; Fan)</option>
                 <option value="custom">Custom (Any PrintConfig Parameters)</option>
@@ -28,8 +29,37 @@
     </div>
 
     <div class="main-grid">
-        <!-- LEFT COLUMN: Design Space + Specimen + BO Controls + Plate Map -->
+        <!-- LEFT COLUMN: Filament Value Sets + Design Space + Specimen + BO Controls + Plate Map -->
         <div class="left-col">
+            <div class="card" id="valuesets-card">
+                <h2>
+                    <span>Filament Calibration Sets</span>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="badge" id="filament-storage-badge">User Preset</span>
+                        <button id="btn-sync-context" class="icon-btn" title="Sync active filament &amp; process from OrcaSlicer">&#x21bb;</button>
+                    </div>
+                </h2>
+                <div class="ctx-box">
+                    <div class="ctx-line">
+                        <span class="ctx-k">Filament</span>
+                        <span class="ctx-v" id="ctx-filament-name">&mdash;</span>
+                    </div>
+                    <div class="ctx-line">
+                        <span class="ctx-k">Process</span>
+                        <span class="ctx-v" id="ctx-process-name">&mdash;</span>
+                    </div>
+                    <div class="ctx-pills">
+                        <span class="ctx-pill" id="ctx-layer-pill">0.20 mm LH</span>
+                        <span class="ctx-pill" id="ctx-nozzle-pill">0.40 mm Nozzle</span>
+                    </div>
+                </div>
+                <div class="row" style="margin-top:8px;">
+                    <input type="text" id="valueset-name" placeholder="Set name (e.g. Seams, Bridges)..." />
+                    <button id="btn-save-valueset" class="primary" style="white-space:nowrap;">Save Set</button>
+                </div>
+                <div id="valueset-list" class="valueset-list"></div>
+            </div>
+
             <div class="card">
                 <h2>
                     <span>1. Design Space (<span id="dim-count">3</span> Factors)</span>
@@ -111,6 +141,12 @@
                     <input type="range" id="bo-exploration" min="0" max="1" step="0.05" value="0.15" style="width:125px;" />
                     <span id="bo-exp-label" style="font-size:11px;width:36px;text-align:right;">0.15</span>
                 </div>
+                <div class="row between">
+                    <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;" title="Treat min/max as initial baseline and automatically expand bounds when high-scoring points or GP peaks press against an edge">
+                        <input type="checkbox" id="bo-auto-expand" checked />
+                        Auto-expand bounds at edges
+                    </label>
+                </div>
                 <div class="row">
                     <button id="btn-suggest-bo" class="secondary" style="flex:1;" disabled>Suggest &amp; Place Next Bayesian Batch</button>
                 </div>
@@ -161,6 +197,8 @@
                     <div class="val" id="kpi-opt" style="font-size:11px;">&mdash;</div>
                 </div>
             </div>
+
+            <div id="context-mismatch-banner" class="mismatch-banner" style="display:none;"></div>
 
             <div class="card">
                 <h2>

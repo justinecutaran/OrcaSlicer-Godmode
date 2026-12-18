@@ -8,6 +8,16 @@
         nozzleDiameter: 0.4,
         hasPlateModels: false,
         tunableKeys: [],
+        activeContext: {
+            filamentName: '',
+            filamentIsUser: false,
+            processName: '',
+            layerHeight: 0.2,
+            nozzleDiameter: 0.4,
+            valueSets: []
+        },
+        loadedSetId: null,
+        loadedSetMeta: null, // { name, filamentName, processName, layerHeight, nozzleDiameter }
         templateId: 'top_surface',
         specimenType: 'flat_tile',
         tileSize: 24,
@@ -92,6 +102,17 @@
                     { key: 'bridge_span_mm',   label: 'Span (mm)',           type: 'continuous', min: 4,    max: 50,   step: 0,    isContext: true  }
                 ]
             },
+            seams: {
+                subtitle: 'Optimize Seam Gap, Scarf Joint Length, Steps, and Outer Wall Speed (Clone Selected Model or Flat Tile)',
+                specimenType: 'clone_selected',
+                doeCount: 8,
+                params: [
+                    { key: 'seam_gap',              label: 'Seam gap (%)',            type: 'integer', min: 0,  max: 20,  step: 1,  isContext: false },
+                    { key: 'seam_slope_min_length', label: 'Scarf min length (mm)',   type: 'integer', min: 5,  max: 25,  step: 1,  isContext: false },
+                    { key: 'seam_slope_steps',      label: 'Scarf steps',             type: 'integer', min: 5,  max: 20,  step: 1,  isContext: false },
+                    { key: 'outer_wall_speed',      label: 'Outer wall speed (mm/s)', type: 'integer', min: 40, max: 180, step: 10, isContext: false }
+                ]
+            },
             ironing: {
                 subtitle: 'Optimize Ironing Flow, Speed, and Line Spacing on flat calibration tiles',
                 specimenType: 'flat_tile',
@@ -151,10 +172,248 @@
                 tileHeight: state.tileHeight,
                 bridgeSpans: state.bridgeSpans,
                 bridgeWidth: state.bridgeWidth,
+                loadedSetId: state.loadedSetId,
+                loadedSetMeta: state.loadedSetMeta,
                 params: state.params,
                 samples: state.samples
             }
         });
+    }
+
+    function escapeHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function evaluateValueSetValidity(vs, ctx) {
+        const curLH = Number(ctx.layerHeight || 0.2);
+        const setLH = Number(vs.layerHeight || 0.2);
+        const curNoz = Number(ctx.nozzleDiameter || 0.4);
+        const setNoz = Number(vs.nozzleDiameter || 0.4);
+        const curProc = String(ctx.processName || '');
+        const setProc = String(vs.processName || '');
+
+        if (Math.abs(curNoz - setNoz) >= 0.015) {
+            return {
+                status: 'invalid',
+                badge: `Invalid · ${setNoz.toFixed(2)}mm ≠ ${curNoz.toFixed(2)}mm nozzle`,
+                detail: `Calibrated for a ${setNoz.toFixed(2)} mm nozzle; active OrcaSlicer nozzle is ${curNoz.toFixed(2)} mm.`
+            };
+        }
+        if (Math.abs(curLH - setLH) >= 0.005) {
+            return {
+                status: 'invalid',
+                badge: `Invalid · ${setLH.toFixed(2)}mm ≠ ${curLH.toFixed(2)}mm LH`,
+                detail: `Calibrated at ${setLH.toFixed(2)} mm layer height; active process "${curProc}" uses ${curLH.toFixed(2)} mm. Refine for this layer height.`
+            };
+        }
+        if (curProc && setProc && curProc !== setProc) {
+            return {
+                status: 'warn',
+                badge: `Diff process · ${setLH.toFixed(2)}mm LH`,
+                detail: `Calibrated on process "${setProc}" (same ${setLH.toFixed(2)} mm layer height). Valid baseline, or refine for "${curProc}".`
+            };
+        }
+        return {
+            status: 'valid',
+            badge: 'Valid',
+            detail: `Matches active filament, process, and ${setLH.toFixed(2)} mm layer height.`
+        };
+    }
+
+    function renderContextMismatchBanner() {
+        const banner = document.getElementById('context-mismatch-banner');
+        if (!banner) return;
+        const meta = state.loadedSetMeta;
+        if (!meta) {
+            banner.style.display = 'none';
+            return;
+        }
+        const ctx = state.activeContext;
+        const filMismatch = meta.filamentName && ctx.filamentName && meta.filamentName !== ctx.filamentName;
+        const validity = evaluateValueSetValidity(meta, ctx);
+
+        if (!filMismatch && validity.status === 'valid') {
+            banner.style.display = 'none';
+            return;
+        }
+
+        banner.className = 'mismatch-banner' + ((validity.status === 'warn' && !filMismatch) ? ' is-warn' : '');
+        const msg = filMismatch
+            ? `Loaded set "${meta.name}" belongs to filament "${meta.filamentName}", but OrcaSlicer is now on "${ctx.filamentName}".`
+            : `Loaded set "${meta.name}" (${meta.processName || 'unknown'}, ${Number(meta.layerHeight || 0.2).toFixed(2)} mm LH): ${validity.detail}`;
+        banner.innerHTML = `
+            <span>${escapeHtml(msg)}</span>
+            <button id="btn-banner-refine" type="button" style="white-space:nowrap;">Save as Refinement for ${Number(ctx.layerHeight || 0.2).toFixed(2)}mm</button>
+        `;
+        banner.style.display = 'flex';
+        const btn = document.getElementById('btn-banner-refine');
+        if (btn) {
+            btn.addEventListener('click', () => {
+                const nameInput = document.getElementById('valueset-name');
+                const baseName = (meta.name || state.templateId).replace(/\s*\([0-9.]+mm\)\s*$/, '');
+                if (nameInput) nameInput.value = `${baseName} (${Number(ctx.layerHeight || 0.2).toFixed(2)}mm)`;
+                state.loadedSetId = null;
+                state.loadedSetMeta = {
+                    name: nameInput ? nameInput.value : baseName,
+                    filamentName: ctx.filamentName,
+                    processName: ctx.processName,
+                    layerHeight: ctx.layerHeight,
+                    nozzleDiameter: ctx.nozzleDiameter
+                };
+                renderContextMismatchBanner();
+                saveSession();
+                setStatus(`Ready to refine existing ${state.samples.length} baseline sample(s) for ${ctx.processName} (${Number(ctx.layerHeight || 0.2).toFixed(2)} mm LH). Click "Save Set" when ready.`);
+            });
+        }
+    }
+
+    function loadValueSet(vs, asRefinementForCurrent) {
+        if (!vs || !Array.isArray(vs.params) || vs.params.length === 0) return;
+
+        state.templateId = vs.templateId || 'custom';
+        state.specimenType = vs.specimenType || 'flat_tile';
+        state.tileSize = vs.tileSize || 24;
+        state.tileHeight = vs.tileHeight || 2.0;
+        state.bridgeSpans = Array.isArray(vs.bridgeSpans) && vs.bridgeSpans.length > 0 ? vs.bridgeSpans.slice() : [5, 15, 30, 50];
+        state.bridgeWidth = vs.bridgeWidth || 6;
+        state.params = vs.params.map(p => Object.assign({}, p));
+        state.samples = Array.isArray(vs.samples) ? vs.samples.map(s => Object.assign({}, s, {
+            x: Array.isArray(s.x) ? s.x.slice() : [],
+            spanScores: s.spanScores ? Object.assign({}, s.spanScores) : {}
+        })) : [];
+        state.derivedTiers = vs.derivedTiers || null;
+
+        const ctx = state.activeContext;
+        const nameInput = document.getElementById('valueset-name');
+        if (asRefinementForCurrent) {
+            const baseName = String(vs.name || state.templateId).replace(/\s*\([0-9.]+mm\)\s*$/, '');
+            const newName = `${baseName} (${Number(ctx.layerHeight || 0.2).toFixed(2)}mm)`;
+            state.loadedSetId = null;
+            state.loadedSetMeta = {
+                name: newName,
+                filamentName: ctx.filamentName,
+                processName: ctx.processName,
+                layerHeight: ctx.layerHeight,
+                nozzleDiameter: ctx.nozzleDiameter
+            };
+            if (nameInput) nameInput.value = newName;
+        } else {
+            state.loadedSetId = vs.id || null;
+            state.loadedSetMeta = {
+                name: vs.name || '',
+                filamentName: vs.filamentName || ctx.filamentName,
+                processName: vs.processName || '',
+                layerHeight: vs.layerHeight || 0.2,
+                nozzleDiameter: vs.nozzleDiameter || 0.4
+            };
+            if (nameInput) nameInput.value = vs.name || '';
+        }
+
+        document.getElementById('template-select').value = state.templateId;
+        document.getElementById('tile-size').value = state.tileSize;
+        document.getElementById('tile-height').value = state.tileHeight;
+        document.getElementById('bridge-spans-input').value = state.bridgeSpans.join(', ');
+        document.getElementById('bridge-width-input').value = state.bridgeWidth;
+        updateSpecimenVisibility();
+        renderParamList();
+        if (state.templateId === 'custom') renderPickerResults('');
+        renderTableAndMap();
+        renderActiveContextAndValueSets();
+        saveSession();
+
+        const obsCount = collectObservations().length;
+        if (asRefinementForCurrent) {
+            setStatus(`Loaded "${vs.name}" (${state.samples.length} samples / ${obsCount} obs) as refinement baseline for ${ctx.processName} (${Number(ctx.layerHeight || 0.2).toFixed(2)} mm LH).`);
+        } else {
+            setStatus(`Loaded value set "${vs.name}" (${state.samples.length} samples / ${obsCount} scored obs intact).`);
+        }
+    }
+
+    function renderActiveContextAndValueSets() {
+        const ctx = state.activeContext;
+        const filEl = document.getElementById('ctx-filament-name');
+        const procEl = document.getElementById('ctx-process-name');
+        const lhEl = document.getElementById('ctx-layer-pill');
+        const nozEl = document.getElementById('ctx-nozzle-pill');
+        const badgeEl = document.getElementById('filament-storage-badge');
+        const listEl = document.getElementById('valueset-list');
+
+        if (filEl) {
+            filEl.textContent = ctx.filamentName || '(none)';
+            filEl.title = ctx.filamentName || '';
+        }
+        if (procEl) {
+            procEl.textContent = ctx.processName || '(none)';
+            procEl.title = ctx.processName || '';
+        }
+        if (lhEl) lhEl.textContent = `${Number(ctx.layerHeight || 0.2).toFixed(2)} mm LH`;
+        if (nozEl) nozEl.textContent = `${Number(ctx.nozzleDiameter || 0.4).toFixed(2)} mm Nozzle`;
+        if (badgeEl) {
+            if (ctx.filamentIsUser) {
+                badgeEl.textContent = 'User Preset · Baked';
+                badgeEl.className = 'badge';
+            } else {
+                badgeEl.textContent = 'System Preset · Sidecar';
+                badgeEl.className = 'badge badge-warn';
+            }
+        }
+
+        if (listEl) {
+            listEl.innerHTML = '';
+            const sets = Array.isArray(ctx.valueSets) ? ctx.valueSets : [];
+            if (sets.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'valueset-empty';
+                empty.textContent = 'No calibration sets saved for this filament yet. Save your current dataset to keep all measurements intact for future refinement.';
+                listEl.appendChild(empty);
+            } else {
+                sets.forEach(vs => {
+                    const v = evaluateValueSetValidity(vs, ctx);
+                    const item = document.createElement('div');
+                    const isActive = state.loadedSetId && vs.id === state.loadedSetId;
+                    item.className = 'valueset-item' + (isActive ? ' is-active' : '') + (v.status === 'invalid' ? ' is-invalid' : '');
+
+                    const pillClass = v.status === 'valid' ? 'badge' : (v.status === 'warn' ? 'badge badge-warn' : 'badge badge-danger');
+                    const sampleCount = Array.isArray(vs.samples) ? vs.samples.length : 0;
+                    const bestTxt = (vs.summary && typeof vs.summary.bestScore === 'number') ? ` · best ${vs.summary.bestScore.toFixed(1)}` : '';
+                    const lhTxt = Number(vs.layerHeight || 0.2).toFixed(2) + 'mm';
+
+                    item.innerHTML = `
+                        <div class="valueset-top">
+                            <span class="valueset-name" title="${escapeHtml(vs.name || '')}">${escapeHtml(vs.name || 'Untitled')}</span>
+                            <span class="${pillClass}" title="${escapeHtml(v.detail)}">${escapeHtml(v.badge)}</span>
+                        </div>
+                        <div class="valueset-meta">
+                            ${escapeHtml(vs.processName || 'Unknown process')} &middot; ${lhTxt} &middot; ${sampleCount} samples${bestTxt}
+                        </div>
+                        <div class="valueset-actions">
+                            <button type="button" class="vs-load-btn">${v.status === 'invalid' ? 'Load (Inspect)' : 'Load'}</button>
+                            ${v.status !== 'valid' ? `<button type="button" class="vs-refine-btn primary">Refine for ${Number(ctx.layerHeight || 0.2).toFixed(2)}mm</button>` : ''}
+                            <button type="button" class="vs-del-btn danger" style="margin-left:auto;">Delete</button>
+                        </div>
+                    `;
+
+                    item.querySelector('.vs-load-btn').addEventListener('click', () => loadValueSet(vs, false));
+                    const refBtn = item.querySelector('.vs-refine-btn');
+                    if (refBtn) refBtn.addEventListener('click', () => loadValueSet(vs, true));
+                    item.querySelector('.vs-del-btn').addEventListener('click', () => {
+                        if (state.loadedSetId === vs.id) {
+                            state.loadedSetId = null;
+                            state.loadedSetMeta = null;
+                        }
+                        sendToHost({ command: 'delete_value_set', id: vs.id });
+                    });
+
+                    listEl.appendChild(item);
+                });
+            }
+        }
+
+        renderContextMismatchBanner();
     }
 
     function migrateLegacySession(sess) {
@@ -235,8 +494,9 @@
                 `;
             } else {
                 const stepAttr = p.step > 0 ? p.step : 'any';
+                const expTag = p._expanded ? '<span class="expanded-tag" title="Automatically expanded by Bayesian Optimizer">auto</span>' : '';
                 row.innerHTML = `
-                    <div class="plabel" title="${p.key}">${p.label}</div>
+                    <div class="plabel" title="${p.key}">${p.label}${expTag}</div>
                     <input type="number" class="pmin" data-idx="${idx}" step="${stepAttr}" value="${p.min}" />
                     <input type="number" class="pmax" data-idx="${idx}" step="${stepAttr}" value="${p.max}" />
                     ${canRemove ? `<button class="rm-btn" data-idx="${idx}">&times;</button>` : '<span></span>'}
@@ -249,7 +509,7 @@
             inp.addEventListener('change', e => {
                 const i = parseInt(e.target.dataset.idx, 10);
                 const v = parseFloat(e.target.value);
-                if (isFinite(v)) state.params[i].min = v;
+                if (isFinite(v)) { state.params[i].min = v; delete state.params[i]._expanded; }
                 saveSession();
                 renderCube3D();
             });
@@ -258,7 +518,7 @@
             inp.addEventListener('change', e => {
                 const i = parseInt(e.target.dataset.idx, 10);
                 const v = parseFloat(e.target.value);
-                if (isFinite(v)) state.params[i].max = v;
+                if (isFinite(v)) { state.params[i].max = v; delete state.params[i]._expanded; }
                 saveSession();
                 renderCube3D();
             });
@@ -1375,6 +1635,8 @@
         const batchSize = parseInt(document.getElementById('bo-batch-size').value, 10) || 4;
         const exploration = parseFloat(document.getElementById('bo-exploration').value);
         const acquisition = document.getElementById('bo-acq').value || 'ei';
+        const autoExpandEl = document.getElementById('bo-auto-expand');
+        const autoExpandBounds = autoExpandEl ? !!autoExpandEl.checked : true;
         const fixedContexts = hasContextParam() ? state.bridgeSpans.map(sp => [sp]) : [];
 
         callCpp('bo_fit_and_suggest', {
@@ -1383,9 +1645,26 @@
             batchSize: batchSize,
             acquisition: acquisition,
             exploration: exploration,
+            autoExpandBounds: autoExpandBounds,
             fixedContexts: fixedContexts,
             seed: 100 + state.samples.length * 13
         }, (res) => {
+            const expansions = Array.isArray(res.boundExpansions) ? res.boundExpansions : [];
+            if (expansions.length > 0 && Array.isArray(res.adaptedParams)) {
+                const notes = [];
+                for (const exp of expansions) {
+                    const p = state.params[exp.paramIndex];
+                    if (!p) continue;
+                    p.min = roundTo(exp.newMin, 4);
+                    p.max = roundTo(exp.newMax, 4);
+                    p._expanded = true;
+                    notes.push(`${p.label}: [${roundTo(exp.oldMin, 3)}..${roundTo(exp.oldMax, 3)}] -> [${roundTo(exp.newMin, 3)}..${roundTo(exp.newMax, 3)}]`);
+                }
+                renderParamList();
+                if (notes.length > 0)
+                    setStatus(`Auto-expanded search bounds: ${notes.join('; ')}`);
+            }
+
             const suggs = res.suggestions || [];
             if (suggs.length === 0) return;
             const nextBatch = state.samples.reduce((m, s) => Math.max(m, s.batch || 1), 1) + 1;
@@ -1463,11 +1742,88 @@
     document.getElementById('btn-reset').addEventListener('click', () => {
         state.samples = [];
         state.derivedTiers = null;
+        state.loadedSetId = null;
+        state.loadedSetMeta = null;
         document.getElementById('derived-tiers-summary').textContent = 'Score at least 2 multi-span coupons, then click Derive.';
         document.getElementById('btn-apply-tiers').disabled = true;
         renderTableAndMap();
+        renderActiveContextAndValueSets();
         saveSession();
         setStatus('Session cleared.');
+    });
+
+    document.getElementById('btn-sync-context').addEventListener('click', () => {
+        sendToHost({ command: 'get_active_context' });
+        setStatus('Synced active filament, process, and layer height from OrcaSlicer.');
+    });
+
+    document.getElementById('btn-save-valueset').addEventListener('click', () => {
+        const ctx = state.activeContext;
+        const nameEl = document.getElementById('valueset-name');
+        const defaultNames = {
+            top_surface: 'Top Surface',
+            multi_bridge: 'Bridges',
+            seams: 'Seams',
+            ironing: 'Ironing',
+            overhangs: 'Overhangs',
+            custom: 'Custom Calibration'
+        };
+        let name = (nameEl && nameEl.value ? nameEl.value.trim() : '');
+        if (!name) {
+            name = `${defaultNames[state.templateId] || state.templateId} (${Number(ctx.layerHeight || 0.2).toFixed(2)}mm)`;
+            if (nameEl) nameEl.value = name;
+        }
+
+        const obs = collectObservations();
+        const bestScore = obs.length > 0 ? obs.reduce((m, o) => Math.max(m, o.y), -Infinity) : null;
+
+        // Reuse existing id only if the loaded set matches the active filament + process + layer height.
+        let saveId = 'vs_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        if (state.loadedSetId && state.loadedSetMeta) {
+            const v = evaluateValueSetValidity(state.loadedSetMeta, ctx);
+            if (v.status === 'valid' && state.loadedSetMeta.filamentName === ctx.filamentName && state.loadedSetMeta.name === name) {
+                saveId = state.loadedSetId;
+            }
+        }
+
+        const valueSet = {
+            id: saveId,
+            name: name,
+            savedAt: new Date().toISOString(),
+            filamentName: ctx.filamentName,
+            processName: ctx.processName,
+            layerHeight: ctx.layerHeight,
+            nozzleDiameter: ctx.nozzleDiameter,
+            templateId: state.templateId,
+            specimenType: state.specimenType,
+            tileSize: state.tileSize,
+            tileHeight: state.tileHeight,
+            bridgeSpans: state.bridgeSpans.slice(),
+            bridgeWidth: state.bridgeWidth,
+            params: state.params.map(p => {
+                const copy = Object.assign({}, p);
+                delete copy._expanded;
+                return copy;
+            }),
+            samples: state.samples.map(s => Object.assign({}, s)),
+            derivedTiers: state.derivedTiers || null,
+            summary: {
+                sampleCount: state.samples.length,
+                scoredObs: obs.length,
+                bestScore: bestScore
+            }
+        };
+
+        state.loadedSetId = saveId;
+        state.loadedSetMeta = {
+            name: name,
+            filamentName: ctx.filamentName,
+            processName: ctx.processName,
+            layerHeight: ctx.layerHeight,
+            nozzleDiameter: ctx.nozzleDiameter
+        };
+        saveSession();
+        sendToHost({ command: 'save_value_set', valueSet: valueSet });
     });
 
     document.getElementById('btn-export-json').addEventListener('click', () => {
@@ -1494,6 +1850,12 @@
             state.tunableKeys = Array.isArray(msg.tunableKeys) ? msg.tunableKeys : [];
             document.getElementById('nozzle-badge').textContent = `${state.nozzleDiameter.toFixed(2)} mm nozzle`;
 
+            if (msg.activeContext && typeof msg.activeContext === 'object') {
+                state.activeContext = Object.assign({}, state.activeContext, msg.activeContext);
+                if (state.activeContext.nozzleDiameter)
+                    state.nozzleDiameter = state.activeContext.nozzleDiameter;
+            }
+
             if (msg.session && msg.session.version === 2 && Array.isArray(msg.session.params) && msg.session.params.length > 0) {
                 state.templateId = msg.session.templateId || 'top_surface';
                 state.specimenType = msg.session.specimenType || 'flat_tile';
@@ -1501,6 +1863,8 @@
                 state.tileHeight = msg.session.tileHeight || 2.0;
                 state.bridgeSpans = Array.isArray(msg.session.bridgeSpans) ? msg.session.bridgeSpans : [5, 15, 30, 50];
                 state.bridgeWidth = msg.session.bridgeWidth || 6;
+                state.loadedSetId = msg.session.loadedSetId || null;
+                state.loadedSetMeta = msg.session.loadedSetMeta || null;
                 state.params = msg.session.params;
                 state.samples = Array.isArray(msg.session.samples) ? msg.session.samples : [];
                 document.getElementById('template-select').value = state.templateId;
@@ -1526,6 +1890,23 @@
             } else {
                 applyTemplate('top_surface', true);
             }
+            renderActiveContextAndValueSets();
+            return;
+        }
+
+        if (msg.cmd === 'active_context') {
+            state.activeContext = Object.assign({}, state.activeContext, {
+                filamentName: msg.filamentName || '',
+                filamentIsUser: !!msg.filamentIsUser,
+                processName: msg.processName || '',
+                layerHeight: msg.layerHeight || 0.2,
+                nozzleDiameter: msg.nozzleDiameter || state.nozzleDiameter,
+                valueSets: Array.isArray(msg.valueSets) ? msg.valueSets : []
+            });
+            state.nozzleDiameter = state.activeContext.nozzleDiameter;
+            state.hasPlateModels = !!msg.hasPlateModels;
+            document.getElementById('nozzle-badge').textContent = `${state.nozzleDiameter.toFixed(2)} mm nozzle`;
+            renderActiveContextAndValueSets();
             return;
         }
 

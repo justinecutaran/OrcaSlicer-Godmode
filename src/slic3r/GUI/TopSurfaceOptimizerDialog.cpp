@@ -19,6 +19,7 @@
 #include <boost/nowide/fstream.hpp>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <string>
 #include <unordered_set>
@@ -31,6 +32,176 @@ namespace {
 boost::filesystem::path session_file_path()
 {
     return boost::filesystem::path(Slic3r::data_dir()) / "top_surface_optimizer_session.json";
+}
+
+boost::filesystem::path filament_sets_sidecar_path()
+{
+    return boost::filesystem::path(Slic3r::data_dir()) / "bayesian_filament_sets.json";
+}
+
+nlohmann::json read_sidecar_map()
+{
+    try {
+        const boost::filesystem::path path = filament_sets_sidecar_path();
+        if (!boost::filesystem::exists(path))
+            return nlohmann::json::object();
+        boost::nowide::ifstream ifs(path.string(), std::ios::binary);
+        if (!ifs.is_open())
+            return nlohmann::json::object();
+        nlohmann::json j = nlohmann::json::parse(ifs);
+        return j.is_object() ? j : nlohmann::json::object();
+    } catch (const std::exception &ex) {
+        BOOST_LOG_TRIVIAL(warning) << "TopSurfaceOptimizerDialog: could not read sidecar value sets: " << ex.what();
+        return nlohmann::json::object();
+    }
+}
+
+void write_sidecar_map(const nlohmann::json &map_obj)
+{
+    try {
+        const boost::filesystem::path path = filament_sets_sidecar_path();
+        boost::filesystem::create_directories(path.parent_path());
+        boost::nowide::ofstream ofs(path.string(), std::ios::binary | std::ios::trunc);
+        if (ofs.is_open())
+            ofs << map_obj.dump(2);
+    } catch (const std::exception &ex) {
+        BOOST_LOG_TRIVIAL(warning) << "TopSurfaceOptimizerDialog: could not write sidecar value sets: " << ex.what();
+    }
+}
+
+nlohmann::json parse_value_sets_from_config(const DynamicPrintConfig &cfg)
+{
+    if (const auto *opt = cfg.opt<ConfigOptionStrings>("filament_bayesian_sets");
+        opt && !opt->values.empty() && !opt->values.front().empty()) {
+        try {
+            nlohmann::json parsed = nlohmann::json::parse(opt->values.front());
+            if (parsed.is_array())
+                return parsed;
+        } catch (const std::exception &ex) {
+            BOOST_LOG_TRIVIAL(warning) << "TopSurfaceOptimizerDialog: could not parse filament_bayesian_sets: " << ex.what();
+        }
+    }
+    return nlohmann::json::array();
+}
+
+nlohmann::json read_filament_value_sets(const Preset &sel, const Preset &edited)
+{
+    nlohmann::json baked = parse_value_sets_from_config(edited.config);
+    if (baked.empty())
+        baked = parse_value_sets_from_config(sel.config);
+    if (!baked.empty() || sel.is_user())
+        return baked;
+
+    // System / default filament presets are read-only on disk; fall back to sidecar keyed by filament name.
+    const nlohmann::json sidecar = read_sidecar_map();
+    if (sidecar.contains(sel.name) && sidecar[sel.name].is_array())
+        return sidecar[sel.name];
+    return nlohmann::json::array();
+}
+
+bool write_filament_value_sets(PresetBundle *pb, const nlohmann::json &sets_arr, std::string &storage_note)
+{
+    if (!pb || pb->filaments.size() == 0)
+        return false;
+
+    Preset &sel    = pb->filaments.get_selected_preset();
+    Preset &edited = pb->filaments.get_edited_preset();
+    const std::string serialized = sets_arr.empty() ? std::string() : sets_arr.dump();
+
+    // Always mirror onto edited.config so saving a System preset as a User preset carries the sets automatically.
+    edited.config.set_key_value("filament_bayesian_sets", new ConfigOptionStrings{ serialized });
+
+    if (sel.is_user()) {
+        sel.config.set_key_value("filament_bayesian_sets", new ConfigOptionStrings{ serialized });
+        const Preset *parent = pb->filaments.get_selected_preset_parent();
+        DynamicPrintConfig *parent_cfg = parent ? const_cast<DynamicPrintConfig *>(&parent->config) : nullptr;
+        sel.save(parent_cfg);
+        storage_note = "Baked into user filament preset \"" + sel.name + "\".";
+        return true;
+    }
+
+    nlohmann::json sidecar = read_sidecar_map();
+    if (sets_arr.empty())
+        sidecar.erase(sel.name);
+    else
+        sidecar[sel.name] = sets_arr;
+    write_sidecar_map(sidecar);
+    storage_note = "Saved for system filament \"" + sel.name + "\" (also staged on preset — save as User Filament to bake permanently).";
+    return true;
+}
+
+std::vector<BoHardBounds> compute_hard_bounds_for_specs(const std::vector<BoParamSpec> &specs, double nozzle_d)
+{
+    std::vector<BoHardBounds> out;
+    out.reserve(specs.size());
+
+    const auto contains_ci = [](const std::string &haystack, const char *needle) {
+        return haystack.find(needle) != std::string::npos;
+    };
+
+    for (const auto &s : specs) {
+        BoHardBounds hb;
+        if (s.type == BoParamType::Categorical || s.is_context) {
+            hb.min_val = s.min_val;
+            hb.max_val = s.max_val;
+            out.push_back(hb);
+            continue;
+        }
+
+        if (const ConfigOptionDef *def = print_config_def.get(s.key)) {
+            if (def->min > -FLT_MAX * 0.5f)
+                hb.min_val = std::max(hb.min_val, static_cast<double>(def->min));
+            if (def->max < FLT_MAX * 0.5f)
+                hb.max_val = std::min(hb.max_val, static_cast<double>(def->max));
+        }
+
+        // Physical domain caps so automatic bound expansion stays within safe slicer/printer physics.
+        const std::string &k = s.key;
+        if (contains_ci(k, "fan_speed") || contains_ci(k, "seam_gap") || contains_ci(k, "infill_wall_overlap")) {
+            hb.min_val = std::max(hb.min_val, 0.0);
+            hb.max_val = std::min(hb.max_val, 100.0);
+        } else if (contains_ci(k, "bridge_density")) {
+            hb.min_val = std::max(hb.min_val, 50.0);
+            hb.max_val = std::min(hb.max_val, 150.0);
+        } else if (contains_ci(k, "flow_ratio") || k == "bridge_flow") {
+            hb.min_val = std::max(hb.min_val, 0.45);
+            hb.max_val = std::min(hb.max_val, 1.40);
+        } else if (contains_ci(k, "line_width")) {
+            const double lo = std::max(0.15, nozzle_d * 0.55);
+            const double hi = std::max(1.20, nozzle_d * 2.50);
+            hb.min_val = std::max(hb.min_val, lo);
+            hb.max_val = std::min(hb.max_val, hi);
+        } else if (contains_ci(k, "speed")) {
+            hb.min_val = std::max(hb.min_val, 3.0);
+            hb.max_val = std::min(hb.max_val, 500.0);
+        } else if (contains_ci(k, "temperature")) {
+            hb.min_val = std::max(hb.min_val, 150.0);
+            hb.max_val = std::min(hb.max_val, 350.0);
+        } else if (contains_ci(k, "pressure_advance")) {
+            hb.min_val = std::max(hb.min_val, 0.0);
+            hb.max_val = std::min(hb.max_val, 0.50);
+        } else if (contains_ci(k, "retraction_length")) {
+            hb.min_val = std::max(hb.min_val, 0.0);
+            hb.max_val = std::min(hb.max_val, 12.0);
+        } else if (contains_ci(k, "acceleration")) {
+            hb.min_val = std::max(hb.min_val, 100.0);
+            hb.max_val = std::min(hb.max_val, 30000.0);
+        } else if (contains_ci(k, "angle")) {
+            hb.min_val = std::max(hb.min_val, 0.0);
+            hb.max_val = std::min(hb.max_val, 360.0);
+        } else {
+            // Generic finite fallback: allow up to 3x the initial span in either direction.
+            const double span = std::max(1e-6, s.max_val - s.min_val);
+            hb.min_val = std::max(hb.min_val, s.min_val - 3.0 * span);
+            hb.max_val = std::min(hb.max_val, s.max_val + 3.0 * span);
+        }
+
+        // Never shrink the user's explicit initial bounds.
+        hb.min_val = std::min(hb.min_val, s.min_val);
+        hb.max_val = std::max(hb.max_val, s.max_val);
+        out.push_back(hb);
+    }
+    return out;
 }
 
 std::vector<BoParamSpec> parse_param_specs(const nlohmann::json &j_params)
@@ -133,20 +304,198 @@ nlohmann::json vec_to_named_json(const std::vector<BoParamSpec> &specs, const st
 TopSurfaceOptimizerDialog::TopSurfaceOptimizerDialog(wxWindow *parent, Plater *plater)
     : WebViewHostDialog(parent ? parent : static_cast<wxWindow*>(wxGetApp().mainframe),
                         wxID_ANY,
-                        _L("Universal Bayesian Parameter Studio"))
+                        _L("Bayesian Parameter Studio"))
     , m_plater(plater)
 {
     create_webview("web/dialog/TopSurfaceOptimizer/index.html",
-                   _L("Universal Bayesian Parameter Studio"),
+                   _L("Bayesian Parameter Studio"),
                    wxSize(1320, 860),
                    wxSize(1000, 680));
+
+    // Auto-sync active filament / process / layer height whenever user returns from OrcaSlicer.
+    Bind(wxEVT_ACTIVATE, [this](wxActivateEvent &evt) {
+        evt.Skip();
+        if (evt.GetActive())
+            sync_active_context();
+    });
 }
 
 nlohmann::json TopSurfaceOptimizerDialog::localized_strings() const
 {
     return {
-        {"title", _u8L("Universal Bayesian Parameter Studio")}
+        {"title", _u8L("Bayesian Parameter Studio")}
     };
+}
+
+void TopSurfaceOptimizerDialog::sync_active_context()
+{
+    if (!m_web_ready)
+        return;
+    call_web_handler(build_active_context_payload(), wxT("HandleTopSurface"));
+}
+
+nlohmann::json TopSurfaceOptimizerDialog::build_active_context_payload() const
+{
+    double      nozzle_d        = 0.4;
+    double      layer_h         = 0.2;
+    std::string filament_name;
+    bool        filament_is_usr = false;
+    std::string process_name;
+    nlohmann::json value_sets   = nlohmann::json::array();
+
+    if (PresetBundle *pb = wxGetApp().preset_bundle) {
+        const DynamicPrintConfig &printer_cfg = pb->printers.get_edited_preset().config;
+        if (const auto *opt = printer_cfg.opt<ConfigOptionFloats>("nozzle_diameter"); opt && !opt->values.empty() && opt->values.front() > 0.05)
+            nozzle_d = opt->values.front();
+
+        if (pb->prints.size() > 0) {
+            process_name = pb->prints.get_selected_preset().name;
+            const double lh = pb->prints.get_edited_preset().config.opt_float("layer_height");
+            if (lh > 0.01)
+                layer_h = lh;
+        }
+
+        if (pb->filaments.size() > 0) {
+            const Preset &sel    = pb->filaments.get_selected_preset();
+            const Preset &edited = pb->filaments.get_edited_preset();
+            filament_name        = sel.name;
+            filament_is_usr      = sel.is_user();
+            value_sets           = read_filament_value_sets(sel, edited);
+        }
+    }
+
+    const bool has_models = (m_plater && !m_plater->model().objects.empty());
+
+    return {
+        {"cmd", "active_context"},
+        {"filamentName", filament_name},
+        {"filamentIsUser", filament_is_usr},
+        {"processName", process_name},
+        {"layerHeight", layer_h},
+        {"nozzleDiameter", nozzle_d},
+        {"hasPlateModels", has_models},
+        {"valueSets", value_sets}
+    };
+}
+
+void TopSurfaceOptimizerDialog::handle_save_value_set(const nlohmann::json &payload)
+{
+    if (!payload.contains("valueSet") || !payload["valueSet"].is_object())
+        return;
+
+    nlohmann::json entry = payload["valueSet"];
+    wxGetApp().CallAfter([this, entry = std::move(entry)]() mutable {
+        PresetBundle *pb = wxGetApp().preset_bundle;
+        if (!pb || pb->filaments.size() == 0) {
+            call_web_handler({
+                {"cmd", "notify"},
+                {"message", "No active filament preset selected in OrcaSlicer."}
+            }, wxT("HandleTopSurface"));
+            return;
+        }
+
+        const Preset &sel    = pb->filaments.get_selected_preset();
+        const Preset &edited = pb->filaments.get_edited_preset();
+        nlohmann::json sets  = read_filament_value_sets(sel, edited);
+        if (!sets.is_array())
+            sets = nlohmann::json::array();
+
+        // Stamp authoritative OrcaSlicer active context onto the saved value set if missing.
+        entry["filamentName"] = sel.name;
+        if (!entry.contains("processName") || !entry["processName"].is_string() || entry["processName"].get<std::string>().empty())
+            entry["processName"] = (pb->prints.size() > 0) ? pb->prints.get_selected_preset().name : std::string();
+        if (!entry.contains("layerHeight") || !entry["layerHeight"].is_number()) {
+            double lh = 0.2;
+            if (pb->prints.size() > 0) {
+                const double cur_lh = pb->prints.get_edited_preset().config.opt_float("layer_height");
+                if (cur_lh > 0.01)
+                    lh = cur_lh;
+            }
+            entry["layerHeight"] = lh;
+        }
+        if (!entry.contains("nozzleDiameter") || !entry["nozzleDiameter"].is_number()) {
+            double nd = 0.4;
+            if (const auto *opt = pb->printers.get_edited_preset().config.opt<ConfigOptionFloats>("nozzle_diameter");
+                opt && !opt->values.empty() && opt->values.front() > 0.05)
+                nd = opt->values.front();
+            entry["nozzleDiameter"] = nd;
+        }
+
+        const std::string target_id   = entry.value("id", "");
+        const std::string target_name = entry.value("name", "");
+        const std::string target_proc = entry.value("processName", "");
+        const double      target_lh   = entry.value("layerHeight", 0.2);
+
+        bool replaced = false;
+        for (auto &existing : sets) {
+            if (!existing.is_object())
+                continue;
+            const bool id_match = !target_id.empty() && existing.value("id", "") == target_id;
+            const bool name_proc_match = !target_name.empty()
+                && existing.value("name", "") == target_name
+                && existing.value("processName", "") == target_proc
+                && std::abs(existing.value("layerHeight", -1.0) - target_lh) < 0.002;
+            if (id_match || name_proc_match) {
+                if (target_id.empty() && existing.contains("id"))
+                    entry["id"] = existing["id"];
+                existing = entry;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced)
+            sets.push_back(entry);
+
+        std::string storage_note;
+        if (write_filament_value_sets(pb, sets, storage_note)) {
+            call_web_handler(build_active_context_payload(), wxT("HandleTopSurface"));
+            call_web_handler({
+                {"cmd", "notify"},
+                {"message", (replaced ? "Updated value set \"" : "Saved value set \"") + target_name + "\". " + storage_note}
+            }, wxT("HandleTopSurface"));
+        }
+    });
+}
+
+void TopSurfaceOptimizerDialog::handle_delete_value_set(const nlohmann::json &payload)
+{
+    const std::string target_id = payload.value("id", "");
+    if (target_id.empty())
+        return;
+
+    wxGetApp().CallAfter([this, target_id]() {
+        PresetBundle *pb = wxGetApp().preset_bundle;
+        if (!pb || pb->filaments.size() == 0)
+            return;
+
+        const Preset &sel    = pb->filaments.get_selected_preset();
+        const Preset &edited = pb->filaments.get_edited_preset();
+        nlohmann::json sets  = read_filament_value_sets(sel, edited);
+        if (!sets.is_array())
+            return;
+
+        nlohmann::json filtered = nlohmann::json::array();
+        std::string    removed_name;
+        for (const auto &item : sets) {
+            if (item.is_object() && item.value("id", "") == target_id) {
+                removed_name = item.value("name", target_id);
+                continue;
+            }
+            filtered.push_back(item);
+        }
+
+        if (filtered.size() == sets.size())
+            return;
+
+        std::string storage_note;
+        if (write_filament_value_sets(pb, filtered, storage_note)) {
+            call_web_handler(build_active_context_payload(), wxT("HandleTopSurface"));
+            call_web_handler({
+                {"cmd", "notify"},
+                {"message", "Deleted value set \"" + removed_name + "\". " + storage_note}
+            }, wxT("HandleTopSurface"));
+        }
+    });
 }
 
 nlohmann::json TopSurfaceOptimizerDialog::load_saved_session() const
@@ -198,6 +547,7 @@ nlohmann::json TopSurfaceOptimizerDialog::build_init_payload() const
         {"darkMode", wxGetApp().dark_mode()},
         {"nozzleDiameter", nozzle_d},
         {"hasPlateModels", has_models},
+        {"activeContext", build_active_context_payload()},
         {"tunableKeys", list_tunable_print_config_keys(&merged_cfg)},
         {"session", load_saved_session()}
     };
@@ -285,7 +635,7 @@ void TopSurfaceOptimizerDialog::handle_bo_init_doe(const nlohmann::json &payload
 
 void TopSurfaceOptimizerDialog::handle_bo_fit_and_suggest(const nlohmann::json &payload)
 {
-    const auto     specs      = parse_param_specs(payload.value("params", nlohmann::json::array()));
+    auto           specs      = parse_param_specs(payload.value("params", nlohmann::json::array()));
     const auto     obs        = parse_observations(payload.value("observations", nlohmann::json::array()), specs.size());
     const size_t   batch_size = std::clamp<size_t>(payload.value("batchSize", 4), 0, 16);
     const double   expl       = std::clamp(payload.value("exploration", 0.15), 0.0, 1.0);
@@ -295,6 +645,43 @@ void TopSurfaceOptimizerDialog::handle_bo_fit_and_suggest(const nlohmann::json &
     const std::string acq_str = payload.value("acquisition", "ei");
     const BoAcquisition acq   = (acq_str == "ucb") ? BoAcquisition::UCB : BoAcquisition::ExpectedImprovement;
     const double beta_or_xi   = (acq == BoAcquisition::UCB) ? (0.5 + 3.0 * expl) : (0.01 + 0.5 * expl);
+    const bool   auto_expand  = payload.value("autoExpandBounds", true);
+
+    double nozzle_d = 0.4;
+    if (wxGetApp().preset_bundle) {
+        const DynamicPrintConfig &printer_cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+        if (const auto *opt = printer_cfg.opt<ConfigOptionFloats>("nozzle_diameter"); opt && !opt->values.empty() && opt->values.front() > 0.05)
+            nozzle_d = opt->values.front();
+    }
+
+    // Automatic bound adaptation when high-scoring designs or the GP optimum press against bounds.
+    nlohmann::json j_expansions = nlohmann::json::array();
+    if (auto_expand && batch_size > 0 && obs.size() >= 3 && !specs.empty()) {
+        const auto hard_bounds = compute_hard_bounds_for_specs(specs, nozzle_d);
+        const auto expansions  = BayesianOptimizer::adapt_bounds(specs, obs, hard_bounds, contexts, seed + 13);
+        for (const auto &e : expansions) {
+            j_expansions.push_back({
+                {"paramIndex", e.param_index},
+                {"key", e.key},
+                {"oldMin", e.old_min},
+                {"oldMax", e.old_max},
+                {"newMin", e.new_min},
+                {"newMax", e.new_max},
+                {"expandedLow", e.new_min < e.old_min - 1e-12},
+                {"expandedHigh", e.new_max > e.old_max + 1e-12},
+                {"reason", e.reason}
+            });
+        }
+    }
+
+    nlohmann::json j_adapted_params = nlohmann::json::array();
+    for (const auto &s : specs) {
+        j_adapted_params.push_back({
+            {"key", s.key},
+            {"min", s.min_val},
+            {"max", s.max_val}
+        });
+    }
 
     BayesianOptimizer bo(specs);
     bo.fit(obs);
@@ -354,6 +741,8 @@ void TopSurfaceOptimizerDialog::handle_bo_fit_and_suggest(const nlohmann::json &
         {"signalStd", bo.fitted_signal_std()},
         {"noiseStd", bo.fitted_noise_std()},
         {"bestObservedY", bo.best_observed_y()},
+        {"adaptedParams", j_adapted_params},
+        {"boundExpansions", j_expansions},
         {"predictedOptimum", j_opt},
         {"queryPredictions", j_query_preds},
         {"suggestions", j_suggestions}
@@ -639,7 +1028,14 @@ void TopSurfaceOptimizerDialog::on_script_message(const nlohmann::json &payload)
         cmd = payload.value("cmd", "");
 
     if (cmd == "ready") {
+        m_web_ready = true;
         call_web_handler(build_init_payload(), wxT("HandleTopSurface"));
+    } else if (cmd == "get_active_context") {
+        sync_active_context();
+    } else if (cmd == "save_value_set") {
+        handle_save_value_set(payload);
+    } else if (cmd == "delete_value_set") {
+        handle_delete_value_set(payload);
     } else if (cmd == "save_session") {
         if (payload.contains("session"))
             save_session_to_disk(payload["session"]);

@@ -294,3 +294,90 @@ TEST_CASE("Bridge fan pre-spin works on regular bridges with length-tiered bridg
     REQUIRE(first_bridge_type_line > 0);
     REQUIRE(m106_255_line < first_bridge_type_line);
 }
+
+TEST_CASE("bridge_print_together Option A: prints bridge infill together with adjacent overhang perimeter edges per span", "[LengthTieredBridges]")
+{
+    auto slice_with_option = [](bool together) {
+        DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+        cfg.set_deserialize_strict({
+            { "layer_height", 0.2 },
+            { "initial_layer_print_height", 0.2 },
+            { "enable_support", false },
+            { "skirt_loops", 0 },
+            { "brim_type", "no_brim" },
+            { "wall_loops", 2 },
+            { "sparse_infill_density", "15%" },
+            { "enable_length_tiered_bridges", false },
+            { "bridge_print_together", together },
+            { "use_relative_e_distances", true },
+            { "gcode_comments", true }
+        });
+        return Test::slice({ make_dual_span_bridge_mesh() }, cfg);
+    };
+
+    struct LayerTypeStats {
+        int    overhang_before_first_bridge = 0;
+        int    overhang_after_first_bridge  = 0;
+        int    bridge_blocks                = 0;
+        double total_e                      = 0.0;
+    };
+
+    auto inspect_bridge_layer = [](const std::string &gcode) -> LayerTypeStats {
+        LayerTypeStats st;
+        bool           in_bridge_layer = false;
+        bool           seen_bridge     = false;
+        std::string    cur_type;
+        double         last_e = 0.0;
+
+        std::istringstream iss(gcode);
+        std::string        line;
+        while (std::getline(iss, line)) {
+            if (line.rfind(";Z:", 0) == 0) {
+                const double z = std::stod(line.substr(3));
+                in_bridge_layer = (z >= 4.05 && z <= 4.35);
+                cur_type.clear();
+                continue;
+            }
+            if (!in_bridge_layer)
+                continue;
+            if (line.rfind(";TYPE:", 0) == 0) {
+                cur_type = line.substr(6);
+                if (cur_type == "Bridge") {
+                    seen_bridge = true;
+                    ++st.bridge_blocks;
+                } else if (cur_type == "Overhang wall") {
+                    if (seen_bridge)
+                        ++st.overhang_after_first_bridge;
+                    else
+                        ++st.overhang_before_first_bridge;
+                }
+            } else if (line.rfind("G1 ", 0) == 0 && (line.find(" X") != std::string::npos || line.find(" Y") != std::string::npos)) {
+                const size_t epos = line.find(" E");
+                if (epos != std::string::npos) {
+                    const double e = std::atof(line.c_str() + epos + 2);
+                    if (e > 0.0)
+                        st.total_e += e;
+                }
+            }
+        }
+        return st;
+    };
+
+    const std::string gcode_off = slice_with_option(false);
+    const std::string gcode_on  = slice_with_option(true);
+
+    const LayerTypeStats st_off = inspect_bridge_layer(gcode_off);
+    const LayerTypeStats st_on  = inspect_bridge_layer(gcode_on);
+
+    REQUIRE(st_off.bridge_blocks >= 2);
+    REQUIRE(st_on.bridge_blocks >= 2);
+
+    // With Option A enabled, overhang walls adjacent to bridges are deferred out of pillar Pass 1
+    // and emitted right after their corresponding bridge infill spans.
+    CHECK(st_on.overhang_after_first_bridge > 0);
+    CHECK(st_on.overhang_before_first_bridge < st_off.overhang_before_first_bridge);
+
+    // Conservation check: no extrusion lines were lost or duplicated when deferring overhang edges.
+    REQUIRE(st_off.total_e > 1.0);
+    CHECK(std::abs(st_on.total_e - st_off.total_e) / st_off.total_e < 0.03);
+}

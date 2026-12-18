@@ -459,3 +459,83 @@ TEST_CASE("BayesianOptimizer: out-of-bounds historical observations do not colli
         CHECK(s.x[0] <= 75.0 + 1e-9);
     }
 }
+
+TEST_CASE("BayesianOptimizer: stage-aware minimum batch distance prevents early near-duplicate clustering", "[BayesianOptimizer]")
+{
+    // Reproduces an early-round 4D contextual bridge study (8 initial coupons, batch size 6):
+    // early batches must maintain broad normalized RMS separation (>= 0.25) instead of
+    // emitting near-duplicates differing by 0.01 on one axis.
+    std::vector<BoParamSpec> specs = {
+        { "bridge_speed",     "Speed",   BoParamType::Integer,    15.0, 90.0,  5.0,  {}, false },
+        { "bridge_flow",      "Flow",    BoParamType::Continuous, 0.75, 1.10,  0.01, {}, false },
+        { "bridge_density",   "Density", BoParamType::Integer,    85.0, 105.0, 5.0,  {}, false },
+        { "bridge_fan_speed", "Fan",     BoParamType::Integer,    40.0, 100.0, 10.0, {}, false },
+        { "bridge_span_mm",   "Span",    BoParamType::Continuous, 4.0,  50.0,  0.0,  {}, true  }
+    };
+    const std::vector<std::vector<double>> ctxs = { { 5.0 }, { 15.0 }, { 30.0 }, { 50.0 } };
+
+    auto init = BayesianOptimizer::generate_initial_design(specs, 8, 42);
+    std::vector<BoObservation> obs;
+    for (const auto &pt : init) {
+        for (const auto &c : ctxs) {
+            const double y = 6.0 + 3.0 * std::exp(-std::pow((pt[1] - 0.75) / 0.06, 2.0));
+            obs.push_back({ { pt[0], pt[1], pt[2], pt[3], c[0] }, y });
+        }
+    }
+
+    BayesianOptimizer bo(specs);
+    bo.fit(obs);
+    auto batch = bo.suggest_batch(6, BoAcquisition::ExpectedImprovement, 0.02, ctxs, 204);
+    REQUIRE(batch.size() == 6);
+
+    auto norm_rms_dist = [&](const std::vector<double> &a, const std::vector<double> &b) {
+        double sum_sq = 0.0;
+        for (size_t d = 0; d < 4; ++d) {
+            const double span = specs[d].max_val - specs[d].min_val;
+            const double diff = (a[d] - b[d]) / span;
+            sum_sq += diff * diff;
+        }
+        return std::sqrt(sum_sq / 4.0);
+    };
+
+    for (size_t i = 0; i < batch.size(); ++i) {
+        for (size_t j = i + 1; j < batch.size(); ++j) {
+            CHECK(norm_rms_dist(batch[i].x, batch[j].x) >= 0.24);
+        }
+    }
+}
+
+TEST_CASE("BayesianOptimizer: adapt_bounds expands pressed bounds and respects hard caps", "[BayesianOptimizer]")
+{
+    std::vector<BoParamSpec> specs = {
+        { "bridge_flow",  "Flow",  BoParamType::Continuous, 0.75, 1.10, 0.01, {}, false },
+        { "bridge_speed", "Speed", BoParamType::Integer,    20.0, 80.0, 5.0,  {}, false }
+    };
+    const std::vector<BoHardBounds> hard = {
+        { 0.50, 1.35 },
+        { 10.0, 120.0 }
+    };
+
+    // High scores press against low bridge_flow (0.75) while bridge_speed peaks strictly in the interior (50).
+    std::vector<BoObservation> obs = {
+        { { 0.75, 50.0 }, 9.6 },
+        { { 0.76, 50.0 }, 9.4 },
+        { { 0.85, 50.0 }, 7.5 },
+        { { 0.95, 50.0 }, 5.5 },
+        { { 1.05, 50.0 }, 3.5 },
+        { { 0.90, 25.0 }, 4.0 },
+        { { 0.90, 75.0 }, 4.2 }
+    };
+
+    const auto expansions = BayesianOptimizer::adapt_bounds(specs, obs, hard, {}, 77);
+    REQUIRE_FALSE(expansions.empty());
+
+    // bridge_flow lower bound must have expanded downward below 0.75, clamped above hard_min (0.50).
+    CHECK(specs[0].min_val < 0.75);
+    CHECK(specs[0].min_val >= 0.50);
+    CHECK_THAT(specs[0].max_val, Catch::Matchers::WithinAbs(1.10, 1e-6));
+
+    // bridge_speed interior optimum should leave its bounds untouched.
+    CHECK_THAT(specs[1].min_val, Catch::Matchers::WithinAbs(20.0, 1e-6));
+    CHECK_THAT(specs[1].max_val, Catch::Matchers::WithinAbs(80.0, 1e-6));
+}

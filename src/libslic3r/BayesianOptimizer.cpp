@@ -835,6 +835,64 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         return q;
     };
 
+    // Collect unique previously observed tunable designs (deduplicated across contexts)
+    // so stage-aware spacing knows whether we are in early exploration or local refinement.
+    std::vector<std::vector<double>> observed_tune;
+    observed_tune.reserve(m_train_u.size());
+    for (const auto &u_row : m_train_u) {
+        std::vector<double> q_obs(D_tune, 0.0);
+        for (size_t k = 0; k < D_tune; ++k) {
+            const size_t d = m_tune_indices[k];
+            if (m_specs[d].type == BoParamType::Categorical)
+                q_obs[k] = quantize_single(m_specs[d], u_row[d]);
+            else
+                q_obs[k] = quantize_single(m_specs[d], m_specs[d].min_val + u_row[d] * (m_specs[d].max_val - m_specs[d].min_val));
+        }
+        bool seen = false;
+        for (const auto &prev : observed_tune) {
+            bool same = true;
+            for (size_t k = 0; k < D_tune; ++k) {
+                if (std::abs(prev[k] - q_obs[k]) > 1e-6) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            observed_tune.push_back(std::move(q_obs));
+    }
+
+    // Stage-aware normalized RMS separation floor in tunable space:
+    //   Early exploration (< 12 unique designs): 0.25 (prevents near-duplicates like 0.72 vs 0.73)
+    //   Transition (12..24 unique designs):      linear decay 0.25 -> 0.08
+    //   Refinement (>= 24 unique designs):       0.05 (allows fine local tuning without clumping)
+    const size_t n_unique_obs = observed_tune.size();
+    double stage_min_dist = 0.05;
+    if (n_unique_obs < 12)
+        stage_min_dist = 0.25;
+    else if (n_unique_obs < 24)
+        stage_min_dist = 0.25 - (0.25 - 0.08) * (static_cast<double>(n_unique_obs - 12) / 12.0);
+
+    auto tune_rms_dist = [&](const std::vector<double> &a, const std::vector<double> &b_pt) -> double {
+        double sum_sq = 0.0;
+        for (size_t k = 0; k < D_tune; ++k) {
+            const size_t d = m_tune_indices[k];
+            double diff = 0.0;
+            if (m_specs[d].type == BoParamType::Categorical) {
+                diff = (std::abs(a[k] - b_pt[k]) > 0.5) ? 1.0 : 0.0;
+            } else {
+                const double span = m_specs[d].max_val - m_specs[d].min_val;
+                diff = (span > 1e-12) ? ((a[k] - b_pt[k]) / span) : 0.0;
+            }
+            sum_sq += diff * diff;
+        }
+        return std::sqrt(sum_sq / static_cast<double>(D_tune));
+    };
+
     std::vector<std::vector<double>> chosen_tune;
     chosen_tune.reserve(batch_size);
 
@@ -853,6 +911,22 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
         return false;
     };
 
+    auto is_too_close_tune = [&](const std::vector<double> &q_tune, double min_dist) -> bool {
+        if (is_duplicate_tune(q_tune))
+            return true;
+        if (min_dist <= 0.0)
+            return false;
+        for (const auto &prev : chosen_tune) {
+            if (tune_rms_dist(prev, q_tune) < min_dist)
+                return true;
+        }
+        for (const auto &obs_pt : observed_tune) {
+            if (tune_rms_dist(obs_pt, q_tune) < min_dist)
+                return true;
+        }
+        return false;
+    };
+
     std::vector<BoSuggestion> suggestions;
     suggestions.reserve(batch_size);
 
@@ -863,20 +937,36 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
     for (size_t b = 0; b < batch_size; ++b) {
         auto cands = generate_sobol_unit(D_tune, kNumCandidates, seed + 7919ULL * (b + 1));
 
-        std::vector<std::pair<double, size_t>> ranked;
-        std::vector<std::pair<double, size_t>> fallback_ranked;
-        ranked.reserve(cands.size());
-        fallback_ranked.reserve(cands.size());
+        std::vector<double> cand_scores(cands.size(), 0.0);
+        std::vector<std::vector<double>> cand_q(cands.size());
         for (size_t i = 0; i < cands.size(); ++i) {
-            const double sc = score_u_tune(cands[i]);
-            if (is_duplicate_tune(quantize_u_tune(cands[i])))
-                fallback_ranked.emplace_back(sc, i);
-            else
-                ranked.emplace_back(sc, i);
+            cand_scores[i] = score_u_tune(cands[i]);
+            cand_q[i]      = quantize_u_tune(cands[i]);
         }
-        const bool enforce_unique = !ranked.empty();
-        if (!enforce_unique)
-            ranked = std::move(fallback_ranked);
+
+        // Graceful spacing ladder: try full stage_min_dist first, relaxing only if discrete space is too tight.
+        const std::array<double, 4> dist_ladder = { stage_min_dist, 0.5 * stage_min_dist, 0.25 * stage_min_dist, 0.0 };
+        double active_min_dist = 0.0;
+        std::vector<std::pair<double, size_t>> ranked;
+        ranked.reserve(cands.size());
+        bool enforce_spacing = false;
+
+        for (double trial_dist : dist_ladder) {
+            ranked.clear();
+            for (size_t i = 0; i < cands.size(); ++i) {
+                if (!is_too_close_tune(cand_q[i], trial_dist))
+                    ranked.emplace_back(cand_scores[i], i);
+            }
+            if (!ranked.empty()) {
+                active_min_dist = trial_dist;
+                enforce_spacing = true;
+                break;
+            }
+        }
+        if (ranked.empty()) {
+            for (size_t i = 0; i < cands.size(); ++i)
+                ranked.emplace_back(cand_scores[i], i);
+        }
 
         const size_t n_top = std::min(kTopRefine, ranked.size());
         std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(n_top), ranked.end(),
@@ -906,7 +996,7 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                             double best_cat_u = orig;
                             for (size_t c = 0; c < n_cat; ++c) {
                                 cur[k] = (static_cast<double>(c) + 0.5) / static_cast<double>(n_cat);
-                                if (enforce_unique && is_duplicate_tune(quantize_u_tune(cur)))
+                                if (enforce_spacing && is_too_close_tune(quantize_u_tune(cur), active_min_dist))
                                     continue;
                                 const double sc = score_u_tune(cur);
                                 if (sc > cur_score + 1e-12) {
@@ -923,7 +1013,7 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                                 if (std::abs(cand_v - orig) < 1e-12)
                                     continue;
                                 cur[k] = cand_v;
-                                if (enforce_unique && is_duplicate_tune(quantize_u_tune(cur))) {
+                                if (enforce_spacing && is_too_close_tune(quantize_u_tune(cur), active_min_dist)) {
                                     cur[k] = orig;
                                     continue;
                                 }
@@ -941,7 +1031,7 @@ std::vector<BoSuggestion> BayesianOptimizer::suggest_batch(
                 }
             }
 
-            if (cur_score > best_score && (!enforce_unique || !is_duplicate_tune(quantize_u_tune(cur)))) {
+            if (cur_score > best_score && (!enforce_spacing || !is_too_close_tune(quantize_u_tune(cur), active_min_dist))) {
                 best_score  = cur_score;
                 best_u_tune = std::move(cur);
             }
@@ -1127,6 +1217,194 @@ std::vector<double> BayesianOptimizer::optimize_for_context(
         result[d] = denormalize_single(m_specs[d], best_u[k]);
     }
     return result;
+}
+
+std::vector<BoBoundExpansion> BayesianOptimizer::adapt_bounds(
+    std::vector<BoParamSpec>               &specs,
+    const std::vector<BoObservation>       &observations,
+    const std::vector<BoHardBounds>        &hard_bounds,
+    const std::vector<std::vector<double>> &fixed_contexts,
+    uint64_t                                seed)
+{
+    std::vector<BoBoundExpansion> expansions;
+    if (specs.empty() || observations.size() < 2)
+        return expansions;
+
+    const size_t D = specs.size();
+    std::vector<size_t> tune_indices;
+    std::vector<size_t> ctx_indices;
+    for (size_t d = 0; d < D; ++d) {
+        if (specs[d].is_context)
+            ctx_indices.push_back(d);
+        else
+            tune_indices.push_back(d);
+    }
+    if (tune_indices.empty())
+        return expansions;
+
+    // Fit GP on current specs to locate posterior peaks in addition to measured top winners.
+    BayesianOptimizer bo(specs);
+    bo.fit(observations);
+
+    // Collect candidate "pressing" points:
+    //  1) Top 25% (at least 2) unique measured tunable points ranked by average y.
+    //  2) Best observed point per fixed context (when contextual).
+    //  3) GP posterior argmax per context (or overall when non-contextual).
+    struct TuneGroup {
+        std::vector<double> x_rep;
+        double sum_y { 0.0 };
+        size_t count { 0 };
+    };
+    std::vector<TuneGroup> groups;
+    for (const auto &ob : observations) {
+        if (ob.x.size() != D || !std::isfinite(ob.y))
+            continue;
+        bool matched = false;
+        for (auto &g : groups) {
+            bool same = true;
+            for (size_t d : tune_indices) {
+                if (std::abs(g.x_rep[d] - ob.x[d]) > 1e-6) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                g.sum_y += ob.y;
+                g.count += 1;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            TuneGroup g;
+            g.x_rep = ob.x;
+            g.sum_y = ob.y;
+            g.count = 1;
+            groups.push_back(std::move(g));
+        }
+    }
+    if (groups.size() < 2)
+        return expansions;
+
+    std::sort(groups.begin(), groups.end(), [](const TuneGroup &a, const TuneGroup &b) {
+        return (a.sum_y / double(a.count)) > (b.sum_y / double(b.count));
+    });
+
+    std::vector<std::vector<double>> pressing_pts;
+    const size_t n_top_measured = std::clamp<size_t>(std::max<size_t>(2, (groups.size() + 3) / 4), 1, groups.size());
+    for (size_t i = 0; i < n_top_measured; ++i)
+        pressing_pts.push_back(groups[i].x_rep);
+
+    if (!ctx_indices.empty() && !fixed_contexts.empty()) {
+        for (size_t c = 0; c < fixed_contexts.size(); ++c) {
+            const auto &ctx = fixed_contexts[c];
+            double best_y = -std::numeric_limits<double>::infinity();
+            const BoObservation *best_ob = nullptr;
+            for (const auto &ob : observations) {
+                if (ob.x.size() != D || !std::isfinite(ob.y))
+                    continue;
+                bool ctx_match = true;
+                for (size_t k = 0; k < ctx_indices.size() && k < ctx.size(); ++k) {
+                    const size_t d = ctx_indices[k];
+                    const double span = std::max(1e-9, specs[d].max_val - specs[d].min_val);
+                    if (std::abs(ob.x[d] - ctx[k]) > 0.02 * span + 1e-6) {
+                        ctx_match = false;
+                        break;
+                    }
+                }
+                if (ctx_match && ob.y > best_y) {
+                    best_y  = ob.y;
+                    best_ob = &ob;
+                }
+            }
+            if (best_ob)
+                pressing_pts.push_back(best_ob->x);
+            if (bo.is_fitted())
+                pressing_pts.push_back(bo.optimize_for_context(ctx, seed + 31ULL * (c + 1)));
+        }
+    } else if (bo.is_fitted()) {
+        pressing_pts.push_back(bo.optimize_for_context({}, seed + 31ULL));
+    }
+
+    auto snap_down = [](const BoParamSpec &sp, double v) -> double {
+        if (sp.step > 0.0)
+            v = std::floor(v / sp.step + 1e-9) * sp.step;
+        if (sp.type == BoParamType::Integer)
+            v = std::floor(v + 1e-9);
+        return v;
+    };
+    auto snap_up = [](const BoParamSpec &sp, double v) -> double {
+        if (sp.step > 0.0)
+            v = std::ceil(v / sp.step - 1e-9) * sp.step;
+        if (sp.type == BoParamType::Integer)
+            v = std::ceil(v - 1e-9);
+        return v;
+    };
+
+    for (size_t d : tune_indices) {
+        BoParamSpec &sp = specs[d];
+        if (sp.type == BoParamType::Categorical)
+            continue;
+        const double old_min = sp.min_val;
+        const double old_max = sp.max_val;
+        const double span    = old_max - old_min;
+        if (span <= 1e-9)
+            continue;
+
+        const double hard_min = (d < hard_bounds.size() && std::isfinite(hard_bounds[d].min_val))
+            ? hard_bounds[d].min_val
+            : (old_min - 2.0 * span);
+        const double hard_max = (d < hard_bounds.size() && std::isfinite(hard_bounds[d].max_val))
+            ? hard_bounds[d].max_val
+            : (old_max + 2.0 * span);
+
+        bool press_low  = false;
+        bool press_high = false;
+        for (const auto &pt : pressing_pts) {
+            if (d >= pt.size() || !std::isfinite(pt[d]))
+                continue;
+            if (pt[d] <= old_min + 0.10 * span + 1e-9)
+                press_low = true;
+            if (pt[d] >= old_max - 0.10 * span - 1e-9)
+                press_high = true;
+        }
+
+        double new_min = old_min;
+        double new_max = old_max;
+        if (press_low && old_min > hard_min + 1e-9) {
+            double cand = snap_down(sp, old_min - 0.25 * span);
+            if (cand >= old_min - 1e-9)
+                cand = (sp.step > 0.0) ? (old_min - sp.step) : (old_min - 0.25 * span);
+            new_min = std::max(hard_min, cand);
+        }
+        if (press_high && old_max < hard_max - 1e-9) {
+            double cand = snap_up(sp, old_max + 0.25 * span);
+            if (cand <= old_max + 1e-9)
+                cand = (sp.step > 0.0) ? (old_max + sp.step) : (old_max + 0.25 * span);
+            new_max = std::min(hard_max, cand);
+        }
+
+        if (new_min < old_min - 1e-9 || new_max > old_max + 1e-9) {
+            sp.min_val = new_min;
+            sp.max_val = new_max;
+            BoBoundExpansion exp;
+            exp.param_index = d;
+            exp.key         = sp.key;
+            exp.old_min     = old_min;
+            exp.old_max     = old_max;
+            exp.new_min     = new_min;
+            exp.new_max     = new_max;
+            if (new_min < old_min - 1e-9 && new_max > old_max + 1e-9)
+                exp.reason = "top results & GP peak pressed both bounds";
+            else if (new_min < old_min - 1e-9)
+                exp.reason = "top results & GP peak pressed lower bound";
+            else
+                exp.reason = "top results & GP peak pressed upper bound";
+            expansions.push_back(std::move(exp));
+        }
+    }
+
+    return expansions;
 }
 
 } // namespace Slic3r

@@ -47,6 +47,21 @@ struct BoSuggestion {
     BoPrediction        prediction;
 };
 
+struct BoHardBounds {
+    double min_val { -1e18 };
+    double max_val {  1e18 };
+};
+
+struct BoBoundExpansion {
+    size_t      param_index { 0 };
+    std::string key;
+    double      old_min { 0.0 };
+    double      old_max { 0.0 };
+    double      new_min { 0.0 };
+    double      new_max { 0.0 };
+    std::string reason;
+};
+
 // Universal N-dimensional, mixed-type, Contextual Bayesian Optimization engine
 // backed by an ARD Matern-5/2 Gaussian Process (Eigen3 only).
 class BayesianOptimizer {
@@ -55,6 +70,15 @@ public:
 
     const std::vector<BoParamSpec>& specs() const { return m_specs; }
     bool is_fitted() const { return m_fitted; }
+
+    // Automatically expand tunable parameter bounds when top measured winners or GP posterior
+    // peaks press within 10% of an initial box edge, clamped by physical safety hard_bounds.
+    static std::vector<BoBoundExpansion> adapt_bounds(
+        std::vector<BoParamSpec>               &specs,
+        const std::vector<BoObservation>       &observations,
+        const std::vector<BoHardBounds>        &hard_bounds    = {},
+        const std::vector<std::vector<double>> &fixed_contexts = {},
+        uint64_t                                seed           = 42);
 
     // Dimension-adaptive initial Design of Experiments (DoE) spanning tunable dims:
     //   D_tune == 1           -> stratified uniform grid

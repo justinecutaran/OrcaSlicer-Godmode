@@ -800,6 +800,21 @@ protected:
     // Transient safe-travel region active only between consecutive strands of an atomic bridge collection
     // (bridge_print_together). Always reset to nullptr when leaving the collection.
     const ExPolygons                   *m_active_atomic_bridge_region{ nullptr };
+    struct DeferredBridgeEdgePath {
+        ExtrusionPath path;
+        int           inset_idx { 0 };
+        bool          emitted   { false };
+    };
+    struct DeferredBridgeEdgeGroup {
+        const ExtrusionEntity               *orig_bridge { nullptr };
+        ExPolygons                           zone;
+        BoundingBox                          bbox;
+        std::vector<DeferredBridgeEdgePath>  edges;
+    };
+    // Transient bridge-adjacent overhang perimeter paths detached during extrude_perimeters()
+    // when bridge_print_together is active, emitted immediately after their matching bridge span's
+    // infill strands inside extrude_infill() so each bridge span prints as one contiguous hot unit.
+    std::vector<DeferredBridgeEdgeGroup> m_deferred_bridge_edge_groups;
     TimelapsePosPicker                  m_timelapse_pos_picker;
     bool                                m_timelapse_uses_pos{ false };
     bool                                m_timelapse_uses_clear_to_x0{ false };

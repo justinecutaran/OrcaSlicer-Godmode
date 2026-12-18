@@ -1702,7 +1702,7 @@ static std::vector<std::string> s_Preset_filament_options {/*"filament_colour", 
     "nozzle_temperature_range_low", "nozzle_temperature_range_high",
     "filament_extruder_variant",
     //SoftFever
-    "enable_pressure_advance", "pressure_advance","adaptive_pressure_advance","adaptive_pressure_advance_model","adaptive_pressure_advance_overhangs", "adaptive_pressure_advance_bridges", "adaptive_pa_travel_only", "adaptive_pa_min_delta","chamber_temperature", "filament_shrink", "filament_shrinkage_compensation_x", "filament_shrinkage_compensation_y", "filament_shrinkage_compensation_z", "filament_annealed_shrinkage_compensation_x", "filament_annealed_shrinkage_compensation_y", "filament_annealed_shrinkage_compensation_z", "support_material_interface_fan_speed","internal_bridge_fan_speed", "filament_notes" /*,"filament_seam_gap"*/,
+    "enable_pressure_advance", "pressure_advance","adaptive_pressure_advance","adaptive_pressure_advance_model","adaptive_pressure_advance_overhangs", "adaptive_pressure_advance_bridges", "adaptive_pa_travel_only", "adaptive_pa_min_delta","chamber_temperature", "filament_shrink", "filament_shrinkage_compensation_x", "filament_shrinkage_compensation_y", "filament_shrinkage_compensation_z", "filament_annealed_shrinkage_compensation_x", "filament_annealed_shrinkage_compensation_y", "filament_annealed_shrinkage_compensation_z", "support_material_interface_fan_speed","internal_bridge_fan_speed", "filament_notes", "filament_bayesian_sets" /*,"filament_seam_gap"*/,
     "ironing_fan_speed",
     // Filament ironing overrides
     "filament_ironing_flow", "filament_ironing_spacing", "filament_ironing_inset", "filament_ironing_speed",

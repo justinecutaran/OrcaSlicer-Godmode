@@ -1858,7 +1858,7 @@ void PrintConfigDef::init_fff_params()
     def = this->add("bridge_print_together", coBool);
     def->label = L("Always print bridges together");
     def->category = L("Quality");
-    def->tooltip = L("Print all lines of each connected bridge region consecutively without travelling to other features in between, so adjacent bridge strands bond before cooling.");
+    def->tooltip = L("Print solid pillar walls first for anchoring, then print all bridge infill lines of each connected bridge span together with its adjacent bridge-edge overhang perimeter walls as one contiguous hot unit without jumping to other features in between.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
@@ -3858,6 +3858,12 @@ void PrintConfigDef::init_fff_params()
     def->full_width = true;
     def->height = 13;
     def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionStrings { "" });
+
+    def = this->add("filament_bayesian_sets", coStrings);
+    def->label = L("Bayesian calibration value sets");
+    def->tooltip = L("JSON-serialized Bayesian Parameter Studio calibration value sets baked into this filament preset.");
+    def->mode = comDevelop;
     def->set_default_value(new ConfigOptionStrings { "" });
 
 

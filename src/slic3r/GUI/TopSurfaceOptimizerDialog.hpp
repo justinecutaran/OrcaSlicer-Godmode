@@ -55,14 +55,23 @@ public:
     TopSurfaceOptimizerDialog(wxWindow *parent, Plater *plater);
     ~TopSurfaceOptimizerDialog() override = default;
 
+    // Push current OrcaSlicer active filament, process, layer height, nozzle,
+    // and the filament's baked Bayesian calibration value sets to the WebView.
+    void sync_active_context();
+
 protected:
     void           on_script_message(const nlohmann::json &payload) override;
     nlohmann::json localized_strings() const override;
 
 private:
     nlohmann::json build_init_payload() const;
+    nlohmann::json build_active_context_payload() const;
     nlohmann::json load_saved_session() const;
     void           save_session_to_disk(const nlohmann::json &session) const;
+
+    // Per-filament × process/layer-height calibration value sets
+    void handle_save_value_set(const nlohmann::json &payload);
+    void handle_delete_value_set(const nlohmann::json &payload);
 
     // Legacy 3-factor Top Surface handlers (backward compatibility)
     void handle_generate_plate(const nlohmann::json &payload);
@@ -77,7 +86,8 @@ private:
     void handle_bo_apply_bridge_tiers(const nlohmann::json &payload);
     void handle_bo_generate_plate(const nlohmann::json &payload);
 
-    Plater *m_plater { nullptr };
+    Plater *m_plater    { nullptr };
+    bool    m_web_ready { false };
 };
 
 }} // namespace Slic3r::GUI
