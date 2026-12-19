@@ -3,6 +3,7 @@
 
     let nextReqId = 1;
     const pendingRequests = new Map();
+    const history = window.StudioHistory ? window.StudioHistory.createHistory(60) : null;
 
     const state = {
         nozzleDiameter: 0.4,
@@ -75,6 +76,137 @@
 
     function setStatus(text) {
         document.getElementById('status-msg').textContent = text;
+    }
+
+    function captureSessionSnapshot() {
+        const nameEl = document.getElementById('valueset-name');
+        return {
+            templateId: state.templateId,
+            specimenType: state.specimenType,
+            tileSize: state.tileSize,
+            tileHeight: state.tileHeight,
+            bridgeSpans: state.bridgeSpans.slice(),
+            excludedSpans: state.excludedSpans.slice(),
+            autoFinalizeEnabled: !!state.autoFinalizeEnabled,
+            finalizeThreshold: Number(state.finalizeThreshold || 9.0),
+            spanManualOverride: Object.assign({}, state.spanManualOverride),
+            bridgeWidth: state.bridgeWidth,
+            loadedSetId: state.loadedSetId,
+            loadedSetMeta: state.loadedSetMeta ? Object.assign({}, state.loadedSetMeta) : null,
+            valueSetName: nameEl ? nameEl.value : '',
+            params: state.params.map(p => Object.assign({}, p, {
+                categories: Array.isArray(p.categories) ? p.categories.slice() : []
+            })),
+            samples: state.samples.map(s => Object.assign({}, s, {
+                x: Array.isArray(s.x) ? s.x.slice() : [],
+                spanScores: s.spanScores ? Object.assign({}, s.spanScores) : {},
+                spans: Array.isArray(s.spans) ? s.spans.slice() : undefined
+            })),
+            derivedTiers: state.derivedTiers || null
+        };
+    }
+
+    function restoreSessionSnapshot(snap) {
+        if (!snap) return;
+        state.templateId = snap.templateId || 'top_surface';
+        state.specimenType = snap.specimenType || 'flat_tile';
+        state.tileSize = snap.tileSize || 24;
+        state.tileHeight = snap.tileHeight || 2.0;
+        state.bridgeSpans = Array.isArray(snap.bridgeSpans) ? snap.bridgeSpans.slice() : [5, 15, 30, 50];
+        state.excludedSpans = Array.isArray(snap.excludedSpans) ? snap.excludedSpans.slice() : [];
+        state.autoFinalizeEnabled = snap.autoFinalizeEnabled !== undefined ? !!snap.autoFinalizeEnabled : true;
+        state.finalizeThreshold = typeof snap.finalizeThreshold === 'number' && isFinite(snap.finalizeThreshold) ? snap.finalizeThreshold : 9.0;
+        state.spanManualOverride = snap.spanManualOverride ? Object.assign({}, snap.spanManualOverride) : {};
+        state.bridgeWidth = snap.bridgeWidth || 6;
+        state.loadedSetId = snap.loadedSetId || null;
+        state.loadedSetMeta = snap.loadedSetMeta ? Object.assign({}, snap.loadedSetMeta) : null;
+        state.params = Array.isArray(snap.params) ? snap.params.map(p => Object.assign({}, p)) : [];
+        state.samples = Array.isArray(snap.samples) ? snap.samples.map(s => Object.assign({}, s, {
+            x: Array.isArray(s.x) ? s.x.slice() : [],
+            spanScores: s.spanScores ? Object.assign({}, s.spanScores) : {},
+            spans: Array.isArray(s.spans) ? s.spans.slice() : undefined
+        })) : [];
+        state.derivedTiers = snap.derivedTiers || null;
+
+        const tplEl = document.getElementById('template-select');
+        if (tplEl) tplEl.value = state.templateId;
+        const tpl = getTemplates(state.nozzleDiameter)[state.templateId];
+        if (tpl) {
+            const subEl = document.getElementById('template-subtitle');
+            if (subEl) subEl.textContent = tpl.subtitle;
+        }
+        const tsEl = document.getElementById('tile-size');
+        if (tsEl) tsEl.value = state.tileSize;
+        const thEl = document.getElementById('tile-height');
+        if (thEl) thEl.value = state.tileHeight;
+        const bsEl = document.getElementById('bridge-spans-input');
+        if (bsEl) bsEl.value = state.bridgeSpans.join(', ');
+        const bwEl = document.getElementById('bridge-width-input');
+        if (bwEl) bwEl.value = state.bridgeWidth;
+        const nameEl = document.getElementById('valueset-name');
+        if (nameEl && typeof snap.valueSetName === 'string') nameEl.value = snap.valueSetName;
+
+        const applyTiersBtn = document.getElementById('btn-apply-tiers');
+        if (applyTiersBtn) applyTiersBtn.disabled = !state.derivedTiers;
+        if (!state.derivedTiers) {
+            const sumEl = document.getElementById('derived-tiers-summary');
+            if (sumEl) sumEl.textContent = 'Score at least 2 multi-span coupons, then click Derive.';
+        }
+
+        updateSpecimenVisibility();
+        renderParamList();
+        if (state.templateId === 'custom') renderPickerResults('');
+        renderTableAndMap();
+        renderActiveContextAndValueSets();
+        saveSession();
+    }
+
+    function updateHistoryButtons() {
+        const uBtn = document.getElementById('btn-undo');
+        const rBtn = document.getElementById('btn-redo');
+        if (!history) return;
+        if (uBtn) {
+            uBtn.disabled = !history.canUndo();
+            uBtn.title = history.canUndo()
+                ? `Undo: ${history.peekUndoLabel()} (Ctrl+Z)`
+                : 'Undo (Ctrl+Z)';
+        }
+        if (rBtn) {
+            rBtn.disabled = !history.canRedo();
+            rBtn.title = history.canRedo()
+                ? `Redo: ${history.peekRedoLabel()} (Ctrl+Y)`
+                : 'Redo (Ctrl+Y)';
+        }
+    }
+
+    function recordUndo(label, meta) {
+        if (!history) return;
+        history.push(label, captureSessionSnapshot(), meta || null);
+        updateHistoryButtons();
+    }
+
+    function performUndo() {
+        if (!history || !history.canUndo()) return;
+        const entry = history.undo(captureSessionSnapshot());
+        if (!entry || !entry.payload) return;
+        restoreSessionSnapshot(entry.payload);
+        if (entry.meta && entry.meta.deletedValueSet) {
+            sendToHost({ command: 'save_value_set', valueSet: entry.meta.deletedValueSet });
+        }
+        updateHistoryButtons();
+        setStatus(`Undid: ${entry.label}`);
+    }
+
+    function performRedo() {
+        if (!history || !history.canRedo()) return;
+        const entry = history.redo(captureSessionSnapshot());
+        if (!entry || !entry.payload) return;
+        restoreSessionSnapshot(entry.payload);
+        if (entry.meta && entry.meta.deletedValueSet) {
+            sendToHost({ command: 'delete_value_set', id: entry.meta.deletedValueSet.id });
+        }
+        updateHistoryButtons();
+        setStatus(`Redid: ${entry.label}`);
     }
 
     function roundTo(val, digits) {
@@ -234,6 +366,7 @@
             cb.checked = !excluded;
             cb.dataset.span = String(sp);
             cb.addEventListener('change', () => {
+                recordUndo(cb.checked ? `Enable ${sp} mm span` : `Finalize ${sp} mm span`);
                 const key = String(sp);
                 if (cb.checked) {
                     state.excludedSpans = state.excludedSpans.filter(v => Number(v) !== Number(sp));
@@ -426,6 +559,7 @@
 
     function loadValueSet(vs, asRefinementForCurrent) {
         if (!vs || !Array.isArray(vs.params) || vs.params.length === 0) return;
+        recordUndo(asRefinementForCurrent ? `Refine Set "${vs.name || 'Untitled'}"` : `Load Set "${vs.name || 'Untitled'}"`);
 
         state.templateId = vs.templateId || 'custom';
         state.specimenType = vs.specimenType || 'flat_tile';
@@ -558,11 +692,14 @@
                     const refBtn = item.querySelector('.vs-refine-btn');
                     if (refBtn) refBtn.addEventListener('click', () => loadValueSet(vs, true));
                     item.querySelector('.vs-del-btn').addEventListener('click', () => {
+                        recordUndo(`Delete Set "${vs.name || 'Untitled'}"`, { deletedValueSet: vs });
                         if (state.loadedSetId === vs.id) {
                             state.loadedSetId = null;
                             state.loadedSetMeta = null;
                         }
+                        saveSession();
                         sendToHost({ command: 'delete_value_set', id: vs.id });
+                        setStatus(`Deleted calibration set "${vs.name || 'Untitled'}". Press Ctrl+Z or Undo to restore.`);
                     });
 
                     listEl.appendChild(item);
@@ -666,7 +803,11 @@
             inp.addEventListener('change', e => {
                 const i = parseInt(e.target.dataset.idx, 10);
                 const v = parseFloat(e.target.value);
-                if (isFinite(v)) { state.params[i].min = v; delete state.params[i]._expanded; }
+                if (isFinite(v) && v !== state.params[i].min) {
+                    recordUndo(`Edit ${state.params[i].label} min`);
+                    state.params[i].min = v;
+                    delete state.params[i]._expanded;
+                }
                 saveSession();
                 renderCube3D();
             });
@@ -675,7 +816,11 @@
             inp.addEventListener('change', e => {
                 const i = parseInt(e.target.dataset.idx, 10);
                 const v = parseFloat(e.target.value);
-                if (isFinite(v)) { state.params[i].max = v; delete state.params[i]._expanded; }
+                if (isFinite(v) && v !== state.params[i].max) {
+                    recordUndo(`Edit ${state.params[i].label} max`);
+                    state.params[i].max = v;
+                    delete state.params[i]._expanded;
+                }
                 saveSession();
                 renderCube3D();
             });
@@ -683,6 +828,7 @@
         el.querySelectorAll('button.rm-btn').forEach(btn => {
             btn.addEventListener('click', e => {
                 const i = parseInt(e.target.dataset.idx, 10);
+                recordUndo(`Remove parameter ${state.params[i].label}`);
                 state.params.splice(i, 1);
                 state.samples = [];
                 renderParamList();
@@ -721,6 +867,7 @@
                         if (hi <= lo) hi = Math.min(item.max, lo + 1);
                     }
                 }
+                recordUndo(`Add parameter ${item.label}`);
                 state.params.push({
                     key: item.key,
                     label: item.label + (item.unit ? ` (${item.unit})` : ''),
@@ -1613,6 +1760,41 @@
         });
     }
 
+    function renderBatchSetsBar(isContextual) {
+        const bar = document.getElementById('batch-sets-bar');
+        if (!bar) return;
+        bar.innerHTML = '';
+        if (state.samples.length === 0 || !window.StudioHistory) {
+            bar.style.display = 'none';
+            return;
+        }
+        const batches = window.StudioHistory.summarizeBatches(state.samples, isContextual);
+        if (batches.length === 0) {
+            bar.style.display = 'none';
+            return;
+        }
+        bar.style.display = 'flex';
+        const lbl = document.createElement('span');
+        lbl.className = 'batch-sets-label';
+        lbl.textContent = 'Batch sets:';
+        bar.appendChild(lbl);
+
+        for (const info of batches) {
+            const chip = document.createElement('span');
+            chip.className = 'batch-chip';
+            const srcTxt = info.source ? ` ${info.source}` : '';
+            chip.innerHTML = `<b>B${info.batch}</b><span class="batch-chip-meta">${srcTxt} · ${info.scoredCount}/${info.count}</span><button type="button" class="batch-chip-del" data-batch="${info.batch}" title="Delete Batch ${info.batch} (${info.count} specimens)">&times;</button>`;
+            chip.querySelector('.batch-chip-del').addEventListener('click', () => {
+                recordUndo(`Delete Batch ${info.batch} (${info.count} specimens)`);
+                state.samples = window.StudioHistory.removeBatch(state.samples, info.batch);
+                saveSession();
+                renderTableAndMap();
+                setStatus(`Deleted Batch ${info.batch} (${info.count} specimens). Press Ctrl+Z or Undo to restore.`);
+            });
+            bar.appendChild(chip);
+        }
+    }
+
     function renderTableAndMap() {
         const thead = document.getElementById('samples-thead');
         const tbody = document.getElementById('samples-tbody');
@@ -1623,6 +1805,7 @@
 
         const tune = state.params.map((p, idx) => ({ p, idx })).filter(x => !x.p.isContext);
         const isContextual = hasContextParam();
+        renderBatchSetsBar(isContextual);
 
         const hdrRow = document.createElement('tr');
         let hdrHtml = '<th>#</th><th>Batch</th>';
@@ -1637,10 +1820,11 @@
         } else {
             hdrHtml += '<th>GP Pred</th><th>Score (1-10)</th>';
         }
+        hdrHtml += '<th class="row-del-col" title="Delete specimen"></th>';
         hdrRow.innerHTML = hdrHtml;
         thead.appendChild(hdrRow);
 
-        const colCount = 2 + tune.length + (isContextual ? state.bridgeSpans.length : 2);
+        const colCount = 3 + tune.length + (isContextual ? state.bridgeSpans.length : 2);
         if (state.samples.length === 0) {
             tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center;color:var(--muted);padding:18px;">Click <b>Generate Initial Batch on Plate</b> to begin.</td></tr>`;
             refreshCppModelAndHeatmaps();
@@ -1672,6 +1856,7 @@
                 rowHtml += `<td style="color:var(--muted);">${gpText}</td>`;
                 rowHtml += `<td><input type="number" class="score-input single-score" min="1" max="10" step="0.5" placeholder="1-10" value="${s.score != null ? s.score : ''}" data-id="${s.id}" /></td>`;
             }
+            rowHtml += `<td class="row-del-col"><button type="button" class="row-del-btn" data-id="${s.id}" title="Delete specimen #${s.id}">&times;</button></td>`;
             tr.innerHTML = rowHtml;
             tbody.appendChild(tr);
 
@@ -1685,18 +1870,30 @@
             mapEl.appendChild(cell);
         }
 
+        tbody.querySelectorAll('button.row-del-btn').forEach(btn => {
+            btn.addEventListener('click', e => {
+                const id = parseInt(e.currentTarget.dataset.id, 10);
+                recordUndo(`Delete specimen #${id}`);
+                state.samples = window.StudioHistory
+                    ? window.StudioHistory.removeSampleById(state.samples, id)
+                    : state.samples.filter(x => x.id !== id);
+                saveSession();
+                renderTableAndMap();
+                setStatus(`Deleted specimen #${id}. Press Ctrl+Z or Undo to restore.`);
+            });
+        });
+
         tbody.querySelectorAll('input.single-score').forEach(inp => {
             inp.addEventListener('change', e => {
                 const id = parseInt(e.target.dataset.id, 10);
                 const sample = state.samples.find(x => x.id === id);
                 if (!sample) return;
                 const raw = e.target.value.trim();
-                if (raw === '') sample.score = null;
-                else {
-                    const v = parseFloat(raw);
-                    sample.score = isFinite(v) ? Math.max(1, Math.min(10, v)) : null;
-                    if (sample.score != null) e.target.value = sample.score;
-                }
+                const nextVal = raw === '' ? null : (isFinite(parseFloat(raw)) ? Math.max(1, Math.min(10, parseFloat(raw))) : null);
+                if (sample.score === nextVal) return;
+                recordUndo(`Score #${id} = ${nextVal != null ? nextVal : 'cleared'}`);
+                sample.score = nextVal;
+                if (sample.score != null) e.target.value = sample.score;
                 saveSession();
                 renderTableAndMap();
             });
@@ -1710,13 +1907,14 @@
                 if (!sample) return;
                 if (!sample.spanScores) sample.spanScores = {};
                 const raw = e.target.value.trim();
-                if (raw === '') delete sample.spanScores[sp];
+                const prevVal = sample.spanScores[sp];
+                const nextVal = raw === '' ? undefined : (isFinite(parseFloat(raw)) ? Math.max(1, Math.min(10, parseFloat(raw))) : prevVal);
+                if (prevVal === nextVal) return;
+                recordUndo(`Score #${id} (${sp}mm) = ${nextVal != null ? nextVal : 'cleared'}`);
+                if (nextVal === undefined) delete sample.spanScores[sp];
                 else {
-                    const v = parseFloat(raw);
-                    if (isFinite(v)) {
-                        sample.spanScores[sp] = Math.max(1, Math.min(10, v));
-                        e.target.value = sample.spanScores[sp];
-                    }
+                    sample.spanScores[sp] = nextVal;
+                    e.target.value = nextVal;
                 }
                 const newlyFin = applyAutoFinalize(true);
                 saveSession();
@@ -1806,11 +2004,13 @@
 
     // UI event wiring
     document.getElementById('template-select').addEventListener('change', e => {
+        recordUndo(`Switch template to ${e.target.value}`);
         applyTemplate(e.target.value, true);
         saveSession();
     });
 
     document.getElementById('specimen-select').addEventListener('change', e => {
+        recordUndo(`Change specimen to ${e.target.value}`);
         state.specimenType = e.target.value;
         updateSpecimenVisibility();
         saveSession();
@@ -1821,6 +2021,7 @@
     });
 
     document.getElementById('bridge-spans-input').addEventListener('change', () => {
+        recordUndo('Edit bridge spans');
         parseSpansInput();
         renderTableAndMap();
         saveSession();
@@ -1867,6 +2068,7 @@
                 setStatus(`No bridge spans have reached score ≥ ${thr.toFixed(1)} yet.`);
                 return;
             }
+            recordUndo(`Finalize met spans (${met.join(', ')} mm)`);
             const exSet = new Set(state.excludedSpans.map(v => Number(v)));
             for (const sp of met) exSet.add(sp);
             state.excludedSpans = state.bridgeSpans.filter(sp => exSet.has(Number(sp)));
@@ -1883,6 +2085,7 @@
     const enableAllSpansBtn = document.getElementById('btn-spans-enable-all');
     if (enableAllSpansBtn) {
         enableAllSpansBtn.addEventListener('click', () => {
+            recordUndo('Re-enable all bridge spans');
             const thr = Number(state.finalizeThreshold || 9.0);
             const best = spanBestScores();
             state.excludedSpans = [];
@@ -1917,6 +2120,7 @@
             seed: 42
         }, (res) => {
             const pts = res.points || [];
+            recordUndo(`Generate Initial Batch (${pts.length} pts)`);
             const dTune = tunableParams().length;
             const srcLabel = (dTune === 3 && pts.length === 13) ? 'BB' : (dTune === 2 && pts.length === 9 ? 'CCD' : 'DoE');
             state.samples = pts.map((x, idx) => ({
@@ -1964,6 +2168,11 @@
             nozzleDiameter: state.nozzleDiameter,
             tunableKeys: state.tunableKeys
         }, (res) => {
+            const suggs = res.suggestions || [];
+            if (suggs.length === 0) return;
+            const nextBatch = state.samples.reduce((m, s) => Math.max(m, s.batch || 1), 1) + 1;
+            recordUndo(`Suggest Batch ${nextBatch} (${suggs.length} pts)`);
+
             const expansions = Array.isArray(res.boundExpansions) ? res.boundExpansions : [];
             if (expansions.length > 0 && Array.isArray(res.adaptedParams)) {
                 const notes = [];
@@ -1980,9 +2189,6 @@
                     setStatus(`Auto-expanded search bounds: ${notes.join('; ')}`);
             }
 
-            const suggs = res.suggestions || [];
-            if (suggs.length === 0) return;
-            const nextBatch = state.samples.reduce((m, s) => Math.max(m, s.batch || 1), 1) + 1;
             let nextId = state.samples.reduce((m, s) => Math.max(m, s.id || 0), 0) + 1;
             const added = suggs.map(s => ({
                 id: nextId++,
@@ -2076,6 +2282,8 @@
     });
 
     document.getElementById('btn-reset').addEventListener('click', () => {
+        if (state.samples.length === 0 && !state.loadedSetId) return;
+        recordUndo('Reset Session');
         state.samples = [];
         state.excludedSpans = [];
         state.spanManualOverride = {};
@@ -2169,6 +2377,31 @@
         sendToHost({ command: 'save_value_set', valueSet: valueSet });
     });
 
+    const undoBtn = document.getElementById('btn-undo');
+    if (undoBtn) undoBtn.addEventListener('click', performUndo);
+    const redoBtn = document.getElementById('btn-redo');
+    if (redoBtn) redoBtn.addEventListener('click', performRedo);
+
+    window.addEventListener('keydown', e => {
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod || e.altKey) return;
+        const active = document.activeElement;
+        const isTyping = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+        if (isTyping) return;
+        const key = String(e.key || '').toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+            if (history && history.canUndo()) {
+                e.preventDefault();
+                performUndo();
+            }
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+            if (history && history.canRedo()) {
+                e.preventDefault();
+                performRedo();
+            }
+        }
+    });
+
     document.getElementById('btn-export-json').addEventListener('click', () => {
         const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
         const a = document.createElement('a');
@@ -2237,6 +2470,8 @@
             } else {
                 applyTemplate('top_surface', true);
             }
+            if (history) history.clear();
+            updateHistoryButtons();
             renderActiveContextAndValueSets();
             return;
         }

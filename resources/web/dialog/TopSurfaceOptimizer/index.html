@@ -22,6 +22,8 @@
                 <option value="overhangs">Overhangs (Speed &times; Fan)</option>
                 <option value="custom">Custom (Any PrintConfig Parameters)</option>
             </select>
+            <button id="btn-undo" title="Undo (Ctrl+Z)" disabled>&#x21b6; Undo</button>
+            <button id="btn-redo" title="Redo (Ctrl+Y)" disabled>&#x21b7; Redo</button>
             <button id="btn-export-json" title="Export session JSON">Export JSON</button>
             <button id="btn-reset" class="danger" title="Clear all samples and start over">Reset</button>
             <button id="btn-apply-best" class="primary" disabled>Apply Best to Preset</button>
@@ -132,7 +134,7 @@
 
             <div class="card">
                 <h2>
-                    <span>3. C++ Bayesian Optimization</span>
+                    <span>3. Bayesian Optimization</span>
                     <span class="badge badge-blue">Kriging Believer</span>
                 </h2>
                 <div class="row between">
@@ -221,6 +223,7 @@
                     <span>2. Score Printed Specimens (1 = failed / rough &rarr; 10 = ideal)</span>
                     <span class="badge" id="ard-badge">Awaiting scores</span>
                 </h2>
+                <div id="batch-sets-bar" class="batch-sets-bar" style="display:none;"></div>
                 <div class="table-wrap">
                     <table>
                         <thead id="samples-thead"></thead>
@@ -231,7 +234,7 @@
 
             <div class="card">
                 <h2>
-                    <span>3D Parameter Space Cube &amp; C++ ARD GP Response</span>
+                    <span>3D Parameter Space Cube &amp; ARD GP Response</span>
                     <div class="viz-header-right">
                         <span id="ard-ells" style="font-size:11px;color:var(--muted);"></span>
                         <div class="view-toggle" role="tablist">
@@ -311,6 +314,7 @@
 
 <script src="optimizer_math.js"></script>
 <script src="bayesian_engine.js"></script>
+<script src="studio_history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
