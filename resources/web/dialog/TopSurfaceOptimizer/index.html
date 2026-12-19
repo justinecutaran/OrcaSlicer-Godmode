@@ -10,7 +10,7 @@
 <div class="app-shell">
     <div class="topbar">
         <div class="topbar-title">
-            <h1>Bayesian Parameter Studio &mdash; C++ ARD Mat&eacute;rn-5/2 GP</h1>
+            <h1>Bayesian Parameter Studio &mdash; ARD Mat&eacute;rn-5/2 LogEI GP</h1>
             <span id="template-subtitle">N-dimensional mixed-type &amp; contextual Bayesian optimization for any OrcaSlicer print parameter</span>
         </div>
         <div class="topbar-actions">
@@ -305,11 +305,12 @@
 
     <div class="status-bar">
         <span id="status-msg">Ready. Select a template or custom parameters and generate Batch 1 on the build plate.</span>
-        <span>Engine: libslic3r::BayesianOptimizer (C++17 + Eigen ARD Mat&eacute;rn-5/2)</span>
+        <span>Engine: BayesianEngine (JS ARD Mat&eacute;rn-5/2 + Analytic LogEI &bull; Hot-Reloadable)</span>
     </div>
 </div>
 
 <script src="optimizer_math.js"></script>
+<script src="bayesian_engine.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

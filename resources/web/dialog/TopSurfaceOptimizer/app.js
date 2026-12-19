@@ -85,7 +85,7 @@
     function getTemplates(nozzle) {
         return {
             top_surface: {
-                subtitle: 'Optimize Top Surface Line Width, Flow Ratio, and Speed via 13-point Box-Behnken + C++ ARD GP',
+                subtitle: 'Optimize Top Surface Line Width, Flow Ratio, and Speed via 13-point Box-Behnken + ARD LogEI GP',
                 specimenType: 'flat_tile',
                 doeCount: 13,
                 params: [
@@ -1444,7 +1444,21 @@
         tt.style.top = `${top}px`;
     }
 
-    function requestGPGrids(obs, anchor) {
+    function runBoOp(command, payload, onResult) {
+        const eng = window.BayesianEngine;
+        if (eng) {
+            let res = null;
+            if (command === 'bo_init_doe') res = eng.initDoe(payload);
+            else if (command === 'bo_fit_and_suggest') res = eng.fitAndSuggest(payload);
+            else if (command === 'bo_predict_grid') res = eng.predictGrid(payload);
+            else if (command === 'bo_derive_bridge_tiers') res = eng.deriveBridgeTiers(payload);
+            if (res && onResult) onResult(res);
+            return;
+        }
+        callCpp(command, payload, onResult);
+    }
+
+    function requestGPGrids(obs, anchor, fittedModel) {
         const cube = state.cube;
         const pairs = [];
         const pairKeys = [];
@@ -1494,20 +1508,21 @@
 
         pairs.forEach(([xi, yi], k) => {
             const pKey = pairKeys[k];
-            callCpp('bo_predict_grid', {
+            runBoOp('bo_predict_grid', {
                 params: state.params,
                 observations: obs,
                 xAxis: xi,
                 yAxis: yi,
                 anchor: gridAnchor,
                 resolution: 22,
-                canvasId: `cv-${k}`
+                canvasId: `cv-${k}`,
+                model: fittedModel || null
             }, (gRes) => {
                 cube.grids[pKey] = gRes.grid;
                 drawHeatmapGrid(`cv-${k}`, gRes.grid, xi, yi, obs);
-                renderCube3D();
             });
         });
+        renderCube3D();
     }
 
     function refreshCppModelAndHeatmaps() {
@@ -1558,11 +1573,13 @@
         const fixedContexts = hasContextParam()
             ? (activeForFit.length > 0 ? activeForFit : state.bridgeSpans).map(sp => [sp])
             : [];
-        callCpp('bo_fit_and_suggest', {
+        runBoOp('bo_fit_and_suggest', {
             params: state.params,
             observations: obs,
             batchSize: 0,
-            fixedContexts: fixedContexts
+            fixedContexts: fixedContexts,
+            nozzleDiameter: state.nozzleDiameter,
+            tunableKeys: state.tunableKeys
         }, (res) => {
             state.lastFit = res;
             if (!res.fitted) {
@@ -1591,7 +1608,7 @@
                 document.getElementById('ard-badge').textContent = `Top driver: ${state.params[minIdx].label}`;
             }
 
-            requestGPGrids(obs, anchor);
+            requestGPGrids(obs, anchor, res._model);
             renderCube3D();
         });
     }
@@ -1894,7 +1911,7 @@
             setStatus('All bridge spans are finalized/excluded. Check at least one span length before generating Batch 1.');
             return;
         }
-        callCpp('bo_init_doe', {
+        runBoOp('bo_init_doe', {
             params: state.params,
             nPoints: nPts,
             seed: 42
@@ -1935,7 +1952,7 @@
         const autoExpandBounds = autoExpandEl ? !!autoExpandEl.checked : true;
         const fixedContexts = hasContextParam() ? activeSpans.map(sp => [sp]) : [];
 
-        callCpp('bo_fit_and_suggest', {
+        runBoOp('bo_fit_and_suggest', {
             params: state.params,
             observations: obs,
             batchSize: batchSize,
@@ -1943,7 +1960,9 @@
             exploration: exploration,
             autoExpandBounds: autoExpandBounds,
             fixedContexts: fixedContexts,
-            seed: 100 + state.samples.length * 13
+            seed: 100 + state.samples.length * 13,
+            nozzleDiameter: state.nozzleDiameter,
+            tunableKeys: state.tunableKeys
         }, (res) => {
             const expansions = Array.isArray(res.boundExpansions) ? res.boundExpansions : [];
             if (expansions.length > 0 && Array.isArray(res.adaptedParams)) {
@@ -1992,7 +2011,7 @@
             if (i + 1 < sortedSpans.length && (sortedSpans[i + 1] - sortedSpans[i]) >= 6)
                 curveSpans.push(roundTo(0.5 * (sortedSpans[i] + sortedSpans[i + 1]), 1));
         }
-        callCpp('bo_derive_bridge_tiers', {
+        runBoOp('bo_derive_bridge_tiers', {
             params: state.params,
             observations: obs,
             shortSpan: sortedSpans[0] || 5.0,

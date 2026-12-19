@@ -450,7 +450,7 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 
 ### 21. Bayesian Parameter Studio (ARD GP + Contextual BO)
 
-**Entry points:** Top menu **Calibration → Open Bayesian Parameter Studio** or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate and is backed by the pure C++ `libslic3r::BayesianOptimizer` engine.
+**Entry points:** Top menu **Calibration → Open Bayesian Parameter Studio** or SpeedDial `calib_top_surface_optimizer`. Runs modelessly beside the 3D plate using the hot-reloadable pure-JS `BayesianEngine` (`ARD Matérn-5/2 + Analytic LogEI`) for instant local optimization and cached heatmap rendering, paired with native C++ specimen spawning and preset writes.
 
 #### 6 Built-In Calibration Templates
 | Template | Tuned Parameters | Specimen Type | Special Capability |
@@ -462,10 +462,10 @@ Upgrades path chaining, cross-layer island ordering, and wall-avoidance detours 
 | **Overhangs** | `overhang_3_4_speed`, `overhang_4_4_speed`, `overhang_fan_speed` | Flat Tile or Clone Selected Model | Tune overhang speeds & cooling directly on your actual part. |
 | **Custom (Any Parameter)** | Pick any **1–8** `PrintConfig` process, object, or filament keys (Continuous, Integer, or Categorical) | Flat Tile, Bridge Comb, or **Clone Selected Model** | Universal Bayesian tuning for literally any parameter combination in OrcaSlicer. |
 
-**How the C++ ARD GP engine works:**
-1. **Dimension-Adaptive DoE:** Generates a stratified grid (`D=1`), Central Composite Design (`D=2`), Box-Behnken (`D=3`), or deterministic Sobol sequence (`D >= 4`) for Round 1 and spawns labeled specimens with per-object overrides on the active plate.
-2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales via MAP log marginal likelihood (with a weakly-informative Log-Normal lengthscale prior so dominant context axes never flatten tuning dimensions), Cholesky jitter stabilization, and interactive 3D Cube / 2D contour slices.
-3. **Noisy-BO Kriging Believer Batching & Auto-Expanding Bounds:** Uses a plug-in GP posterior mean incumbent (pinned across fantasy updates) with a per-slot exploration ramp, stage-aware historical spacing, and a wider intra-batch separation floor (`>= 0.22`, down-weighting 2-level toggles) so every parallel plate balances high-value interior exploitation with distinct exploration instead of chasing hypercube corners or cloning toggles; treats your initial min/max bounds as a baseline that expands only on measured edge evidence.
+**How the ARD Matérn-5/2 LogEI engine works:**
+1. **Dimension-Adaptive DoE:** Generates a stratified grid (`D=1`), Central Composite Design (`D=2`), Box-Behnken (`D=3`), or deterministic Joe-Kuo Sobol sequence (`D >= 4`) for Round 1 and spawns labeled specimens with per-object overrides on the active plate.
+2. **ARD Matérn-5/2 Gaussian Process:** Fits per-parameter relevance length scales, outputscale, and observation noise via MAP log marginal likelihood with Hvarfner/BoTorch-calibrated priors (keeping small human-scored plates crisp instead of flattening peaks into noise), Cholesky jitter stabilization, and instant cached-model 3D Cube / 2D contour slices.
+3. **Analytic `LogEI`, Kriging Believer Batching & Auto-Expanding Bounds:** Uses numerically stable 3-branch Analytic `LogEI` (never vanishing in negative-`z` tails), winner- and GP-peak-seeded multi-start coordinate + diagonal refinement, noisy-BO plug-in posterior mean incumbents (`mu*` / per-context `mu*_c`), pure exploitation (`xi = 0.0`) on Slot 0 with gentle exploration ramping (`xi ∈ [0.0, 0.12]`), tight historical dedup (`0.05` RMS) decoupled from intra-batch spacing (`0.16` RMS, down-weighting 2-level toggles) so parallel batches walk smoothly along winning ridges instead of getting exiled to hypercube corners; treats your initial min/max bounds as a baseline that expands by `+25%` strictly on measured edge evidence.
 4. **Per-Filament × Process / Layer-Height Calibration Value Sets:** Automatically tracks OrcaSlicer's active filament, active process, `layer_height`, and `nozzle_diameter`. Save, load, or delete named calibration sets directly baked into your User filament preset (`filament_bayesian_sets`) with all prior measurements intact as a refinement baseline; sets calibrated on a different process or layer height are flagged (`Diff process` or `Invalid · LH mismatch`) with one-click **Refine for `<LH>`mm**.  
 *(Beginner walkthrough & troubleshooting guide: [`docs/BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md`](BAYESIAN_CALIBRATION_BEGINNER_GUIDE.md) · Full design doc: [`docs/HLSD/bayesian-optimizer.md`](HLSD/bayesian-optimizer.md))*
 
