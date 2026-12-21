@@ -62,6 +62,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 47. [Built-In Mid-Print Recovery Generator (`MidPrintRecovery`, `MidPrintRecoveryDialog`)](#47-built-in-mid-print-recovery-generator-midprintrecovery-midprintrecoverydialog)
 48. [Bedslinger Z-Height Dynamics Taper (`enable_z_height_dynamics`, `ZDynamicsTaper`)](#48-bedslinger-z-height-dynamics-taper-enable_z_height_dynamics-zdynamicstaper)
 49. [Effective Slice Audit & Stacked-Compensation Inspector (`SliceAuditDialog`, `compute_effective_slice_audit`)](#49-effective-slice-audit--stacked-compensation-inspector-sliceauditdialog-compute_effective_slice_audit)
+50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff Overlay (`GCodeViewer`, `PreviewCaliperMath`)](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff-overlay-gcodeviewer-previewcalipermath)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -932,6 +933,23 @@ Provides a 1-click unified inspector across Printer, Filament (Standard & Anneal
   - Emits severity-graded warnings (`DOUBLE_STACK_POST_PROCESS`, `LEGACY_POST_PROCESS_ACTIVE`, `ISOTROPIC_AND_AXIS_FILAMENT_SHRINK`, `ANNEALED_UNSET_100`, `STACKED_PRINTER_AND_BED_Z_OFFSET`, `DEEP_NEGATIVE_Z_OFFSET` `< -0.15 mm`) with 1-click legacy `post_process` removal.
 - Key files: `src/libslic3r/ShrinkageAudit.{hpp,cpp}`, `src/slic3r/GUI/SliceAuditDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/SliceAudit/index.html`.
 - Tests: `tests/fff_print/test_slice_audit.cpp` (`[SliceAudit]`).
+
+---
+
+## 50. Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff Overlay (`GCodeViewer`, `PreviewCaliperMath`)
+
+Eliminates manual raw `.gcode` coordinate inspection when verifying elephant-foot taper, contour/hole shifts, or per-object settings in 3D Preview:
+- **Entry points:**
+  - Top-left **`Caliper & A/B Layer Diff`** pill inside **3D Preview** (`GCodeViewer::render_caliper_and_diff_overlay`)
+  - SpeedDial action `preview_caliper_diff` (`Preview Caliper & Layer/Slice Diff`)
+- **Interactive Toolpath Probe & Parallel-Wall Caliper (`PreviewCaliperMath.{hpp,cpp}`, `GCodeViewer.{hpp,cpp}`, `GLCanvas3D.{hpp,cpp}`):**
+  - Click any visible toolpath segment (`Point A` → `Point B`) using the spatial `ToolpathPickGrid` without interfering with camera orbit/pan/zoom.
+  - Displays exact G-code `X / Y / Z` (`0.0001 mm`), Layer ID, Line Width, Layer Height, Volumetric Flow (`mm³/mm` & `mm³/s`), Actual/Target Speed (`mm/s`), Fan `%`, and Pressure Advance `PA`.
+  - Computes **Center-to-Center**, **Outer Jaws (`+0.5*(wA+wB)`)**, **Inner Jaws (`-0.5*(wA+wB)`)**, and **Perpendicular Parallel-Wall Span** (projecting onto the wall normal when two parallel walls are clicked so jaw spans are exact regardless of click Y/X offset along the wall).
+- **A/B Layer & Baseline Slice Diff Overlay:**
+  - Projects a translucent **Cyan Ghost Outer-Wall Overlay** onto the active Preview layer comparing either **Active Layer `L` vs. Reference Layer `A`** (e.g. `L1` / `L-1` to verify elephant-foot steps) OR **Modified Slice vs. Saved Baseline Slice Snapshot** (`Snapshot Current Slice`) with live `dSpanX / dSpanY` and edge-by-edge micron deltas.
+- Key files: `src/libslic3r/GCode/PreviewCaliperMath.{hpp,cpp}`, `src/slic3r/GUI/CameraNavigationMath.hpp`, `src/slic3r/GUI/GCodeViewer.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.{hpp,cpp}`, `src/slic3r/GUI/NativeCommands.cpp`.
+- Tests: `tests/fff_print/test_preview_caliper.cpp` (`[PreviewCaliper]`).
 
 ---
 

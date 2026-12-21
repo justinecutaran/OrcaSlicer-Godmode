@@ -4,6 +4,7 @@
 #include "3DScene.hpp"
 #include "CameraNavigationMath.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/PreviewCaliperMath.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "IMSlider.hpp"
 #include "GLModel.hpp"
@@ -455,6 +456,11 @@ public:
     BoundingBoxf3        get_visible_paths_bounding_box() const;
     // S7: Ray/screen-space pick against currently visible toolpath segments in Preview.
     std::optional<Vec3d> pick_visible_toolpath_point(const Vec2d& screen_pos, const Camera& camera, double tolerance_px = 12.0) const;
+
+    // FEAT-6: Interactive Preview Wall-to-Wall Caliper Probe & Layer/Slice A/B Diff Overlay
+    bool is_caliper_probe_active() const { return m_caliper_panel_open && m_caliper_probe_enabled; }
+    void toggle_caliper_panel() { m_caliper_panel_open = !m_caliper_panel_open; }
+    bool on_caliper_click(const Vec2d& screen_pos, const Camera& camera, bool reset_pair);
     const BoundingBoxf3& get_max_bounding_box() const { return m_max_bounding_box; }
     const BoundingBoxf3& get_shell_bounding_box() const { return m_shell_bounding_box; }
     std::vector<double> get_layers_zs() const {
@@ -575,6 +581,20 @@ private:
     void render_legend(float &legend_height, int canvas_width, int canvas_height, int right_margin);
     void render_legend_color_arr_recommen(float window_padding);
     void render_slider(int canvas_width, int canvas_height);
+
+    // FEAT-6: Preview Caliper & Layer/Slice Diff state
+    bool                              m_caliper_panel_open { false };
+    bool                              m_caliper_probe_enabled { false };
+    ToolpathProbeSample               m_probe_a;
+    ToolpathProbeSample               m_probe_b;
+    bool                              m_layer_diff_enabled { false };
+    bool                              m_diff_use_snapshot { false };
+    int                               m_diff_ref_layer_1based { 1 };
+    std::vector<LayerEnvelopeSummary> m_snapshot_layers;
+
+    LayerEnvelopeSummary extract_layer_envelope(uint32_t layer_1based) const;
+    void                 capture_slice_baseline_snapshot();
+    void                 render_caliper_and_diff_overlay(int canvas_width, int canvas_height);
 };
 
 } // namespace GUI

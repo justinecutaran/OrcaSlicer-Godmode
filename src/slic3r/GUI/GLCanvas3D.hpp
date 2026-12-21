@@ -1152,6 +1152,7 @@ public:
     void zoom_to_volumes();
     void zoom_to_selection();
     void zoom_to_gcode();
+    void toggle_preview_caliper_panel() { m_gcode_viewer.toggle_caliper_panel(); }
     //BBS -1 for current plate
     void zoom_to_plate(int plate_idx = -1);
     void select_view(const std::string& direction);

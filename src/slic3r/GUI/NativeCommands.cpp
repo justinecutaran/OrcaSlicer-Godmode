@@ -329,6 +329,17 @@ std::vector<NativeCommand> build_command_catalog()
             SliceAuditDialog::open_inspector(wxGetApp().mainframe, wxGetApp().plater());
             return AppActionRunResult{AppActionRunResult::Level::Success};
         });
+    add_with_icon("preview_caliper_diff", L("Preview Caliper & Layer/Slice Diff"), L("View"), "param_precision",
+        [](const std::string&) {
+            Plater* plater = wxGetApp().plater();
+            if (!plater)
+                return AppActionRunResult{AppActionRunResult::Level::Info, _L("Open Preview first.")};
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D()) {
+                canvas->toggle_preview_caliper_panel();
+                canvas->set_as_dirty();
+            }
+            return AppActionRunResult{AppActionRunResult::Level::Success};
+        });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.

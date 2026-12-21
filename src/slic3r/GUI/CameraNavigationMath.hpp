@@ -184,6 +184,7 @@ struct ToolpathSegment3D
     float    half_width{ 0.2f };
     uint32_t layer_id{ 0 };
     bool     is_travel{ false };
+    uint32_t vertex_idx{ 0 };
 };
 
 // Projects a world-space point into top-left-origin canvas screen pixels
@@ -580,6 +581,79 @@ public:
         }
 
         return found ? std::make_optional(best_pt) : std::nullopt;
+    }
+
+    std::optional<std::pair<Vec3d, ToolpathSegment3D>> pick_segment(
+        const Vec3d&              ray_origin,
+        const Vec3d&              ray_dir_raw,
+        const Vec2d&              screen_pos,
+        const Transform3d&        view_matrix,
+        const Transform3d&        proj_matrix,
+        const std::array<int, 4>& viewport,
+        double                    tolerance_px,
+        const std::array<float, 4>* clip_plane = nullptr) const
+    {
+        if (m_cells.empty() || m_segments.empty())
+            return std::nullopt;
+
+        const double rd_len = ray_dir_raw.norm();
+        if (rd_len <= EPSILON || !ray_origin.allFinite() || !ray_dir_raw.allFinite())
+            return std::nullopt;
+        const Vec3d  ray_d  = ray_dir_raw / rd_len;
+        const double tol_sq = tolerance_px * tolerance_px;
+
+        double b_enter = 0.0, b_exit = 0.0;
+        if (!ray_intersects_aabb(ray_origin, ray_d, m_bounds, 2.0, b_enter, b_exit))
+            return std::nullopt;
+
+        bool              found    = false;
+        double            best_t   = std::numeric_limits<double>::max();
+        double            best_px  = std::numeric_limits<double>::max();
+        Vec3d             best_pt  = Vec3d::Zero();
+        ToolpathSegment3D best_seg;
+
+        for (const Cell& cell : m_cells) {
+            double c_enter = 0.0, c_exit = 0.0;
+            if (!ray_intersects_aabb(ray_origin, ray_d, cell.bbox, 1.0, c_enter, c_exit))
+                continue;
+            if (found && c_enter > best_t + 0.25)
+                continue;
+
+            const uint32_t end_idx = cell.begin + cell.count;
+            for (uint32_t i = cell.begin; i < end_idx; ++i) {
+                const ToolpathSegment3D& seg = m_segments[i];
+                double t_ray = 0.0, s_seg = 0.0;
+                Vec3d  seg_pt;
+                closest_ray_segment(ray_origin, ray_d, seg.p0.cast<double>(), seg.p1.cast<double>(), t_ray, s_seg, seg_pt);
+                if (t_ray <= EPSILON || (found && t_ray > best_t + 0.15))
+                    continue;
+                if (is_clipped_by_plane(seg_pt, clip_plane))
+                    continue;
+
+                Vec2d  proj_px;
+                double ndc_z = 0.0;
+                if (!project_world_to_screen(seg_pt, view_matrix, proj_matrix, viewport, proj_px, ndc_z))
+                    continue;
+
+                const double dx = proj_px.x() - screen_pos.x();
+                const double dy = proj_px.y() - screen_pos.y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 > tol_sq)
+                    continue;
+
+                if (!found || t_ray < best_t - 0.15 || (std::abs(t_ray - best_t) <= 0.15 && d2 < best_px)) {
+                    found    = true;
+                    best_t   = t_ray;
+                    best_px  = d2;
+                    best_pt  = seg_pt;
+                    best_seg = seg;
+                }
+            }
+        }
+
+        if (!found)
+            return std::nullopt;
+        return std::make_pair(best_pt, best_seg);
     }
 
 private:

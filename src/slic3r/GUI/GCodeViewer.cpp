@@ -2532,6 +2532,7 @@ void GCodeViewer::render_overlay(int canvas_width, int canvas_height, int right_
     }
 
     m_sequential_view.render_overlay(!m_no_render_path, legend_height, &m_viewer, m_viewer.get_current_vertex().gcode_id, canvas_width, sequential_view_height(canvas_height), right_margin * m_scale, m_viewer.get_view_type());
+    render_caliper_and_diff_overlay(canvas_width, canvas_height);
 
 #if VGCODE_ENABLE_COG_AND_TOOL_MARKERS
     if (is_legend_shown()) {
@@ -5907,6 +5908,7 @@ std::optional<Vec3d> GCodeViewer::pick_visible_toolpath_point(
                     seg.half_width = extrude_vis ? std::max(0.1f, 0.5f * curr.width) : 0.1f;
                     seg.layer_id   = curr.layer_id;
                     seg.is_travel  = travel_vis;
+                    seg.vertex_idx = static_cast<uint32_t>(i);
                     segs.push_back(seg);
                 }
             }
@@ -5939,6 +5941,281 @@ std::optional<Vec3d> GCodeViewer::pick_visible_toolpath_point(
         camera.get_viewport(),
         tolerance_px,
         has_clip ? &m_clipping_plane : nullptr);
+}
+
+bool GCodeViewer::on_caliper_click(const Vec2d& screen_pos, const Camera& camera, bool reset_pair)
+{
+    // Populate m_pick_cache if stale by probing once
+    if (!pick_visible_toolpath_point(screen_pos, camera, 14.0).has_value())
+        return false;
+
+    Vec3d ray_o, ray_d;
+    CameraUtils::ray_from_screen_pos(camera, screen_pos, ray_o, ray_d);
+    if (!ray_o.allFinite() || !ray_d.allFinite())
+        return false;
+
+    const bool has_clip = (m_clipping_plane[0] != 0.0f || m_clipping_plane[1] != 0.0f || m_clipping_plane[2] != 0.0f);
+    const auto hit = m_pick_cache.grid.pick_segment(
+        ray_o, ray_d, screen_pos, camera.get_view_matrix(), camera.get_projection_matrix(),
+        camera.get_viewport(), 14.0, has_clip ? &m_clipping_plane : nullptr);
+    if (!hit.has_value())
+        return false;
+
+    const Vec3d&             pt  = hit->first;
+    const ToolpathSegment3D& seg = hit->second;
+    if (seg.vertex_idx >= m_viewer.get_vertices_count())
+        return false;
+
+    const libvgcode::PathVertex& vtx = m_viewer.get_vertex_at(seg.vertex_idx);
+    ToolpathProbeSample sample;
+    sample.valid              = true;
+    sample.pos_mm             = pt;
+    sample.seg_start_mm       = seg.p0.cast<double>();
+    sample.seg_end_mm         = seg.p1.cast<double>();
+    sample.width_mm           = vtx.width;
+    sample.height_mm          = vtx.height;
+    sample.mm3_per_mm         = vtx.mm3_per_mm;
+    sample.feedrate_mm_s      = vtx.feedrate;
+    sample.actual_feedrate_mm_s = vtx.actual_feedrate;
+    sample.fan_pct            = vtx.fan_speed;
+    sample.temp_c             = vtx.temperature;
+    sample.pressure_advance   = vtx.pressure_advance;
+    sample.accel_mm_s2        = vtx.acceleration;
+    sample.layer_id           = vtx.layer_id;
+    sample.gcode_id           = vtx.gcode_id;
+    sample.role_id            = static_cast<int>(vtx.role);
+
+    if (reset_pair || !m_probe_a.valid || m_probe_b.valid) {
+        m_probe_a = sample;
+        m_probe_b = ToolpathProbeSample{};
+    } else {
+        m_probe_b = sample;
+    }
+    return true;
+}
+
+LayerEnvelopeSummary GCodeViewer::extract_layer_envelope(uint32_t layer_1based) const
+{
+    LayerEnvelopeSummary env;
+    if (!has_data())
+        return env;
+
+    const size_t total_verts = m_viewer.get_vertices_count();
+    if (total_verts < 2)
+        return env;
+
+    double min_x = 1e9, max_x = -1e9, min_y = 1e9, max_y = -1e9, z_acc = 0.0;
+    int count = 0;
+
+    const libvgcode::PathVertex* prev = &m_viewer.get_vertex_at(0);
+    for (size_t i = 1; i < total_verts; ++i) {
+        const libvgcode::PathVertex& curr = m_viewer.get_vertex_at(i);
+        // Note: libvgcode layer_id is 1-based layer number matching the layer slider!
+        if (curr.layer_id == layer_1based &&
+            curr.is_extrusion() &&
+            curr.role == libvgcode::EGCodeExtrusionRole::ExternalPerimeter &&
+            prev->type == curr.type &&
+            prev->type != libvgcode::EMoveType::Seam &&
+            curr.position != prev->position) {
+            const double hw = 0.5 * std::max(0.0, double(curr.width));
+            min_x = std::min({ min_x, double(prev->position[0]) - hw, double(curr.position[0]) - hw });
+            max_x = std::max({ max_x, double(prev->position[0]) + hw, double(curr.position[0]) + hw });
+            min_y = std::min({ min_y, double(prev->position[1]) - hw, double(curr.position[1]) - hw });
+            max_y = std::max({ max_y, double(prev->position[1]) + hw, double(curr.position[1]) + hw });
+            z_acc += double(curr.position[2]);
+            ++count;
+            if (env.outer_wall_segments.size() < 8000) {
+                env.outer_wall_segments.emplace_back(
+                    Vec3f(prev->position[0], prev->position[1], prev->position[2]),
+                    Vec3f(curr.position[0], curr.position[1], curr.position[2]));
+            }
+        }
+        prev = &curr;
+    }
+
+    if (count > 0) {
+        env.valid         = true;
+        env.min_x         = min_x;
+        env.max_x         = max_x;
+        env.min_y         = min_y;
+        env.max_y         = max_y;
+        env.z_mm          = z_acc / double(count);
+        env.segment_count = count;
+    }
+    return env;
+}
+
+void GCodeViewer::capture_slice_baseline_snapshot()
+{
+    m_snapshot_layers.clear();
+    if (!has_data() || !m_layers_slider)
+        return;
+    const int max_l = std::max(1, m_layers_slider->GetMaxValue());
+    m_snapshot_layers.resize(static_cast<size_t>(max_l) + 1);
+    for (int l = 1; l <= max_l; ++l)
+        m_snapshot_layers[static_cast<size_t>(l)] = extract_layer_envelope(static_cast<uint32_t>(l));
+}
+
+void GCodeViewer::render_caliper_and_diff_overlay(int canvas_width, int canvas_height)
+{
+    if (!has_data())
+        return;
+    (void)canvas_width;
+    (void)canvas_height;
+
+    ImGuiWrapper& imgui = *wxGetApp().imgui();
+    const Camera& camera = wxGetApp().plater()->get_camera();
+    const Transform3d& view_m = camera.get_view_matrix();
+    const Transform3d& proj_m = camera.get_projection_matrix();
+    const std::array<int, 4>& vp = camera.get_viewport();
+
+    // Draw 3D -> 2D screen overlays on BackgroundDrawList before ImGui windows
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    if (bg) {
+        if (m_layer_diff_enabled && m_layers_slider) {
+            const int cur_layer = std::max(1, m_layers_slider->GetHigherValue());
+            const LayerEnvelopeSummary cur_env = extract_layer_envelope(static_cast<uint32_t>(cur_layer));
+            LayerEnvelopeSummary ref_env;
+            if (m_diff_use_snapshot) {
+                if (static_cast<size_t>(cur_layer) < m_snapshot_layers.size())
+                    ref_env = m_snapshot_layers[static_cast<size_t>(cur_layer)];
+            } else {
+                const int max_l = std::max(1, m_layers_slider->GetMaxValue());
+                const int ref_l = std::clamp(m_diff_ref_layer_1based, 1, max_l);
+                ref_env = extract_layer_envelope(static_cast<uint32_t>(ref_l));
+            }
+            if (ref_env.valid) {
+                const double draw_z = cur_env.valid ? cur_env.z_mm : ref_env.z_mm;
+                const ImU32 ghost_col = IM_COL32(56, 189, 248, 215);
+                for (const auto& [s0, s1] : ref_env.outer_wall_segments) {
+                    Vec2d p0_px, p1_px;
+                    double z0 = 0.0, z1 = 0.0;
+                    if (project_world_to_screen(Vec3d(s0.x(), s0.y(), draw_z), view_m, proj_m, vp, p0_px, z0) &&
+                        project_world_to_screen(Vec3d(s1.x(), s1.y(), draw_z), view_m, proj_m, vp, p1_px, z1)) {
+                        bg->AddLine(ImVec2(float(p0_px.x()), float(p0_px.y())),
+                                    ImVec2(float(p1_px.x()), float(p1_px.y())),
+                                    ghost_col, 2.2f * m_scale);
+                    }
+                }
+            }
+        }
+
+        Vec2d scr_a, scr_b;
+        double ndc_a = 0.0, ndc_b = 0.0;
+        const bool vis_a = m_probe_a.valid && project_world_to_screen(m_probe_a.pos_mm, view_m, proj_m, vp, scr_a, ndc_a);
+        const bool vis_b = m_probe_b.valid && project_world_to_screen(m_probe_b.pos_mm, view_m, proj_m, vp, scr_b, ndc_b);
+
+        if (vis_a && vis_b) {
+            bg->AddLine(ImVec2(float(scr_a.x()), float(scr_a.y())),
+                        ImVec2(float(scr_b.x()), float(scr_b.y())),
+                        IM_COL32(250, 204, 21, 240), 2.5f * m_scale);
+        }
+        if (vis_a) {
+            bg->AddCircleFilled(ImVec2(float(scr_a.x()), float(scr_a.y())), 5.5f * m_scale, IM_COL32(56, 189, 248, 255));
+            bg->AddCircle(ImVec2(float(scr_a.x()), float(scr_a.y())), 7.0f * m_scale, IM_COL32(255, 255, 255, 230), 0, 1.8f * m_scale);
+        }
+        if (vis_b) {
+            bg->AddCircleFilled(ImVec2(float(scr_b.x()), float(scr_b.y())), 5.5f * m_scale, IM_COL32(245, 158, 11, 255));
+            bg->AddCircle(ImVec2(float(scr_b.x()), float(scr_b.y())), 7.0f * m_scale, IM_COL32(255, 255, 255, 230), 0, 1.8f * m_scale);
+        }
+    }
+
+    imgui.set_next_window_pos(14.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
+    if (!m_caliper_panel_open) {
+        if (imgui.begin(std::string("PreviewCaliperPill"),
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+            if (ImGui::Button("Caliper & A/B Layer Diff")) {
+                m_caliper_panel_open = true;
+            }
+        }
+        imgui.end();
+        return;
+    }
+
+    if (imgui.begin(std::string("Preview Caliper & Layer/Slice Diff"), &m_caliper_panel_open,
+                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Checkbox("Click Toolpaths to Measure (Point A -> B)", &m_caliper_probe_enabled);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear Pts")) {
+            m_probe_a = ToolpathProbeSample{};
+            m_probe_b = ToolpathProbeSample{};
+        }
+
+        auto render_probe_row = [](const char* tag, const ToolpathProbeSample& s) {
+            if (!s.valid) {
+                ImGui::TextDisabled("%s: (click any visible toolpath in Preview)", tag);
+                return;
+            }
+            ImGui::Text("%s [L%u]: X=%.4f  Y=%.4f  Z=%.3f mm",
+                        tag, s.layer_id, s.pos_mm.x(), s.pos_mm.y(), s.pos_mm.z());
+            ImGui::Text("   W=%.3f H=%.3f | Flow=%.3f mm3/mm (%.2f mm3/s) | Spd=%.1f/%.1f mm/s | Fan=%.0f%% | PA=%.4f",
+                        s.width_mm, s.height_mm, s.mm3_per_mm, s.actual_feedrate_mm_s * s.mm3_per_mm,
+                        s.actual_feedrate_mm_s, s.feedrate_mm_s, s.fan_pct, s.pressure_advance);
+        };
+
+        render_probe_row("Pt A", m_probe_a);
+        render_probe_row("Pt B", m_probe_b);
+
+        if (m_probe_a.valid && m_probe_b.valid) {
+            const WallToWallSpanResult sp = compute_wall_to_wall_span(m_probe_a, m_probe_b);
+            ImGui::Separator();
+            ImGui::Text("dX = %+.4f mm | dY = %+.4f mm | dZ = %+.4f mm", sp.dx_mm, sp.dy_mm, sp.dz_mm);
+            ImGui::Text("Direct XY: Center = %.4f mm | Outer Jaws = %.4f mm | Inner Jaws = %.4f mm",
+                        sp.center_xy_mm, sp.outer_xy_mm, sp.inner_xy_mm);
+            if (sp.has_parallel_perp) {
+                ImGui::TextColored(ImVec4(0.22f, 0.74f, 0.97f, 1.0f),
+                                   "Parallel-Wall Perp: Center = %.4f mm | Outer = %.4f mm | Inner = %.4f mm",
+                                   sp.perp_center_mm, sp.perp_outer_mm, sp.perp_inner_mm);
+            }
+        }
+
+        ImGui::Separator();
+        ImGui::Checkbox("Enable A/B Outer-Wall Diff Overlay (Cyan Ghost)", &m_layer_diff_enabled);
+        if (m_layer_diff_enabled && m_layers_slider) {
+            const int max_l = std::max(1, m_layers_slider->GetMaxValue());
+            const int cur_l = std::max(1, m_layers_slider->GetHigherValue());
+            ImGui::Checkbox("Compare vs Saved Baseline Slice Snapshot", &m_diff_use_snapshot);
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Snapshot Current Slice")) {
+                capture_slice_baseline_snapshot();
+                m_diff_use_snapshot = true;
+            }
+            if (!m_diff_use_snapshot) {
+                m_diff_ref_layer_1based = std::clamp(m_diff_ref_layer_1based, 1, max_l);
+                ImGui::SetNextItemWidth(120.0f * m_scale);
+                ImGui::SliderInt("Ref Layer A", &m_diff_ref_layer_1based, 1, max_l);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("L-1"))
+                    m_diff_ref_layer_1based = std::max(1, cur_l - 1);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("L1"))
+                    m_diff_ref_layer_1based = 1;
+            }
+
+            const LayerEnvelopeSummary cur_env = extract_layer_envelope(static_cast<uint32_t>(cur_l));
+            LayerEnvelopeSummary ref_env;
+            if (m_diff_use_snapshot) {
+                if (static_cast<size_t>(cur_l) < m_snapshot_layers.size())
+                    ref_env = m_snapshot_layers[static_cast<size_t>(cur_l)];
+            } else {
+                ref_env = extract_layer_envelope(static_cast<uint32_t>(std::clamp(m_diff_ref_layer_1based, 1, max_l)));
+            }
+
+            const LayerABDiffMetrics diff = compute_layer_ab_diff(ref_env, cur_env);
+            if (diff.valid) {
+                ImGui::Text("Active L%d Outer Span: X = %.4f mm, Y = %.4f mm",
+                            cur_l, cur_env.span_x(), cur_env.span_y());
+                ImGui::TextColored(ImVec4(0.34f, 0.89f, 0.55f, 1.0f),
+                                   "Delta (Active - Ref): dSpanX = %+.4f mm | dSpanY = %+.4f mm (X edges %+.4f / %+.4f)",
+                                   diff.delta_span_x_mm, diff.delta_span_y_mm, diff.delta_min_x_mm, diff.delta_max_x_mm);
+            } else {
+                ImGui::TextDisabled(m_diff_use_snapshot && m_snapshot_layers.empty()
+                    ? "Click 'Snapshot Current Slice' first, then re-slice to compare!"
+                    : "No outer-wall extrusions on selected comparison layer(s).");
+            }
+        }
+    }
+    imgui.end();
 }
 
 } // namespace GUI

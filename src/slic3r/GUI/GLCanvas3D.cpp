@@ -5671,6 +5671,11 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
                 }
             }
         }
+        else if (evt.LeftUp() && !m_mouse.ignore_left_up && !m_mouse.dragging &&
+                 m_canvas_type == ECanvasType::CanvasPreview && m_gcode_viewer.is_caliper_probe_active()) {
+            if (m_gcode_viewer.on_caliper_click(m_mouse.position, wxGetApp().plater()->get_camera(), evt.ShiftDown()))
+                m_dirty = true;
+        }
         else if (evt.LeftUp() && !m_mouse.ignore_left_up && !m_mouse.dragging && m_picking_enabled && m_hover_volume_idxs.empty() &&
                  (m_canvas_type == CanvasView3D) && !is_layers_editing_enabled() && !evt.ShiftDown() &&
                  (!any_gizmo_active || !evt.CmdDown())) {

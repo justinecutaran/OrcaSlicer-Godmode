@@ -83,6 +83,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   47. [Built-In Mid-Print Recovery Generator (Resume From Layer / Z)](#47-built-in-mid-print-recovery-generator-resume-from-layer--z)
   48. [Bedslinger Z-Height Dynamics Taper (Automatic Height-Based Accel & Speed Ramp)](#48-bedslinger-z-height-dynamics-taper-automatic-height-based-accel--speed-ramp)
   49. [Effective Slice Audit & Stacked-Compensation Inspector](#49-effective-slice-audit--stacked-compensation-inspector)
+  50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff)
 
 ---
 
@@ -981,6 +982,19 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 #### How to use
 - Open **Calibration → Effective Slice Audit & Compensation Inspector** (or run **`Effective Slice Audit & Compensation Inspector`** from **SpeedDial**).
 - Inspect the live **Dimensional & Skew Stack**, **Total Z-Offset Stack**, **Per-Object Effective Slice Table**, and automatic conflict warnings (including 1-click removal of conflicting legacy `post_process` scripts).
+
+---
+
+### 50. Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff
+
+**Problem solved:** Verifying subtle slicing deltas (such as Layer 1 vs. Layer 2 elephant-foot inset, contour/hole shifts, or before/after setting tweaks) previously required opening raw `.gcode` files in a text editor.
+
+#### Capabilities in 3D Preview
+1. Click the **`Caliper & A/B Layer Diff`** pill in the top-left corner of **Preview** (or launch via **SpeedDial**).
+2. Enable **`Click Toolpaths to Measure (Point A -> B)`** and click any two toolpath walls:
+   - Reads exact `X / Y / Z`, line width, height, flow (`mm³/mm` & `mm³/s`), actual/target speed, fan `%`, and `PA`.
+   - Reports **Center-to-Center**, **Outer Jaws**, **Inner Jaws**, and **Parallel-Wall Perpendicular Span** (`0.0001 mm` resolution).
+3. Enable **`A/B Outer-Wall Diff Overlay`** to superimpose a translucent Cyan ghost of **Reference Layer `A`** (e.g. `L1` or `L-1`) — or click **`Snapshot Current Slice`**, tweak any setting, and re-slice to inspect exact `dSpanX / dSpanY` micron changes right on the model.
 
 ## Credits & License Summary
 
