@@ -981,6 +981,23 @@ Eliminates corner-heavy layer-time overshoot and upper-stem sheen/scarf-seam ste
 
 ---
 
+## 53. Visual Preset Diff, Auto-Snapshots & Per-Key Rollback (`PresetHistory`, `PresetHistoryDialog`)
+
+Automatically tracks timestamped revision history for every User Process, Filament, and Printer preset and provides 1-click cherry-pick per-key rollback:
+- **Entry points:**
+  - `Calibration → Preset Diff, Auto-Snapshots & Rollback`
+  - SpeedDial action `preset_history_diff` (`Preset Diff, Auto-Snapshots & Per-Key Rollback`)
+- **Zero-Config Auto-Snapshots (`Preset::save`, `PresetHistory.{hpp,cpp}`):**
+  - Captures deduplicated timestamped `.preset.json` + `.meta.json` snapshots under `<data_dir>/preset_history/<type>/<preset>/` (up to `50` per preset) on every User preset save — including automated Calibration Studio writes — plus automatic `"Initial baseline before edit"` capture when first modifying an existing User preset.
+  - Supports manual named checkpoints (`+ Save`) directly from the timeline sidebar.
+- **4-Way Visual Diff & Undo-Safe Rollback (`PresetHistoryDialog.{hpp,cpp}`, `resources/web/dialog/PresetHistory/index.html`):**
+  - Compares live edited Process / Filament / Printer presets against **Past Auto-Snapshots**, **Saved Disk State (Unsaved Diff)**, **Parent / System Preset**, or **Another Preset**, displaying category, setting label, config key, active value, reference value, and parent default.
+  - Supports 1-click per-row **`Revert`**, multi-select **`Revert Selected`**, and **`Full Rollback to Reference`** (which automatically records a `"Pre-rollback safety backup"` snapshot first).
+- Key files: `src/libslic3r/PresetHistory.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/slic3r/GUI/PresetHistoryDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/PresetHistory/index.html`, `docs/HLSD/preset-history.md`.
+- Tests: `tests/fff_print/test_preset_history.cpp` (`[PresetHistory]`).
+
+---
+
 ## Verified Fixes
 
 - **Multi-Region Elephant's Foot & XY Contour/Hole Compensation Consistency (`PrintObjectSlice.cpp`, `Fill.cpp`, `PrintObject.cpp`, `test_printobject.cpp`):** Fixed three bugs in the multi-region (`m_regions.size() > 1`, e.g. assemblies and objects with modifiers) `make_slices` path when `elefant_foot_compensation` is combined with `xy_contour_compensation` and `xy_hole_compensation`: (1) corrected inverted solid-growth vs. solid-shrink hole sign (`xy_hole_compensation < 0` shrinks holes -> grows solid into holes, while `> 0` enlarges holes -> shrinks solid around holes) while preserving internal modifier region boundaries; (2) replaced the `apply_elfoot`-only `1.5 * slice_closing_radius` merge with `SCALED_EPSILON` across all layers so Layer 1 no longer fuses nearby separate islands into a single connected outline while Layers 2+ stay split; and (3) applied solid-shrinking XY compensation *before* saving `lslices_elfoot_uncompensated` so `layer 0`'s `lslices` matches `layer 1+` and never triggers false overhang / bottom-shell propagation across Layers 2–4. Also added `elefant_foot_compensation_height` support to `elefant_foot_layers_density` in `Fill.cpp` and `prints_dense()`.

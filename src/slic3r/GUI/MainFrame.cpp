@@ -29,6 +29,7 @@
 #include "slic3r/GUI/BoltBearingStudioDialog.hpp"
 #include "slic3r/GUI/MidPrintRecoveryDialog.hpp"
 #include "slic3r/GUI/SliceAuditDialog.hpp"
+#include "slic3r/GUI/PresetHistoryDialog.hpp"
 #include "slic3r/GUI/CalibZOffsetDialog.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -3784,6 +3785,11 @@ void MainFrame::init_menubar_as_editor()
         _L("Inspect combined Printer/Filament/Process/post_process X/Y/Z scale factors, stacked Z-offsets, per-object overrides, and conflict warnings"),
         [this](wxCommandEvent&) { SliceAuditDialog::open_inspector((wxWindow*)this, m_plater); }, "", nullptr,
         []() { return true; }, this);
+
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Preset Diff, Auto-Snapshots && Rollback"),
+        _L("Compare any Process, Filament, or Printer preset against past snapshots, parent defaults, or another preset with per-key rollback"),
+        [this](wxCommandEvent&) { PresetHistoryDialog::open_studio((wxWindow*)this, m_plater); }, "", nullptr,
+        []() { return true; }, this);
     m_topbar->GetCalibMenu()->AppendSeparator();
 
     // help
@@ -3930,6 +3936,11 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("Effective Slice Audit && Compensation Inspector"),
         _L("Inspect combined Printer/Filament/Process/post_process X/Y/Z scale factors, stacked Z-offsets, per-object overrides, and conflict warnings"),
         [this](wxCommandEvent&) { SliceAuditDialog::open_inspector((wxWindow*)this, m_plater); }, "", nullptr,
+        []() { return true; }, this);
+
+    append_menu_item(calib_menu, wxID_ANY, _L("Preset Diff, Auto-Snapshots && Rollback"),
+        _L("Compare any Process, Filament, or Printer preset against past snapshots, parent defaults, or another preset with per-key rollback"),
+        [this](wxCommandEvent&) { PresetHistoryDialog::open_studio((wxWindow*)this, m_plater); }, "", nullptr,
         []() { return true; }, this);
     calib_menu->AppendSeparator();
 

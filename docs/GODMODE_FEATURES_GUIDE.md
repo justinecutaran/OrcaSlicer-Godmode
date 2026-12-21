@@ -86,6 +86,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff)
   51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
   52. [Kinematic (Acceleration-Aware) CoolingBuffer & Off-Part Layer-Time Cooling Dwell](#52-kinematic-acceleration-aware-coolingbuffer--off-part-layer-time-cooling-dwell)
+  53. [Visual Preset Diff, Auto-Snapshots & Per-Key Rollback](#53-visual-preset-diff-auto-snapshots--per-key-rollback)
 
 ---
 
@@ -1027,6 +1028,19 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 | **Max off-part cooling dwell** | `cooling_dwell_max_seconds` | `15 s` | Caps maximum off-part `G4` dwell duration per layer. |
 
 *(Full design doc: [`docs/HLSD/kinematic-cooling.md`](HLSD/kinematic-cooling.md))*
+
+---
+
+### 53. Visual Preset Diff, Auto-Snapshots & Per-Key Rollback
+
+**Problem solved:** After multiple rounds of calibration and manual tweaks across Process, Filament, and Printer presets, there was previously no built-in way to see what changed since a known-good print or roll back individual keys without losing newer calibrations.
+
+#### How to use (`Calibration → Preset Diff, Auto-Snapshots & Rollback` or SpeedDial)
+1. Switch between **Process**, **Filament**, and **Printer** tabs at the top — deduplicated timestamped snapshots are recorded automatically every time any User preset is saved (or click **`+ Save`** in the Snapshot Timeline to create a named checkpoint).
+2. Choose **Compare Against**: **Past Auto-Snapshot**, **Saved Disk State (Unsaved Diff)**, **Parent / System Preset**, or **Another Preset**.
+3. Click **`Revert`** beside any individual key, select multiple rows for **`Revert Selected`**, or click **`Full Rollback to Reference`** (which automatically saves a `"Pre-rollback safety backup"` snapshot first), then click **`Save Active Preset`**.
+
+*(Full design doc: [`docs/HLSD/preset-history.md`](HLSD/preset-history.md))*
 
 ## Credits & License Summary
 

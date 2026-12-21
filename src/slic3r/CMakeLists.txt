@@ -147,6 +147,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/MidPrintRecoveryDialog.hpp
     GUI/SliceAuditDialog.cpp
     GUI/SliceAuditDialog.hpp
+    GUI/PresetHistoryDialog.cpp
+    GUI/PresetHistoryDialog.hpp
     GUI/BedTypeProfilesDialog.cpp
     GUI/BedTypeProfilesDialog.hpp
     GUI/CalibZOffsetDialog.cpp

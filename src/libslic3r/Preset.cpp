@@ -28,6 +28,7 @@
 
 #include "Config.hpp"
 #include "Exception.hpp"
+#include "PresetHistory.hpp"
 #include "Preset.hpp"
 #include "PresetBundle.hpp"
 #include "AppConfig.hpp"
@@ -858,10 +859,29 @@ bool Preset::save(DynamicPrintConfig* parent_config)
 
     InstanceLock instance_lock(user_presets_lock_path());
     boost::filesystem::create_directories(fs::path(this->file).parent_path());
+
+    // FEAT-9: Capture initial baseline (if overwriting an existing User preset with no prior history)
+    // and auto-snapshot the newly saved User preset JSON.
+    if (this->is_user() && !data_dir().empty()) {
+        boost::system::error_code hist_ec;
+        if (fs::exists(fs::path(this->file), hist_ec) && list_preset_snapshots(this->type, this->name).empty()) {
+            boost::nowide::ifstream prev_ifs(this->file, std::ios::in | std::ios::binary);
+            if (prev_ifs.is_open()) {
+                std::ostringstream prev_ss;
+                prev_ss << prev_ifs.rdbuf();
+                record_preset_snapshot_from_json(this->type, this->name, this->inherits(), prev_ss.str(), "Initial baseline before edit");
+            }
+        }
+    }
+
     if (const std::error_code ec = write_file_atomically(this->file, json.str())) {
         // No .info either: one without its preset reads as a cloud deletion request.
         BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": failed to save " << this->file << ": " << ec.message();
         return false;
+    }
+
+    if (this->is_user() && !data_dir().empty()) {
+        record_preset_snapshot_from_json(this->type, this->name, this->inherits(), json.str(), "Auto-snapshot on save");
     }
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << " save config for: " << this->name << " and filament_id: " << filament_id << " and base_id: " << this->base_id;
 

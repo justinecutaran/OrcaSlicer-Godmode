@@ -22,6 +22,7 @@
 #include "StartSequenceStudioDialog.hpp"
 #include "MidPrintRecoveryDialog.hpp"
 #include "SliceAuditDialog.hpp"
+#include "PresetHistoryDialog.hpp"
 #include "Tab.hpp"
 #include "DeviceCore/DevManager.h"
 
@@ -327,6 +328,11 @@ std::vector<NativeCommand> build_command_catalog()
     add_with_icon("slice_audit_inspector", L("Effective Slice Audit & Compensation Inspector"), L("Calibration"), "param_information",
         [](const std::string&) {
             SliceAuditDialog::open_inspector(wxGetApp().mainframe, wxGetApp().plater());
+            return AppActionRunResult{AppActionRunResult::Level::Success};
+        });
+    add_with_icon("preset_history_diff", L("Preset Diff, Auto-Snapshots & Per-Key Rollback"), L("Calibration"), "param_others",
+        [](const std::string&) {
+            PresetHistoryDialog::open_studio(wxGetApp().mainframe, wxGetApp().plater());
             return AppActionRunResult{AppActionRunResult::Level::Success};
         });
     add_with_icon("preview_caliper_diff", L("Preview Caliper & Layer/Slice Diff"), L("View"), "param_precision",

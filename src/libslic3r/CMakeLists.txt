@@ -124,6 +124,8 @@ set(lisbslic3r_sources
     InterlockingToolpaths.cpp
     ShrinkageAudit.hpp
     ShrinkageAudit.cpp
+    PresetHistory.hpp
+    PresetHistory.cpp
     SmallHoleCompensation.hpp
     SmallHoleCompensation.cpp
     HullLineMitigation.hpp
