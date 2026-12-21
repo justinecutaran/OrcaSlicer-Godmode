@@ -84,6 +84,8 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   48. [Bedslinger Z-Height Dynamics Taper (Automatic Height-Based Accel & Speed Ramp)](#48-bedslinger-z-height-dynamics-taper-automatic-height-based-accel--speed-ramp)
   49. [Effective Slice Audit & Stacked-Compensation Inspector](#49-effective-slice-audit--stacked-compensation-inspector)
   50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff)
+  51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
+  51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
 
 ---
 
@@ -995,6 +997,22 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
    - Reads exact `X / Y / Z`, line width, height, flow (`mm³/mm` & `mm³/s`), actual/target speed, fan `%`, and `PA`.
    - Reports **Center-to-Center**, **Outer Jaws**, **Inner Jaws**, and **Parallel-Wall Perpendicular Span** (`0.0001 mm` resolution).
 3. Enable **`A/B Outer-Wall Diff Overlay`** to superimpose a translucent Cyan ghost of **Reference Layer `A`** (e.g. `L1` or `L-1`) — or click **`Snapshot Current Slice`**, tweak any setting, and re-slice to inspect exact `dSpanX / dSpanY` micron changes right on the model.
+
+---
+
+### 51. Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation
+
+**Problem solved:** Abrupt solid-floor-to-thin-wall transitions create visible horizontal shrink/bulge steps ("Benchy hull line") and brittle cold-weld Z-adhesion planes on PET-CF and PLA.
+
+| Setting (`Quality → Precision`) | Config Key | Default | Notes |
+|---|---|---|---|
+| **Enable hull-line & cold-weld mitigation** | `enable_hull_line_mitigation` | `false` | Master switch (Global / Plate / Per-Object). |
+| **Hull-line area drop threshold** | `hull_line_area_drop_pct` | `30%` | Minimum single-layer solid area drop that triggers mitigation. |
+| **Hull-line transition layers** | `hull_line_transition_layers` | `4` | Raised-cosine smoothing band spanning below and above the step. |
+| **Hull-line floor XY micro-offset** | `hull_line_xy_compensation_mm` | `0.00 mm` | Optional micro-tapered outer-contour offset on floor layers (`-` insets bulge, `+` expands shrink). |
+| **Outer wall speed blend & Cold-weld fan cap** | `hull_line_outer_wall_speed_cap_pct`, `hull_line_fan_cap_pct` | `70%` / `65%` | Smooths wall sheen and caps cooling fan so thin walls bond strongly onto the cooled floor. |
+
+*(Full design doc: [`docs/HLSD/hull-line-mitigation.md`](HLSD/hull-line-mitigation.md))*
 
 ## Credits & License Summary
 

@@ -18,6 +18,7 @@
 #include "ClipperUtils.hpp"
 #include "ElephantFootCompensation.hpp"
 #include "SmallHoleCompensation.hpp"
+#include "HullLineMitigation.hpp"
 #include "ExPolygon.hpp"
 #include "Exception.hpp"
 #include "Flow.hpp"
@@ -1700,6 +1701,41 @@ void PrintObject::slice_volumes()
                 m_layers[i]->lslices = std::move(lslices_sorted);
             }
 		}
+
+        // FEAT-7: Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation
+        if (m_config.enable_hull_line_mitigation.value && m_layers.size() >= 3) {
+            const size_t n_layers = m_layers.size();
+            const double s_mm = unscale<double>(1);
+            std::vector<double> layer_areas_mm2(n_layers, 0.0);
+            for (size_t i = 0; i < n_layers; ++i) {
+                double a_s2 = 0.0;
+                for (const ExPolygon &ex : m_layers[i]->lslices)
+                    a_s2 += ex.area();
+                layer_areas_mm2[i] = std::max(0.0, a_s2 * s_mm * s_mm);
+            }
+
+            const HullLineTransitionBand band = compute_hull_line_transitions(
+                layer_areas_mm2,
+                m_config.hull_line_area_drop_pct.value,
+                m_config.hull_line_transition_layers.value);
+
+            const double xy_micro_mm = m_config.hull_line_xy_compensation_mm.value;
+            for (size_t lid = 0; lid < n_layers; ++lid) {
+                const double f = band.layer_factor[lid];
+                m_layers[lid]->hull_line_factor = static_cast<float>(f);
+                if (f > 1e-4 && band.is_floor_side[lid] && std::abs(xy_micro_mm) > EPSILON) {
+                    const float delta_s = scaled<float>(xy_micro_mm * f);
+                    for (LayerRegion *layerm : m_layers[lid]->m_regions) {
+                        if (layerm->slices.empty())
+                            continue;
+                        ExPolygons cur = to_expolygons(std::move(layerm->slices.surfaces));
+                        cur = _shrink_contour_holes(delta_s, 0.0, cur);
+                        layerm->slices.set(std::move(cur), stInternal);
+                    }
+                    // Keep m_layers[lid]->lslices un-offset so upper layers do not detect false top/bottom slivers.
+                }
+            }
+        }
 
         // Ironing Elephant's Foot Compensation: shrinks outer walls / enlarges internal holes on ironed top layer(s)
         // (and optional tapered layers directly below them) without touching continuing walls or lower layers.

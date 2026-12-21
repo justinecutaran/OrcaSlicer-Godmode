@@ -10577,6 +10577,66 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(40));
 
+    def = this->add("enable_hull_line_mitigation", coBool);
+    def->label = L("Enable hull-line & cold-weld mitigation");
+    def->category = L("Quality");
+    def->tooltip = L("Automatically detects abrupt solid-floor-to-thin-wall cross-section drops and smoothly blends outer-wall speed, part-cooling fan, and an optional micro-tapered XY contour offset across the transition layers.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("hull_line_area_drop_pct", coPercent);
+    def->label = L("Hull-line area drop threshold");
+    def->category = L("Quality");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Minimum single-step percentage drop in sliced solid cross-sectional area (for example when an internal floor transitions to hollow walls) required to trigger transition smoothing.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 90;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(30));
+
+    def = this->add("hull_line_transition_layers", coInt);
+    def->label = L("Hull-line transition layers");
+    def->category = L("Quality");
+    def->tooltip = L("Total number of layers spanning below and above the floor-to-wall step over which speed, fan, and micro-XY compensation taper smoothly.");
+    def->sidetext = L("layers");
+    def->min = 2;
+    def->max = 12;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(4));
+
+    def = this->add("hull_line_xy_compensation_mm", coFloat);
+    def->label = L("Hull-line floor XY micro-offset");
+    def->category = L("Quality");
+    def->tooltip = L("Optional micro-tapered outer-contour offset applied on the solid floor side of the transition (negative insets outward bulge, positive counteracts inward floor shrinkage, 0 disables geometry offset).");
+    def->sidetext = L("mm");
+    def->min = -0.5;
+    def->max = 0.5;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("hull_line_outer_wall_speed_cap_pct", coPercent);
+    def->label = L("Hull-line outer wall speed blend");
+    def->category = L("Quality");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Target outer-wall speed percentage at the peak of the floor-to-wall transition to eliminate wall sheen and corner-pressure steps.");
+    def->sidetext = "%";
+    def->min = 20;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(70));
+
+    def = this->add("hull_line_fan_cap_pct", coPercent);
+    def->label = L("Hull-line cold-weld fan cap");
+    def->category = L("Quality");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Maximum part-cooling fan percentage across the floor-to-wall transition so thin walls bond strongly onto a cooled solid floor without Z delamination.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(65));
+
     def = this->add("hole_to_polyhole", coBool);
     def->label = L("Convert holes to polyholes");
     def->category = L("Quality");

@@ -3112,6 +3112,12 @@ void TabPrint::build()
         optgroup->append_single_option_line("small_hole_compensation_boost", "quality_settings_precision#x-y-compensation");
         optgroup->append_single_option_line("small_hole_min_diameter", "quality_settings_precision#x-y-compensation");
         optgroup->append_single_option_line("small_hole_max_diameter", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("enable_hull_line_mitigation", "quality_settings_precision");
+        optgroup->append_single_option_line("hull_line_area_drop_pct", "quality_settings_precision");
+        optgroup->append_single_option_line("hull_line_transition_layers", "quality_settings_precision");
+        optgroup->append_single_option_line("hull_line_xy_compensation_mm", "quality_settings_precision");
+        optgroup->append_single_option_line("hull_line_outer_wall_speed_cap_pct", "quality_settings_precision");
+        optgroup->append_single_option_line("hull_line_fan_cap_pct", "quality_settings_precision");
         optgroup->append_single_option_line("elefant_foot_compensation", "quality_settings_precision#elephant-foot-compensation");
         optgroup->append_single_option_line("elefant_foot_layers_density", "quality_settings_precision#elephant-foot-compensation-density");
         optgroup->append_single_option_line("elefant_foot_compensation_layers", "quality_settings_precision#elephant-foot-compensation");

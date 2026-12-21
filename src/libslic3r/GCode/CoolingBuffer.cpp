@@ -1,6 +1,12 @@
 #include "../GCode.hpp"
 #include "../LocalesUtils.hpp"
 #include "libslic3r/Extruder.hpp"
+#include "libslic3r/HullLineMitigation.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/HullLineMitigation.hpp"
+#include "libslic3r/Layer.hpp"
+#include "libslic3r/Print.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Circle.hpp"
@@ -900,6 +906,15 @@ std::string CoolingBuffer::apply_layer_cooldown(
             ironing_fan_control = ironing_fan_speed >= 0;
             bridge_tier_fan_control = true;
 #undef EXTRUDER_CONFIG
+            if (const Layer *hl_layer = m_gcodegen.layer();
+                hl_layer && hl_layer->object() && hl_layer->hull_line_factor > 1e-4f &&
+                hl_layer->object()->config().enable_hull_line_mitigation.value) {
+                const float hl_cap = static_cast<float>(hull_line_max_fan_pct(
+                    hl_layer->hull_line_factor,
+                    hl_layer->object()->config().hull_line_fan_cap_pct.value,
+                    fan_speed_new));
+                fan_speed_new = std::min(fan_speed_new, hl_cap);
+            }
             
         } else {
             overhang_fan_control = false;

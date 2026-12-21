@@ -63,6 +63,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 48. [Bedslinger Z-Height Dynamics Taper (`enable_z_height_dynamics`, `ZDynamicsTaper`)](#48-bedslinger-z-height-dynamics-taper-enable_z_height_dynamics-zdynamicstaper)
 49. [Effective Slice Audit & Stacked-Compensation Inspector (`SliceAuditDialog`, `compute_effective_slice_audit`)](#49-effective-slice-audit--stacked-compensation-inspector-sliceauditdialog-compute_effective_slice_audit)
 50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff Overlay (`GCodeViewer`, `PreviewCaliperMath`)](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff-overlay-gcodeviewer-previewcalipermath)
+51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation (`enable_hull_line_mitigation`, `HullLineMitigation`)](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation-enable_hull_line_mitigation-hulllinemitigation)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -950,6 +951,21 @@ Eliminates manual raw `.gcode` coordinate inspection when verifying elephant-foo
   - Projects a translucent **Cyan Ghost Outer-Wall Overlay** onto the active Preview layer comparing either **Active Layer `L` vs. Reference Layer `A`** (e.g. `L1` / `L-1` to verify elephant-foot steps) OR **Modified Slice vs. Saved Baseline Slice Snapshot** (`Snapshot Current Slice`) with live `dSpanX / dSpanY` and edge-by-edge micron deltas.
 - Key files: `src/libslic3r/GCode/PreviewCaliperMath.{hpp,cpp}`, `src/slic3r/GUI/CameraNavigationMath.hpp`, `src/slic3r/GUI/GCodeViewer.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.{hpp,cpp}`, `src/slic3r/GUI/NativeCommands.cpp`.
 - Tests: `tests/fff_print/test_preview_caliper.cpp` (`[PreviewCaliper]`).
+
+---
+
+## 51. Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation (`enable_hull_line_mitigation`, `HullLineMitigation`)
+
+Automatically detects abrupt solid-floor-to-thin-wall cross-section drops (enclosure decks, Benchy hull lines, stepped bosses) and smooths XY contour offset, outer-wall speed, and part-cooling fan across the transition band to eliminate horizontal shrink steps and Z cold-weld weak planes (100% inert when disabled):
+- **Settings (`Quality → Precision`, `PrintObjectConfig` — Global / Plate / Per-Object, `comAdvanced`):**
+  - `Enable hull-line & cold-weld mitigation` (`enable_hull_line_mitigation`, `coBool`, default `false`).
+  - `Hull-line area drop threshold` (`hull_line_area_drop_pct`, `coPercent`, default `30%`).
+  - `Hull-line transition layers` (`hull_line_transition_layers`, `coInt`, default `4` layers).
+  - `Hull-line floor XY micro-offset` (`hull_line_xy_compensation_mm`, `coFloat`, default `0.0 mm`, range `-0.5..+0.5 mm`).
+  - `Hull-line outer wall speed blend` (`hull_line_outer_wall_speed_cap_pct`, `coPercent`, default `70%`).
+  - `Hull-line cold-weld fan cap` (`hull_line_fan_cap_pct`, `coPercent`, default `65%`).
+- Key files: `src/libslic3r/HullLineMitigation.{hpp,cpp}`, `src/libslic3r/Layer.hpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/libslic3r/GCode.cpp`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/hull-line-mitigation.md`.
+- Tests: `tests/fff_print/test_hull_line_mitigation.cpp` (`[HullLineMitigation]`).
 
 ---
 

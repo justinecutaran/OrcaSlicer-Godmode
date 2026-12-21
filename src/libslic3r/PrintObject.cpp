@@ -1602,6 +1602,10 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "small_hole_compensation_boost"
             || opt_key == "small_hole_min_diameter"
             || opt_key == "small_hole_max_diameter"
+            || opt_key == "enable_hull_line_mitigation"
+            || opt_key == "hull_line_area_drop_pct"
+            || opt_key == "hull_line_transition_layers"
+            || opt_key == "hull_line_xy_compensation_mm"
             || opt_key == "use_annealed_shrinkage"
             //BBS: [Arthur] the following params affect bottomBridge surface type detection
             || opt_key == "support_type"

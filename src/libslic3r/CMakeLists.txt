@@ -126,6 +126,8 @@ set(lisbslic3r_sources
     ShrinkageAudit.cpp
     SmallHoleCompensation.hpp
     SmallHoleCompensation.cpp
+    HullLineMitigation.hpp
+    HullLineMitigation.cpp
     CustomGCode.cpp
     CustomGCode.hpp
     CutUtils.cpp

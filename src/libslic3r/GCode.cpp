@@ -58,6 +58,7 @@
 #include "Time.hpp"
 #include "GCode/ExtrusionProcessor.hpp"
 #include "GCode/ZDynamicsTaper.hpp"
+#include "HullLineMitigation.hpp"
 #include <Eigen/Geometry>
 #include <Shiny/ShinyMacros.h>
 #include <algorithm>
@@ -11169,6 +11170,10 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 const ZDynamicsMultipliers zdyn = evaluate_layer_z_dynamics(m_layer);
                 if (zdyn.active && speed > 0.0)
                     speed = std::max(10.0, speed * zdyn.outer_wall_speed_mult);
+                if (m_layer && m_layer->object() && m_layer->hull_line_factor > 1e-4f && speed > 0.0) {
+                    speed = std::max(10.0, speed * hull_line_outer_wall_speed_multiplier(
+                        m_layer->hull_line_factor, m_layer->object()->config().hull_line_outer_wall_speed_cap_pct.value));
+                }
             }
             if (sloped) {
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(speed));

@@ -1083,6 +1083,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
                            "z_dynamics_min_accel_pct", "z_dynamics_min_outer_wall_speed_pct", "z_dynamics_min_travel_accel_pct" })
         toggle_line(k, have_z_dyn, -1, z_dyn_reason);
 
+    const bool have_hull_mit = config->opt_bool("enable_hull_line_mitigation");
+    const wxString hull_reason = _L("Enable hull-line & cold-weld mitigation to edit this setting.");
+    for (const char *k : { "hull_line_area_drop_pct", "hull_line_transition_layers", "hull_line_xy_compensation_mm",
+                           "hull_line_outer_wall_speed_cap_pct", "hull_line_fan_cap_pct" })
+        toggle_line(k, have_hull_mit, -1, hull_reason);
+
     bool have_raft = config->opt_int("raft_layers") > 0 && !is_belt_printer;
     if (is_belt_printer)
         toggle_field("raft_layers", false, -1, _L("Rafts are unavailable for belt printers."));

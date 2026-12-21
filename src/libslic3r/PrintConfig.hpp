@@ -1505,6 +1505,12 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionPercent,             z_dynamics_min_accel_pct))
     ((ConfigOptionPercent,             z_dynamics_min_outer_wall_speed_pct))
     ((ConfigOptionPercent,             z_dynamics_min_travel_accel_pct))
+    ((ConfigOptionBool,                enable_hull_line_mitigation))
+    ((ConfigOptionPercent,             hull_line_area_drop_pct))
+    ((ConfigOptionInt,                 hull_line_transition_layers))
+    ((ConfigOptionFloat,               hull_line_xy_compensation_mm))
+    ((ConfigOptionPercent,             hull_line_outer_wall_speed_cap_pct))
+    ((ConfigOptionPercent,             hull_line_fan_cap_pct))
     ((ConfigOptionBool,                use_annealed_shrinkage))
     ((ConfigOptionBool,                flush_into_objects))
     // BBS
