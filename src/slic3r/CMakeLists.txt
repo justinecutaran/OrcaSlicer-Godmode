@@ -145,6 +145,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/BoltBearingStudioDialog.hpp
     GUI/MidPrintRecoveryDialog.cpp
     GUI/MidPrintRecoveryDialog.hpp
+    GUI/SliceAuditDialog.cpp
+    GUI/SliceAuditDialog.hpp
     GUI/BedTypeProfilesDialog.cpp
     GUI/BedTypeProfilesDialog.hpp
     GUI/CalibZOffsetDialog.cpp

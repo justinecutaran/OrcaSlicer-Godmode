@@ -61,6 +61,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio (`enable_small_hole_compensation`, `BoltBearingStudioDialog`)](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio-enable_small_hole_compensation-boltbearingstudiodialog)
 47. [Built-In Mid-Print Recovery Generator (`MidPrintRecovery`, `MidPrintRecoveryDialog`)](#47-built-in-mid-print-recovery-generator-midprintrecovery-midprintrecoverydialog)
 48. [Bedslinger Z-Height Dynamics Taper (`enable_z_height_dynamics`, `ZDynamicsTaper`)](#48-bedslinger-z-height-dynamics-taper-enable_z_height_dynamics-zdynamicstaper)
+49. [Effective Slice Audit & Stacked-Compensation Inspector (`SliceAuditDialog`, `compute_effective_slice_audit`)](#49-effective-slice-audit--stacked-compensation-inspector-sliceauditdialog-compute_effective_slice_audit)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -915,6 +916,22 @@ Eliminates tall-part Y-axis wobble, upper-layer ringing, and bed detachment on b
   - Applies a \(C^1\)-continuous smoothstep curve \(u^2(3-2u)\) across `[Z_start, Z_end]`, emitting deduplicated per-axis `M201 Y<accel>` bed-axis limits (restored automatically across multi-object layers when visiting squat objects) alongside smooth print acceleration, outer-wall speed, and travel acceleration scaling.
 - Key files: `src/libslic3r/GCode/ZDynamicsTaper.{hpp,cpp}`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/z-dynamics-taper.md`.
 - Tests: `tests/fff_print/test_z_dynamics_taper.cpp` (`[ZDynamicsTaper]`).
+
+---
+
+## 49. Effective Slice Audit & Stacked-Compensation Inspector (`SliceAuditDialog`, `compute_effective_slice_audit`)
+
+Provides a 1-click unified inspector across Printer, Filament (Standard & Annealed), Process, `post_process` scripts, evaluated `machine_start_gcode` (`G29.1 Z`), persistent Bed-Type hardware profiles, Plate overrides, and Per-Object overrides:
+- **Entry points:**
+  - `Calibration → Effective Slice Audit & Compensation Inspector`
+  - SpeedDial action `slice_audit_inspector` (`Effective Slice Audit & Compensation Inspector`)
+- **Stacked Audit Engine (`src/libslic3r/ShrinkageAudit.{hpp,cpp}`):**
+  - Computes combined effective Standard and Annealed X/Y/Z scale factors and total XY skew across `printer_shrinkage_compensation_{x,y}`, `printer_xy_skew_deg`, `filament_shrink`, `filament_shrinkage_compensation_{x,y,z}`, `filament_annealed_shrinkage_compensation_{x,y,z}`, and legacy `post_process` Python scripts.
+  - Evaluates the complete Z-offset chain (`PrintConfig::z_offset` + template-evaluated `machine_start_gcode` `G29.1 Z` + `BedTypeHardwareProfile` Additive/Override + `plate_z_offset`) into `total_effective_z_offset_mm`.
+  - Resolves per-object effective scale factors, contour/hole/small-hole offsets, process preset overrides, and explicit object overrides.
+  - Emits severity-graded warnings (`DOUBLE_STACK_POST_PROCESS`, `LEGACY_POST_PROCESS_ACTIVE`, `ISOTROPIC_AND_AXIS_FILAMENT_SHRINK`, `ANNEALED_UNSET_100`, `STACKED_PRINTER_AND_BED_Z_OFFSET`, `DEEP_NEGATIVE_Z_OFFSET` `< -0.15 mm`) with 1-click legacy `post_process` removal.
+- Key files: `src/libslic3r/ShrinkageAudit.{hpp,cpp}`, `src/slic3r/GUI/SliceAuditDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/SliceAudit/index.html`.
+- Tests: `tests/fff_print/test_slice_audit.cpp` (`[SliceAudit]`).
 
 ---
 

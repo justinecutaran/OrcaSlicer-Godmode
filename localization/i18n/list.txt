@@ -406,3 +406,4 @@ src/slic3r/GUI/CostEstimation.hpp
 src/slic3r/GUI/ShrinkageCalibrationDialog.cpp
 src/slic3r/GUI/BoltBearingStudioDialog.cpp
 src/slic3r/GUI/MidPrintRecoveryDialog.cpp
+src/slic3r/GUI/SliceAuditDialog.cpp

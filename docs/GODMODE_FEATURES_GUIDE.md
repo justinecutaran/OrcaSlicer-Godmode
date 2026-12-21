@@ -82,6 +82,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio)
   47. [Built-In Mid-Print Recovery Generator (Resume From Layer / Z)](#47-built-in-mid-print-recovery-generator-resume-from-layer--z)
   48. [Bedslinger Z-Height Dynamics Taper (Automatic Height-Based Accel & Speed Ramp)](#48-bedslinger-z-height-dynamics-taper-automatic-height-based-accel--speed-ramp)
+  49. [Effective Slice Audit & Stacked-Compensation Inspector](#49-effective-slice-audit--stacked-compensation-inspector)
 
 ---
 
@@ -970,6 +971,16 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 | **Min Y/print accel · outer wall speed · travel accel** | `z_dynamics_min_accel_pct`, `z_dynamics_min_outer_wall_speed_pct`, `z_dynamics_min_travel_accel_pct` | `35%` / `55%` / `40%` | Throttles `M201 Y` bed acceleration, `M204` print/travel accel, and external wall speed at high Z. |
 
 *(Full design doc: [`docs/HLSD/z-dynamics-taper.md`](HLSD/z-dynamics-taper.md))*
+
+---
+
+### 49. Effective Slice Audit & Stacked-Compensation Inspector
+
+**Problem solved:** Dimensional scaling and Z-offsets are distributed across Printer settings, Filament Standard/Annealed settings, Process Contour/Hole/Small-Hole curves, `post_process` scripts, Start G-code (`G29.1 Z`), Persistent Bed-Type profiles, Plate overrides, and Per-Object overrides — making hidden double-compensation or dangerous Z-offset stacking hard to spot.
+
+#### How to use
+- Open **Calibration → Effective Slice Audit & Compensation Inspector** (or run **`Effective Slice Audit & Compensation Inspector`** from **SpeedDial**).
+- Inspect the live **Dimensional & Skew Stack**, **Total Z-Offset Stack**, **Per-Object Effective Slice Table**, and automatic conflict warnings (including 1-click removal of conflicting legacy `post_process` scripts).
 
 ## Credits & License Summary
 

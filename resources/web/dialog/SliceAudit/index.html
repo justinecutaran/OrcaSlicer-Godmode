@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Effective Slice Audit &amp; Stacked-Compensation Inspector</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171c23; --panel-2: #1e252f; --border: #2a3340;
+    --text: #e6edf3; --muted: #8b98a8; --accent: #38bdf8;
+    --purple: #a855f7; --green: #22c55e; --green-bg: rgba(34,197,94,0.14);
+    --amber: #f59e0b; --amber-bg: rgba(245,158,11,0.16);
+    --red: #ef4444; --red-bg: rgba(239,68,68,0.18);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  body.light {
+    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #f1f5f9; --border: #d5dde7;
+    --text: #111827; --muted: #5b6778; --accent: #0284c7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.45; }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 14px 18px 30px; }
+  header {
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+    gap: 10px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.2rem; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 0.81rem; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+  }
+  button.primary { background: var(--accent); color: #07131c; border-color: var(--accent); }
+  button.warn-btn { background: var(--amber); color: #1c1002; border-color: var(--amber); }
+
+  .warn-card { border-radius: 11px; padding: 10px 14px; margin-bottom: 10px; border: 1px solid var(--amber); background: var(--amber-bg); }
+  .warn-card.crit { border-color: var(--red); background: var(--red-bg); }
+  .ok-banner { border-radius: 11px; padding: 9px 14px; margin-bottom: 12px; border: 1px solid var(--green); background: var(--green-bg); font-weight: 600; font-size: 0.83rem; }
+
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 0.84rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+
+  .kv { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid rgba(128,145,168,0.14); font-size: 0.82rem; }
+  .kv:last-child { border-bottom: none; }
+  .kv .v { font-family: var(--mono); font-weight: 700; }
+  .total-row { margin-top: 6px; padding-top: 7px; border-top: 2px solid var(--accent); font-weight: 800; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { text-align: left; color: var(--muted); font-size: 0.7rem; text-transform: uppercase; padding: 6px 6px; border-bottom: 1px solid var(--border); }
+  td { padding: 6px 6px; border-bottom: 1px solid rgba(128,145,168,0.15); font-family: var(--mono); }
+  .tag { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 0.7rem; font-weight: 700; }
+  .tag-std { background: rgba(56,189,248,0.18); color: #38bdf8; }
+  .tag-ann { background: rgba(168,85,247,0.22); color: #c084fc; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Effective Slice Audit &amp; Stacked-Compensation Inspector</h1>
+      <p id="presetSub">Printer · Filament · Process</p>
+    </div>
+    <button class="primary" onclick="sendToHost({command:'refresh'})">Refresh Audit</button>
+  </header>
+
+  <div id="warningsArea"></div>
+
+  <div class="grid-2">
+    <div class="card">
+      <h2>Dimensional &amp; Skew Stack (Printer × Filament × post_process)</h2>
+      <div id="dimStack"></div>
+    </div>
+    <div class="card">
+      <h2>Total Z-Offset Stack (Printer + Start G29.1 + Bed Profile + Plate)</h2>
+      <div id="zStack"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Per-Object Effective Slice Values &amp; Overrides</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Object</th>
+          <th>Mode</th>
+          <th>Eff. Scale X / Y / Z</th>
+          <th>Contour / Hole</th>
+          <th>Small-Hole Boost</th>
+          <th>Active Overrides</th>
+        </tr>
+      </thead>
+      <tbody id="objBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+function sendToHost(payload) {
+  const msg = JSON.stringify(payload);
+  if (window.wx && typeof window.wx.postMessage === 'function') window.wx.postMessage(msg);
+  else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wx) window.webkit.messageHandlers.wx.postMessage(msg);
+}
+
+const fmtS = v => `${v >= 0 ? '+' : ''}${v.toFixed(3)}`;
+
+window.HandleSliceAudit = function (d) {
+  if (!d || !d.valid) return;
+  if (d.darkMode === false) document.body.classList.add('light');
+  else document.body.classList.remove('light');
+
+  document.getElementById('presetSub').textContent =
+    `Printer: ${d.printerName}  ·  Filament: ${d.filamentName}  ·  Process: ${d.processName}`;
+
+  const wArea = document.getElementById('warningsArea');
+  if (!d.warnings || d.warnings.length === 0) {
+    wArea.innerHTML = `<div class="ok-banner">✓ Zero conflicting or double-stacked compensations detected across Printer, Filament, Process, Start G-code, and Plate settings.</div>`;
+  } else {
+    wArea.innerHTML = d.warnings.map(w => `
+      <div class="warn-card ${w.severity >= 2 ? 'crit' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>${w.severity >= 2 ? 'CRITICAL: ' : 'WARNING: '}${w.title}</strong>
+          ${w.code.includes('POST_PROCESS') ? `<button class="warn-btn" onclick="sendToHost({command:'remove_legacy_pp'})">Remove Legacy post_process Script</button>` : ''}
+        </div>
+        <div style="font-size:0.79rem;margin-top:3px;">${w.detail}</div>
+      </div>
+    `).join('');
+  }
+
+  const pp = d.legacyPP || {};
+  document.getElementById('dimStack').innerHTML = `
+    <div class="kv"><span>Printer Mechanical X / Y</span><span class="v">${d.printerShrinkX.toFixed(3)}% / ${d.printerShrinkY.toFixed(3)}%</span></div>
+    <div class="kv"><span>Printer Native XY Skew</span><span class="v">${fmtS(d.printerSkew)}°</span></div>
+    <div class="kv"><span>Filament Shrinkage XY · X / Y / Z</span><span class="v">${d.filShrinkXY.toFixed(2)}% · ${d.filShrinkX.toFixed(3)}% / ${d.filShrinkY.toFixed(3)}% / ${d.filShrinkZ.toFixed(3)}%</span></div>
+    <div class="kv"><span>Filament Annealed X / Y / Z</span><span class="v">${d.filAnnShrinkX.toFixed(3)}% / ${d.filAnnShrinkY.toFixed(3)}% / ${d.filAnnShrinkZ.toFixed(3)}%</span></div>
+    <div class="kv"><span>Process Contour / Hole · Elephant Foot</span><span class="v">${fmtS(d.procContour)} / ${fmtS(d.procHole)} mm · ${d.elephantFoot.toFixed(3)} mm (${d.elephantLayers}L)</span></div>
+    <div class="kv"><span>Legacy post_process Script</span><span class="v">${pp.detected ? `ACTIVE (×${pp.sx.toFixed(5)}, ×${pp.sy.toFixed(5)}, ${fmtS(pp.skew)}°)` : 'None'}</span></div>
+    <div class="kv total-row"><span>Effective Standard Scale (X / Y / Z)</span><span class="v">×${d.effScaleXStd.toFixed(5)} / ×${d.effScaleYStd.toFixed(5)} / ×${d.effScaleZStd.toFixed(5)}</span></div>
+    <div class="kv"><span>Effective Annealed Scale (X / Y / Z) · Skew</span><span class="v">×${d.effScaleXAnn.toFixed(5)} / ×${d.effScaleYAnn.toFixed(5)} / ×${d.effScaleZAnn.toFixed(5)} · ${fmtS(d.effTotalSkew)}°</span></div>
+  `;
+
+  const z = d.zStack || {};
+  document.getElementById('zStack').innerHTML = `
+    <div class="kv"><span>Printer z_offset</span><span class="v">${fmtS(z.printerZ || 0)} mm</span></div>
+    <div class="kv"><span>Parsed Start G-code (G29.1 Z)</span><span class="v">${fmtS(z.startG29Z || 0)} mm</span></div>
+    <div class="kv"><span>Active Bed-Type Profile (${z.bedProfile || 'Default'})</span><span class="v">${fmtS(z.bedProfileZ || 0)} mm ${z.bedIsOverride ? '(Override)' : '(Additive)'}</span></div>
+    <div class="kv"><span>Active Plate Override (plate_z_offset)</span><span class="v">${z.hasPlateZ ? fmtS(z.plateZ) + ' mm' : 'None (0.000)'}</span></div>
+    <div class="kv total-row"><span>Effective Combined Total Z-Offset</span><span class="v">${fmtS(z.totalZ || 0)} mm</span></div>
+    <div class="kv"><span>Active Plate Host Overrides</span><span class="v">${(d.plateOverrides || []).length} key(s)</span></div>
+  `;
+
+  const tbody = document.getElementById('objBody');
+  if (!d.objects || d.objects.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" style="color:var(--muted);font-family:var(--sans);">No printable objects on the active build plate.</td></tr>`;
+  } else {
+    tbody.innerHTML = d.objects.map(o => `
+      <tr>
+        <td style="font-family:var(--sans);font-weight:700;">${o.name}</td>
+        <td><span class="tag ${o.annealed ? 'tag-ann' : 'tag-std'}">${o.annealed ? 'Annealed' : 'Standard'}</span></td>
+        <td>×${o.scaleX.toFixed(5)} / ×${o.scaleY.toFixed(5)} / ×${o.scaleZ.toFixed(5)}</td>
+        <td>${fmtS(o.contour)} / ${fmtS(o.hole)} mm</td>
+        <td>${fmtS(o.smallHoleBoost)} mm</td>
+        <td style="font-size:0.74rem;color:var(--muted);">${o.presetOverride ? `[Preset: ${o.presetOverride}] ` : ''}${(o.overrides || []).map(x => `${x.key}=${x.value}`).join(', ') || '—'}</td>
+      </tr>
+    `).join('');
+  }
+};
+
+sendToHost({ command: 'ready' });
+</script>
+</body>
+</html>
