@@ -289,6 +289,8 @@ set(lisbslic3r_sources
     GCode/PreviewCaliperMath.hpp
     GCode/KinematicCooling.cpp
     GCode/KinematicCooling.hpp
+    GCode/PreFlightGuard.cpp
+    GCode/PreFlightGuard.hpp
     GCode/CoolingBuffer.cpp
     GCode/CoolingBuffer.hpp
     GCode/ExclusionVolumePathCheck.cpp

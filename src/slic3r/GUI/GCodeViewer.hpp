@@ -4,6 +4,7 @@
 #include "3DScene.hpp"
 #include "CameraNavigationMath.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
+#include "libslic3r/GCode/PreFlightGuard.hpp"
 #include "libslic3r/GCode/PreviewCaliperMath.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "IMSlider.hpp"
@@ -460,6 +461,7 @@ public:
     // FEAT-6: Interactive Preview Wall-to-Wall Caliper Probe & Layer/Slice A/B Diff Overlay
     bool is_caliper_probe_active() const { return m_caliper_panel_open && m_caliper_probe_enabled; }
     void toggle_caliper_panel() { m_caliper_panel_open = !m_caliper_panel_open; }
+    void toggle_preflight_panel() { m_preflight_panel_open = !m_preflight_panel_open; }
     bool on_caliper_click(const Vec2d& screen_pos, const Camera& camera, bool reset_pair);
     const BoundingBoxf3& get_max_bounding_box() const { return m_max_bounding_box; }
     const BoundingBoxf3& get_shell_bounding_box() const { return m_shell_bounding_box; }
@@ -595,6 +597,13 @@ private:
     LayerEnvelopeSummary extract_layer_envelope(uint32_t layer_1based) const;
     void                 capture_slice_baseline_snapshot();
     void                 render_caliper_and_diff_overlay(int canvas_width, int canvas_height);
+
+    // FEAT-10: Pre-Flight Printability & Bedslinger Failure Guard state
+    bool                 m_preflight_panel_open { false };
+    PreFlightReport      m_preflight_report;
+    std::string          m_preflight_status_msg;
+    void                 render_preflight_guard_overlay(int canvas_width, int canvas_height);
+    void                 apply_preflight_fix(PreFlightFixAction action);
 };
 
 } // namespace GUI

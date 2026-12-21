@@ -346,6 +346,17 @@ std::vector<NativeCommand> build_command_catalog()
             }
             return AppActionRunResult{AppActionRunResult::Level::Success};
         });
+    add_with_icon("preflight_failure_guard", L("Pre-Flight Printability & Bedslinger Failure Guard"), L("View"), "param_information",
+        [](const std::string&) {
+            Plater* plater = wxGetApp().plater();
+            if (!plater)
+                return AppActionRunResult{AppActionRunResult::Level::Info, _L("Slice a plate in Preview first.")};
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D()) {
+                canvas->toggle_preflight_guard_panel();
+                canvas->set_as_dirty();
+            }
+            return AppActionRunResult{AppActionRunResult::Level::Success};
+        });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.

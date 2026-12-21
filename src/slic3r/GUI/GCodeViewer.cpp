@@ -28,6 +28,10 @@
 #include "MsgDialog.hpp"
 #include "Preferences.hpp"
 #include "CostEstimation.hpp"
+#include "BedTypeProfilesDialog.hpp"
+#include "SliceAuditDialog.hpp"
+#include "Tab.hpp"
+#include "libslic3r/ShrinkageAudit.hpp"
 #include <wx/clipbrd.h>
 #include <wx/dataobj.h>
 #include <boost/container_hash/hash.hpp>
@@ -1874,6 +1878,38 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
     m_gcode_check_result = gcode_result.gcode_check_result;
 
     filament_printable_reuslt = gcode_result.filament_printable_reuslt;
+
+    // FEAT-10: Evaluate post-slice Pre-Flight Printability & Bedslinger Failure Guard
+    {
+        EffectiveSliceAuditReport audit_rep;
+        const EffectiveSliceAuditReport *audit_ptr = nullptr;
+        if (PresetBundle *pb = wxGetApp().preset_bundle) {
+            DynamicPrintConfig full_cfg = pb->full_config();
+            const DynamicPrintConfig *plate_host_cfg = nullptr;
+            const DynamicPrintConfig *plate_hw_cfg   = current_plate ? current_plate->config() : nullptr;
+            DynamicPrintConfig host_copy;
+            bool plate_explicit_bt = false;
+            BedType active_bt = full_cfg.has("curr_bed_type") ? full_cfg.opt_enum<BedType>("curr_bed_type") : btDefault;
+            if (current_plate) {
+                plate_explicit_bt = (current_plate->get_bed_type() != BedType::btDefault);
+                if (plate_explicit_bt)
+                    active_bt = current_plate->get_bed_type();
+                if (!current_plate->plate_host().config().empty()) {
+                    host_copy      = current_plate->plate_host().config().get();
+                    plate_host_cfg = &host_copy;
+                    current_plate->plate_host().apply_to_config(full_cfg, *plate_hw_cfg);
+                }
+            }
+            const double g29_z     = evaluate_start_gcode_g29_1_z(full_cfg, active_bt);
+            const auto bed_profile = lookup_active_bed_type_profile_for_config(full_cfg, plate_explicit_bt);
+            audit_rep = compute_effective_slice_audit(
+                full_cfg, plate_host_cfg, plate_hw_cfg, bed_profile ? &*bed_profile : nullptr, g29_z, &wxGetApp().model());
+            audit_ptr = &audit_rep;
+        }
+        m_preflight_report = evaluate_preflight_guard(gcode_result, &print, audit_ptr);
+        m_preflight_status_msg.clear();
+    }
+
     //BBS: add mutex for protection of gcode result
     gcode_result.unlock();
     wxGetApp().plater()->schedule_background_process();
@@ -2533,6 +2569,7 @@ void GCodeViewer::render_overlay(int canvas_width, int canvas_height, int right_
 
     m_sequential_view.render_overlay(!m_no_render_path, legend_height, &m_viewer, m_viewer.get_current_vertex().gcode_id, canvas_width, sequential_view_height(canvas_height), right_margin * m_scale, m_viewer.get_view_type());
     render_caliper_and_diff_overlay(canvas_width, canvas_height);
+    render_preflight_guard_overlay(canvas_width, canvas_height);
 
 #if VGCODE_ENABLE_COG_AND_TOOL_MARKERS
     if (is_legend_shown()) {
@@ -6212,6 +6249,148 @@ void GCodeViewer::render_caliper_and_diff_overlay(int canvas_width, int canvas_h
                 ImGui::TextDisabled(m_diff_use_snapshot && m_snapshot_layers.empty()
                     ? "Click 'Snapshot Current Slice' first, then re-slice to compare!"
                     : "No outer-wall extrusions on selected comparison layer(s).");
+            }
+        }
+    }
+    imgui.end();
+}
+
+void GCodeViewer::apply_preflight_fix(PreFlightFixAction action)
+{
+    PresetBundle *pb = wxGetApp().preset_bundle;
+    Plater       *plater = wxGetApp().plater();
+    if (!pb || !plater)
+        return;
+
+    DynamicPrintConfig &proc_cfg = pb->prints.get_edited_preset().config;
+    switch (action) {
+    case PreFlightFixAction::EnableBrimAndZDynamics: {
+        const double cur_bw = proc_cfg.has("brim_width") ? proc_cfg.opt_float("brim_width") : 0.0;
+        proc_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+        proc_cfg.set_key_value("brim_width", new ConfigOptionFloat(std::max(6.0, cur_bw)));
+        proc_cfg.set_key_value("enable_z_height_dynamics", new ConfigOptionBool(true));
+        m_preflight_status_msg = "Enabled 6 mm Outer Brim + Z-Height Dynamics Taper. Re-slice to apply!";
+        break;
+    }
+    case PreFlightFixAction::EnableZDynamicsOnly:
+        proc_cfg.set_key_value("enable_z_height_dynamics", new ConfigOptionBool(true));
+        m_preflight_status_msg = "Enabled Bedslinger Z-Height Dynamics Taper. Re-slice to apply!";
+        break;
+    case PreFlightFixAction::EnableOuterBrim: {
+        const double cur_bw = proc_cfg.has("brim_width") ? proc_cfg.opt_float("brim_width") : 0.0;
+        proc_cfg.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(btOuterOnly));
+        proc_cfg.set_key_value("brim_width", new ConfigOptionFloat(std::max(6.0, cur_bw)));
+        m_preflight_status_msg = "Enabled 6 mm Outer Brim. Re-slice to apply!";
+        break;
+    }
+    case PreFlightFixAction::RemoveLegacyPostProcess:
+        if (auto *pp = dynamic_cast<ConfigOptionStrings*>(proc_cfg.option("post_process", false))) {
+            pp->values = remove_legacy_xy_post_process_entries(pp->values);
+            m_preflight_status_msg = "Removed legacy XY post_process script from Process preset. Re-slice to apply!";
+        }
+        break;
+    case PreFlightFixAction::OpenSliceAudit:
+        SliceAuditDialog::open_inspector(nullptr, plater);
+        return;
+    case PreFlightFixAction::EnableArachneThinWalls:
+        proc_cfg.set_key_value("wall_generator", new ConfigOptionEnum<PerimeterGeneratorType>(PerimeterGeneratorType::Arachne));
+        proc_cfg.set_key_value("detect_thin_wall", new ConfigOptionBool(true));
+        m_preflight_status_msg = "Enabled Arachne wall generator + Detect Thin Walls. Re-slice to apply!";
+        break;
+    default:
+        return;
+    }
+
+    if (Tab *tab = wxGetApp().get_tab(Preset::TYPE_PRINT)) {
+        tab->load_current_preset();
+        tab->update_dirty();
+    }
+    plater->changed_objects({});
+}
+
+void GCodeViewer::render_preflight_guard_overlay(int canvas_width, int canvas_height)
+{
+    if (!has_data() || !m_preflight_report.analyzed)
+        return;
+    (void)canvas_width;
+    (void)canvas_height;
+
+    ImGuiWrapper &imgui = *wxGetApp().imgui();
+    imgui.set_next_window_pos(205.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
+
+    if (!m_preflight_panel_open) {
+        if (imgui.begin(std::string("PreFlightGuardPill"),
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+            ImVec4 col = ImVec4(0.09f, 0.55f, 0.27f, 0.95f);
+            char pill_txt[96];
+            if (m_preflight_report.critical_count > 0) {
+                col = ImVec4(0.82f, 0.16f, 0.16f, 0.95f);
+                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: %d Critical, %d Warn",
+                    m_preflight_report.critical_count, m_preflight_report.warning_count);
+            } else if (m_preflight_report.warning_count > 0) {
+                col = ImVec4(0.80f, 0.45f, 0.05f, 0.95f);
+                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: %d Warning(s)", m_preflight_report.warning_count);
+            } else {
+                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: All Clear");
+            }
+            ImGui::PushStyleColor(ImGuiCol_Button, col);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(std::min(1.0f, col.x + 0.1f), std::min(1.0f, col.y + 0.1f), std::min(1.0f, col.z + 0.1f), 1.0f));
+            if (ImGui::Button(pill_txt))
+                m_preflight_panel_open = true;
+            ImGui::PopStyleColor(2);
+        }
+        imgui.end();
+        return;
+    }
+
+    if (imgui.begin(std::string("Pre-Flight Printability & Bedslinger Guard"), &m_preflight_panel_open,
+                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Text("Max CoM Z: %.1f mm | Min Y Contact: %.1f mm | Tip-Over Ratio: %.2fx | Outer-Wall Flow Step: %.2fx",
+            m_preflight_report.max_com_height_mm,
+            m_preflight_report.min_y_base_span_mm,
+            m_preflight_report.worst_tipover_index,
+            m_preflight_report.worst_flow_jump_ratio);
+
+        if (!m_preflight_status_msg.empty()) {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.34f, 0.89f, 0.55f, 1.0f), "%s", m_preflight_status_msg.c_str());
+        }
+
+        ImGui::Separator();
+        if (m_preflight_report.issues.empty()) {
+            ImGui::TextColored(ImVec4(0.34f, 0.89f, 0.55f, 1.0f),
+                "All Pre-Flight checks passed: stable Y base, clean compensation stack, and smooth outer-wall flow.");
+        } else {
+            for (size_t idx = 0; idx < m_preflight_report.issues.size(); ++idx) {
+                const PreFlightIssue &iss = m_preflight_report.issues[idx];
+                ImGui::PushID(static_cast<int>(idx));
+                const ImVec4 hdr_col = (iss.severity == PreFlightSeverity::Critical)
+                    ? ImVec4(0.97f, 0.35f, 0.35f, 1.0f)
+                    : ImVec4(0.98f, 0.75f, 0.18f, 1.0f);
+                ImGui::TextColored(hdr_col, "[%s] %s", iss.category.c_str(), iss.title.c_str());
+                ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 480.0f * m_scale);
+                ImGui::TextUnformatted(iss.detail.c_str());
+                ImGui::PopTextWrapPos();
+
+                bool has_btn = false;
+                if (iss.z_mm > 0.0 && m_layers_slider) {
+                    if (ImGui::SmallButton("Jump to Layer")) {
+                        const int lid = iss.layer_1based > 0
+                            ? iss.layer_1based
+                            : static_cast<int>(m_viewer.get_layer_id_at(static_cast<float>(iss.z_mm))) + 1;
+                        m_layers_slider->SetHigherValue(std::clamp(lid, 1, std::max(1, m_layers_slider->GetMaxValue())));
+                    }
+                    has_btn = true;
+                }
+                if (iss.fix_action != PreFlightFixAction::None && !iss.fix_button_label.empty()) {
+                    if (has_btn)
+                        ImGui::SameLine();
+                    if (ImGui::SmallButton(iss.fix_button_label.c_str()))
+                        apply_preflight_fix(iss.fix_action);
+                }
+                if (idx + 1 < m_preflight_report.issues.size())
+                    ImGui::Separator();
+                ImGui::PopID();
             }
         }
     }

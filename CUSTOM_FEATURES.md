@@ -998,6 +998,23 @@ Automatically tracks timestamped revision history for every User Process, Filame
 
 ---
 
+## 54. Pre-Flight Printability & Bedslinger Failure Guard (`PreFlightGuard`, `GCodeViewer`)
+
+Automatically audits every sliced plate in Preview for mechanical, dimensional, and extrusion print killers with 1-click fixes:
+- **Entry points:**
+  - Color-coded **`Pre-Flight`** status pill at the top-left of **3D Preview** (`Pre-Flight: All Clear` / `Warning(s)` / `Critical`)
+  - SpeedDial action `preflight_failure_guard` (`Pre-Flight Printability & Bedslinger Failure Guard`)
+- **5 Post-Slice Failure Detectors (`src/libslic3r/GCode/PreFlightGuard.{hpp,cpp}`):**
+  - **Bedslinger Y-Axis Tip-Over & Tall Wobble (`BEDSLINGER_TIPOVER_RISK`):** Volume-weighted extruded `CoM_Z` vs. Layer-1 Y contact base (crediting brim/support footprint) -> 1-click **`Enable 6mm Brim + Z-Dynamics`** or **`Enable Z-Dynamics Taper`**.
+  - **Tiny Unbrimmed First-Layer Contact (`TINY_UNBRIMMED_FIRST_LAYER`):** Flags `>= 15 mm` tall objects with `< 35 mm²` or `< 5 mm` unbrimmed Layer-1 contact -> 1-click **`Enable 6mm Outer Brim`**.
+  - **Stacked / Conflicting Compensations:** Integrates `EffectiveSliceAuditReport` to catch double-stacked legacy `post_process` scripts + native shrinkage or deep negative Z-offsets -> 1-click **`Remove Legacy Script`** / **`Open Slice Audit`**.
+  - **Outer-Wall Volumetric Flow Shock (`OUTER_WALL_FLOW_SHOCK`):** Flags `>= 2.2×` (`>= 4 mm³/s`) abrupt volumetric flow jumps entering `erExternalPerimeter` with **`Jump to Layer`**.
+  - **Vanished Sub-Line-Width Features (`VANISHED_THIN_FEATURE`):** Detects non-empty sliced cross-sections (`>= 0.35 mm²`) that produced zero extrusions -> 1-click **`Use Arachne + Thin Walls`**.
+- Key files: `src/libslic3r/GCode/PreFlightGuard.{hpp,cpp}`, `src/slic3r/GUI/GCodeViewer.{hpp,cpp}`, `src/slic3r/GUI/GLCanvas3D.hpp`, `src/slic3r/GUI/NativeCommands.cpp`, `docs/HLSD/preflight-guard.md`.
+- Tests: `tests/fff_print/test_preflight_guard.cpp` (`[PreFlightGuard]`).
+
+---
+
 ## Verified Fixes
 
 - **Multi-Region Elephant's Foot & XY Contour/Hole Compensation Consistency (`PrintObjectSlice.cpp`, `Fill.cpp`, `PrintObject.cpp`, `test_printobject.cpp`):** Fixed three bugs in the multi-region (`m_regions.size() > 1`, e.g. assemblies and objects with modifiers) `make_slices` path when `elefant_foot_compensation` is combined with `xy_contour_compensation` and `xy_hole_compensation`: (1) corrected inverted solid-growth vs. solid-shrink hole sign (`xy_hole_compensation < 0` shrinks holes -> grows solid into holes, while `> 0` enlarges holes -> shrinks solid around holes) while preserving internal modifier region boundaries; (2) replaced the `apply_elfoot`-only `1.5 * slice_closing_radius` merge with `SCALED_EPSILON` across all layers so Layer 1 no longer fuses nearby separate islands into a single connected outline while Layers 2+ stay split; and (3) applied solid-shrinking XY compensation *before* saving `lslices_elfoot_uncompensated` so `layer 0`'s `lslices` matches `layer 1+` and never triggers false overhang / bottom-shell propagation across Layers 2–4. Also added `elefant_foot_compensation_height` support to `elefant_foot_layers_density` in `Fill.cpp` and `prints_dense()`.

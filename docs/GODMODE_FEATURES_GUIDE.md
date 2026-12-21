@@ -87,6 +87,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
   52. [Kinematic (Acceleration-Aware) CoolingBuffer & Off-Part Layer-Time Cooling Dwell](#52-kinematic-acceleration-aware-coolingbuffer--off-part-layer-time-cooling-dwell)
   53. [Visual Preset Diff, Auto-Snapshots & Per-Key Rollback](#53-visual-preset-diff-auto-snapshots--per-key-rollback)
+  54. [Pre-Flight Printability & Bedslinger Failure Guard](#54-pre-flight-printability--bedslinger-failure-guard)
 
 ---
 
@@ -1041,6 +1042,18 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 3. Click **`Revert`** beside any individual key, select multiple rows for **`Revert Selected`**, or click **`Full Rollback to Reference`** (which automatically saves a `"Pre-rollback safety backup"` snapshot first), then click **`Save Active Preset`**.
 
 *(Full design doc: [`docs/HLSD/preset-history.md`](HLSD/preset-history.md))*
+
+---
+
+### 54. Pre-Flight Printability & Bedslinger Failure Guard
+
+**Problem solved:** Slicing previously gave zero warning when a plate carried mechanical or extrusion failure traps — such as tall narrow Y-base towers prone to bed-detachment on bedslingers, tiny unbrimmed first-layer islands, stacked legacy + native shrinkage scripts, `> 2.2×` volumetric flow shocks entering outer walls, or vanished thin walls.
+
+#### Capabilities in 3D Preview
+- Every slice automatically updates the color-coded **`Pre-Flight`** pill in the top-left of **Preview** (`All Clear` / `Warning(s)` / `Critical`).
+- Click the pill (or run **`Pre-Flight Printability & Bedslinger Failure Guard`** from **SpeedDial**) to inspect `CoM Z`, `Min Y Contact`, `Tip-Over Ratio`, and `Outer-Wall Flow Step`, jump straight to any flagged layer, or apply **1-click fixes** (`Enable 6mm Brim + Z-Dynamics`, `Enable 6mm Outer Brim`, `Use Arachne + Thin Walls`, `Remove Legacy Script`, `Open Slice Audit`).
+
+*(Full design doc: [`docs/HLSD/preflight-guard.md`](HLSD/preflight-guard.md))*
 
 ## Credits & License Summary
 
