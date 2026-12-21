@@ -85,7 +85,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   49. [Effective Slice Audit & Stacked-Compensation Inspector](#49-effective-slice-audit--stacked-compensation-inspector)
   50. [Preview Wall-to-Wall Measurement Caliper & A/B Layer / Slice Diff](#50-preview-wall-to-wall-measurement-caliper--ab-layer--slice-diff)
   51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
-  51. [Automatic Hull-Line (Cross-Section Shrink-Step) & Cold-Weld Mitigation](#51-automatic-hull-line-cross-section-shrink-step--cold-weld-mitigation)
+  52. [Kinematic (Acceleration-Aware) CoolingBuffer & Off-Part Layer-Time Cooling Dwell](#52-kinematic-acceleration-aware-coolingbuffer--off-part-layer-time-cooling-dwell)
 
 ---
 
@@ -1013,6 +1013,20 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 | **Outer wall speed blend & Cold-weld fan cap** | `hull_line_outer_wall_speed_cap_pct`, `hull_line_fan_cap_pct` | `70%` / `65%` | Smooths wall sheen and caps cooling fan so thin walls bond strongly onto the cooled floor. |
 
 *(Full design doc: [`docs/HLSD/hull-line-mitigation.md`](HLSD/hull-line-mitigation.md))*
+
+---
+
+### 52. Kinematic (Acceleration-Aware) CoolingBuffer & Off-Part Layer-Time Cooling Dwell
+
+**Problem solved:** Stock layer-cooling slowdown estimates segment duration strictly as `length / feedrate`, over-slowing corner-heavy parts by `2+ s` per layer — while still dropping below `slow_down_layer_time` on thin upper stems when `Don't slow down outer walls` is active and inner moves hit `Min print speed`, causing glossy heat bands and scarf-seam ridges.
+
+| Setting (`Filament → Cooling`) | Config Key | Default | Notes |
+|---|---|---|---|
+| **Kinematic (acceleration-aware) layer time** | `kinematic_layer_cooling` | `false` | Models `M204` acceleration ramps and cornering jerk deceleration inside `CoolingBuffer`. |
+| **Off-part cooling dwell below min speed** | `cooling_dwell_off_part` | `false` | Retracts and parks `>= 12 mm` outside the layer's XY bounds when `slow_down_min_speed` cannot reach target layer time, restoring exact `(X, Y, E, F)` afterward. |
+| **Max off-part cooling dwell** | `cooling_dwell_max_seconds` | `15 s` | Caps maximum off-part `G4` dwell duration per layer. |
+
+*(Full design doc: [`docs/HLSD/kinematic-cooling.md`](HLSD/kinematic-cooling.md))*
 
 ## Credits & License Summary
 

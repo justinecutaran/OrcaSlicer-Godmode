@@ -1,9 +1,7 @@
 #include "../GCode.hpp"
 #include "../LocalesUtils.hpp"
+#include "KinematicCooling.hpp"
 #include "libslic3r/Extruder.hpp"
-#include "libslic3r/HullLineMitigation.hpp"
-#include "libslic3r/Layer.hpp"
-#include "libslic3r/Print.hpp"
 #include "libslic3r/HullLineMitigation.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
@@ -152,7 +150,7 @@ struct PerExtruderAdjustments
 {
     // Calculate the total elapsed time per this extruder, adjusted for the slowdown.
     float elapsed_time_total() const {
-        float time_total = 0.f;
+        float time_total = kinematic_overhead_sec;
         for (const CoolingLine &line : lines)
             time_total += line.time;
         return time_total;
@@ -160,7 +158,7 @@ struct PerExtruderAdjustments
     // Calculate the total elapsed time when slowing down
     // to the minimum extrusion feed rate defined for the current material.
     float maximum_time_after_slowdown(bool slowdown_external_perimeters) const {
-        float time_total = 0.f;
+        float time_total = kinematic_overhead_sec;
         for (const CoolingLine &line : lines)
             if (line.adjustable(slowdown_external_perimeters)) {
                 if (line.time_max == FLT_MAX)
@@ -181,7 +179,7 @@ struct PerExtruderAdjustments
     }
     // Calculate the non-adjustable part of the total time.
     float non_adjustable_time(bool slowdown_external_perimeters) const {
-        float time_total = 0.f;
+        float time_total = kinematic_overhead_sec;
         for (const CoolingLine &line : lines)
             if (! line.adjustable(slowdown_external_perimeters))
                 time_total += line.time;
@@ -190,7 +188,7 @@ struct PerExtruderAdjustments
     // Slow down the adjustable extrusions to the minimum feedrate allowed for the current extruder material.
     // Used by both proportional and non-proportional slow down.
     float slowdown_to_minimum_feedrate(bool slowdown_external_perimeters) {
-        float time_total = 0.f;
+        float time_total = kinematic_overhead_sec;
         for (CoolingLine &line : lines) {
             if (line.adjustable(slowdown_external_perimeters)) {
                 assert(line.time_max >= 0.f && line.time_max < FLT_MAX);
@@ -208,7 +206,7 @@ struct PerExtruderAdjustments
     // Used by the proportional slow down.
     float slow_down_proportional(float factor, bool slowdown_external_perimeters) {
         assert(factor >= 1.f);
-        float time_total = 0.f;
+        float time_total = kinematic_overhead_sec;
         for (CoolingLine &line : lines) {
             if (line.adjustable(slowdown_external_perimeters)) {
                 line.slowdown = true;
@@ -233,7 +231,7 @@ struct PerExtruderAdjustments
         for (n_lines_adjustable = 0;
             n_lines_adjustable < lines.size() && this->lines[n_lines_adjustable].adjustable();
             ++ n_lines_adjustable);
-        time_non_adjustable = 0.f;
+        time_non_adjustable = kinematic_overhead_sec;
         for (size_t i = n_lines_adjustable; i < lines.size(); ++ i)
             time_non_adjustable += lines[i].time;
     }
@@ -257,7 +255,7 @@ struct PerExtruderAdjustments
     // Used by non-proportional slow down.
     void slow_down_to_feedrate(float min_feedrate) {
         assert(this->slow_down_min_speed < min_feedrate + EPSILON);
-        float time_total = 0.f;
+        float time_total = time_non_adjustable;
         for (size_t i = 0; i < n_lines_adjustable; ++ i) {
             CoolingLine &line = lines[i];
             if (line.feedrate > min_feedrate) {
@@ -280,6 +278,15 @@ struct PerExtruderAdjustments
     float                       slow_down_min_speed     = 0.f;
     
     bool                        dont_slow_down_outer_wall = false;
+    bool                        kinematic_cooling         = false;
+    float                       kinematic_overhead_sec    = 0.f;
+    bool                        has_extruded_xy           = false;
+    float                       part_min_x                = 1e9f;
+    float                       part_max_x                = -1e9f;
+    float                       part_min_y                = 1e9f;
+    float                       part_max_y                = -1e9f;
+    bool                        ended_retracted           = false;
+    int                         last_feedrate_mm_min      = 0;
 
 
     // Parsed lines.
@@ -370,7 +377,56 @@ std::string CoolingBuffer::process_layer(std::string &&gcode, size_t layer_id, b
         // and one object layer.
         std::vector<PerExtruderAdjustments> per_extruder_adjustments = this->parse_layer_gcode(m_gcode, m_current_pos);
         float layer_time_stretched = this->calculate_layer_slowdown(per_extruder_adjustments);
-        out = this->apply_layer_cooldown(m_gcode, layer_id, layer_time_stretched, per_extruder_adjustments);
+
+        // FEAT-8: Optional Off-Part Layer-Time Cooling Dwell when adjustable moves hit slow_down_min_speed below target layer time
+        std::string dwell_suffix;
+        float effective_fan_layer_time = layer_time_stretched;
+        if (layer_id > 0 && !m_config.spiral_mode.value && m_current_extruder < m_num_extruders) {
+            for (const PerExtruderAdjustments &adj : per_extruder_adjustments) {
+                if (adj.extruder_id == m_current_extruder &&
+                    adj.cooling_slow_down_enabled &&
+                    m_config.cooling_dwell_off_part.get_at(m_current_extruder) &&
+                    adj.has_extruded_xy &&
+                    layer_time_stretched + 0.15f < adj.slow_down_layer_time) {
+                    const double max_dwell = std::max(0.0, m_config.cooling_dwell_max_seconds.get_at(m_current_extruder));
+                    const double deficit   = std::min<double>(max_dwell, adj.slow_down_layer_time - layer_time_stretched);
+                    if (deficit >= 0.15) {
+                        double bed_min_x = 0.0, bed_max_x = 256.0, bed_min_y = 0.0, bed_max_y = 256.0;
+                        if (!m_config.printable_area.values.empty()) {
+                            bed_min_x = bed_max_x = m_config.printable_area.values.front().x();
+                            bed_min_y = bed_max_y = m_config.printable_area.values.front().y();
+                            for (const Vec2d &pt : m_config.printable_area.values) {
+                                bed_min_x = std::min(bed_min_x, pt.x()); bed_max_x = std::max(bed_max_x, pt.x());
+                                bed_min_y = std::min(bed_min_y, pt.y()); bed_max_y = std::max(bed_max_y, pt.y());
+                            }
+                        }
+                        const size_t noz_idx   = m_gcodegen.get_nozzle_config_index(m_current_extruder + 1);
+                        const double ret_len   = m_config.retraction_length.get_at(noz_idx);
+                        const double ret_spd   = m_config.retraction_speed.get_at(noz_idx);
+                        const double trv_spd   = m_config.travel_speed.get_at(noz_idx);
+                        const int    restore_f = adj.last_feedrate_mm_min > 0
+                            ? adj.last_feedrate_mm_min
+                            : static_cast<int>(std::lround(m_current_pos[4] * 60.0f));
+                        dwell_suffix = build_off_part_cooling_dwell_gcode(
+                            deficit,
+                            m_current_pos[0], m_current_pos[1],
+                            adj.part_min_x, adj.part_max_x, adj.part_min_y, adj.part_max_y,
+                            bed_min_x, bed_max_x, bed_min_y, bed_max_y,
+                            m_config.use_relative_e_distances.value,
+                            m_current_pos[3],
+                            adj.ended_retracted,
+                            ret_len, ret_spd, trv_spd, restore_f);
+                        if (!dwell_suffix.empty())
+                            effective_fan_layer_time = layer_time_stretched + static_cast<float>(deficit);
+                    }
+                    break;
+                }
+            }
+        }
+
+        out = this->apply_layer_cooldown(m_gcode, layer_id, effective_fan_layer_time, per_extruder_adjustments);
+        if (!dwell_suffix.empty())
+            out += dwell_suffix;
         m_gcode.clear();
     }
     return out;
@@ -391,6 +447,7 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
         adj.slow_down_min_speed           = float(m_config.slow_down_min_speed.get_at(extruder_id));
         // ORCA: To enable dont slow down external perimeters feature per filament (extruder)
         adj.dont_slow_down_outer_wall   = m_config.dont_slow_down_outer_wall.get_at(extruder_id);
+        adj.kinematic_cooling           = m_config.kinematic_layer_cooling.get_at(extruder_id);
         map_extruder_to_per_extruder_adjustment[extruder_id] = i;
     }
 
@@ -405,6 +462,15 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
     // Orca: Whether we had our first extrusion in this layer.
     // Time of any other movements before the first extrusion will be excluded from the layer time.
     bool layer_had_extrusion = false;
+    double active_print_accel  = m_config.machine_max_acceleration_extruding.values.empty() || m_config.machine_max_acceleration_extruding.values.front() <= 0
+        ? 4000.0 : m_config.machine_max_acceleration_extruding.values.front();
+    double active_travel_accel = m_config.machine_max_acceleration_travel.values.empty() || m_config.machine_max_acceleration_travel.values.front() <= 0
+        ? active_print_accel : m_config.machine_max_acceleration_travel.values.front();
+    const double default_jerk  = m_config.machine_max_jerk_x.values.empty() || m_config.machine_max_jerk_x.values.front() <= 0
+        ? 9.0 : m_config.machine_max_jerk_x.values.front();
+    Vec2d  prev_dir_xy         = Vec2d::Zero();
+    bool   has_prev_dir_xy     = false;
+    double prev_feedrate_mm_s  = 0.0;
 
     for (; *line_start != 0; line_start = line_end)
     {
@@ -512,12 +578,53 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                     line.length = std::abs(dif[3]);
                 }
                 line.feedrate = new_pos[4];
+                if (line.type & CoolingLine::TYPE_HAS_F)
+                    adjustment->last_feedrate_mm_min = static_cast<int>(std::lround(line.feedrate * 60.0f));
+                if (dif[3] > 1e-4f && dxy2 > 1e-6f) {
+                    adjustment->has_extruded_xy = true;
+                    adjustment->part_min_x = std::min({ adjustment->part_min_x, current_pos[0], new_pos[0] });
+                    adjustment->part_max_x = std::max({ adjustment->part_max_x, current_pos[0], new_pos[0] });
+                    adjustment->part_min_y = std::min({ adjustment->part_min_y, current_pos[1], new_pos[1] });
+                    adjustment->part_max_y = std::max({ adjustment->part_max_y, current_pos[1], new_pos[1] });
+                    adjustment->ended_retracted = false;
+                } else if (dif[3] < -0.05f) {
+                    adjustment->ended_retracted = true;
+                } else if (dif[3] > 0.05f && dxy2 <= 1e-6f) {
+                    adjustment->ended_retracted = false;
+                }
+
                 assert((line.type & CoolingLine::TYPE_ADJUSTABLE) == 0 || line.feedrate > 0.f);
-                if (line.length > 0)
+                float kin_extra_sec = 0.f;
+                if (line.length > 0 && line.feedrate > 0.f) {
                     line.time = line.length / line.feedrate;
+                    if (layer_had_extrusion && adjustment->kinematic_cooling) {
+                        const bool is_xy_move = dxy2 > 1e-8f && !(line.type & (CoolingLine::TYPE_G2 | CoolingLine::TYPE_G3));
+                        Vec2d curr_dir_xy     = Vec2d::Zero();
+                        if (is_xy_move) {
+                            const double inv_l = 1.0 / std::sqrt(double(dxy2));
+                            curr_dir_xy = Vec2d(dif[0] * inv_l, dif[1] * inv_l);
+                        }
+                        const double seg_accel = (line.type & CoolingLine::TYPE_G0)
+                            ? active_travel_accel
+                            : ((dxyz2 == 0.f && std::abs(dif[3]) > 0.f) ? 3000.0 : active_print_accel);
+                        const double t_kin = estimate_trapezoidal_segment_time_sec(
+                            line.length, line.feedrate, seg_accel, default_jerk,
+                            prev_dir_xy, has_prev_dir_xy, curr_dir_xy, is_xy_move, prev_feedrate_mm_s);
+                        kin_extra_sec = static_cast<float>(std::max(0.0, t_kin - double(line.time)));
+                        has_prev_dir_xy    = is_xy_move;
+                        prev_dir_xy        = curr_dir_xy;
+                        prev_feedrate_mm_s = line.feedrate;
+                    }
+                }
                 line.time_max = line.time;
-                if ((line.type & CoolingLine::TYPE_ADJUSTABLE) || active_speed_modifier != size_t(-1))
+                const bool belongs_to_adjustable = (line.type & CoolingLine::TYPE_ADJUSTABLE) || active_speed_modifier != size_t(-1);
+                if (belongs_to_adjustable) {
                     line.time_max = (adjustment->slow_down_min_speed == 0.f) ? FLT_MAX : std::max(line.time, line.length / adjustment->slow_down_min_speed);
+                    adjustment->kinematic_overhead_sec += kin_extra_sec;
+                } else {
+                    line.time     += kin_extra_sec;
+                    line.time_max += kin_extra_sec;
+                }
                 // BBS: add G2 and G3 support
                 if (active_speed_modifier < adjustment->lines.size() && ((line.type & CoolingLine::TYPE_G1) ||
                                                                          (line.type & CoolingLine::TYPE_G2) ||
@@ -599,6 +706,19 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.overhang_geom_fan_speed = (*p != '\0') ? std::clamp(std::atoi(p), 0, 100) : -1;
         } else if (boost::starts_with(sline, ";_OVERHANG_GEOM_FAN_END")) {
             line.type = CoolingLine::TYPE_OVERHANG_GEOM_FAN_END;
+        } else if (boost::starts_with(sline, "M204 ")) {
+            auto parse_m204_word = [&sline](char ch, double &out_v) -> bool {
+                const size_t p = sline.find(ch, 4);
+                if (p == std::string::npos)
+                    return false;
+                const double v = atof_decimal_point(sline.c_str() + p + 1);
+                if (v > 10.0) { out_v = v; return true; }
+                return false;
+            };
+            double a_val = 0.0;
+            if (parse_m204_word('P', a_val)) active_print_accel = a_val;
+            if (parse_m204_word('T', a_val)) active_travel_accel = a_val;
+            if (parse_m204_word('S', a_val)) { active_print_accel = a_val; active_travel_accel = a_val; }
         } else if (boost::starts_with(sline, "G4 ")) {
             // Parse the wait time.
             line.type = CoolingLine::TYPE_G4;

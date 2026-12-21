@@ -3846,6 +3846,27 @@ void PrintConfigDef::init_fff_params()
                      "3. To avoid printing at speeds which cause VFAs (fine artifacts) on the external walls");
     def->set_default_value(new ConfigOptionBools { false });
 
+    def = this->add("kinematic_layer_cooling", coBools);
+    def->label = L("Kinematic acceleration-aware layer timing");
+    def->tooltip = L("Estimates layer cooling time using trapezoidal acceleration, junction cornering, travel, wipe, and retraction durations instead of naive length/feedrate so corner-heavy small parts do not overshoot target layer time.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools { false });
+
+    def = this->add("cooling_dwell_off_part", coBools);
+    def->label = L("Off-part cooling dwell when min speed reached");
+    def->tooltip = L("When slowing down inner walls and infill hits Min print speed below the target layer time (especially with Don't slow down outer walls enabled), briefly retracts and parks the nozzle off-part until target layer time is met so outer walls and scarf seams stay at calibrated speed and consistent substrate temperature.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBools { false });
+
+    def = this->add("cooling_dwell_max_seconds", coFloats);
+    def->label = L("Max off-part cooling dwell");
+    def->tooltip = L("Maximum seconds to park off-part per layer when Off-part cooling dwell is enabled.");
+    def->sidetext = L_CONTEXT("s", "second");
+    def->min = 0.5;
+    def->max = 120.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloats { 15.0 });
+
     def = this->add("fan_cooling_layer_time", coFloats);
     def->label = L("Layer time");
     def->tooltip = L("The part cooling fan will be enabled for layers where the estimated time is shorter than this value. Fan speed is interpolated between the minimum and maximum fan speeds according to layer printing time.");

@@ -969,6 +969,18 @@ Automatically detects abrupt solid-floor-to-thin-wall cross-section drops (enclo
 
 ---
 
+## 52. Kinematic (Acceleration-Aware) `CoolingBuffer` & Off-Part Layer-Time Cooling Dwell (`kinematic_layer_cooling`, `cooling_dwell_off_part`)
+
+Eliminates corner-heavy layer-time overshoot and upper-stem sheen/scarf-seam steps when `dont_slow_down_outer_wall` hits `slow_down_min_speed` (100% inert when disabled):
+- **Settings (`Filament → Cooling → Layer cooling`, per-filament):**
+  - `Kinematic (acceleration-aware) layer time` (`kinematic_layer_cooling`, `coBools`, default `false`) — accounts for `M204` print/travel acceleration ramps and junction cornering deceleration inside `CoolingBuffer`.
+  - `Off-part cooling dwell below min speed` (`cooling_dwell_off_part`, `coBools`, default `false`) — retracts and parks `>= 12 mm` outside the layer's extruded XY bounds with exact `(X, Y, E, F)` state restoration when `slow_down_min_speed` cannot reach `slow_down_layer_time`.
+  - `Max off-part cooling dwell` (`cooling_dwell_max_seconds`, `coFloats`, default `15 s`) — upper bound on off-part `G4` dwell per layer; updates effective layer time for fan speed interpolation.
+- Key files: `src/libslic3r/GCode/KinematicCooling.{hpp,cpp}`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/Print.cpp`, `src/slic3r/GUI/Tab.cpp`, `docs/HLSD/kinematic-cooling.md`.
+- Tests: `tests/fff_print/test_kinematic_cooling.cpp` (`[KinematicCooling]`).
+
+---
+
 ## Verified Fixes
 
 - **Multi-Region Elephant's Foot & XY Contour/Hole Compensation Consistency (`PrintObjectSlice.cpp`, `Fill.cpp`, `PrintObject.cpp`, `test_printobject.cpp`):** Fixed three bugs in the multi-region (`m_regions.size() > 1`, e.g. assemblies and objects with modifiers) `make_slices` path when `elefant_foot_compensation` is combined with `xy_contour_compensation` and `xy_hole_compensation`: (1) corrected inverted solid-growth vs. solid-shrink hole sign (`xy_hole_compensation < 0` shrinks holes -> grows solid into holes, while `> 0` enlarges holes -> shrinks solid around holes) while preserving internal modifier region boundaries; (2) replaced the `apply_elfoot`-only `1.5 * slice_closing_radius` merge with `SCALED_EPSILON` across all layers so Layer 1 no longer fuses nearby separate islands into a single connected outline while Layers 2+ stay split; and (3) applied solid-shrinking XY compensation *before* saving `lslices_elfoot_uncompensated` so `layer 0`'s `lslices` matches `layer 1+` and never triggers false overhang / bottom-shell propagation across Layers 2–4. Also added `elefant_foot_compensation_height` support to `elefant_foot_layers_density` in `Fill.cpp` and `prints_dense()`.

@@ -12,7 +12,7 @@ add_executable(${_TEST_NAME}_tests
 	test_slice_audit.cpp
 	test_preview_caliper.cpp
 	test_hull_line_mitigation.cpp
-	test_hull_line_mitigation.cpp
+	test_kinematic_cooling.cpp
 	test_bed_type_z_offset.cpp
 	test_calib_z_offset.cpp
 	test_calib.cpp

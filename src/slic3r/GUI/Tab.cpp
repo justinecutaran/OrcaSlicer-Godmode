@@ -6389,6 +6389,9 @@ void TabFilament::build()
         optgroup->append_single_option_line("reduce_fan_stop_start_freq", "material_cooling#keep-fan-always-on");
         optgroup->append_single_option_line("slow_down_for_layer_cooling", "material_cooling#slow-printing-down-for-better-layer-cooling");
         optgroup->append_single_option_line("dont_slow_down_outer_wall", "material_cooling#dont-slow-down-outer-walls");
+        optgroup->append_single_option_line("kinematic_layer_cooling", "material_cooling");
+        optgroup->append_single_option_line("cooling_dwell_off_part", "material_cooling");
+        optgroup->append_single_option_line("cooling_dwell_max_seconds", "material_cooling");
         optgroup->append_single_option_line("slow_down_min_speed", "material_cooling#min-print-speed");
 
         optgroup->append_single_option_line("enable_overhang_bridge_fan", "material_cooling#force-cooling-for-overhangs-and-bridges");
@@ -6611,6 +6614,9 @@ void TabFilament::toggle_options()
         // Orca: toggle dont slow down for external perimeters if
         bool has_slow_down_for_layer_cooling = m_config->opt_bool("slow_down_for_layer_cooling", 0);
         toggle_option("dont_slow_down_outer_wall", has_slow_down_for_layer_cooling, -1, _L("Enable slowing down for layer cooling to use this setting."));
+        toggle_option("kinematic_layer_cooling", has_slow_down_for_layer_cooling, -1, _L("Enable slowing down for layer cooling to use this setting."));
+        toggle_option("cooling_dwell_off_part", has_slow_down_for_layer_cooling, -1, _L("Enable slowing down for layer cooling to use this setting."));
+        toggle_option("cooling_dwell_max_seconds", has_slow_down_for_layer_cooling && m_config->opt_bool("cooling_dwell_off_part", 0), -1, _L("Enable Off-part cooling dwell to edit maximum dwell seconds."));
 
         // ORCA: First layer fan speed override only makes sense when no layers are gated off ("No cooling for
         // the first" == 0). Otherwise the override would set layer 0 to a non-zero value while the gate forces
