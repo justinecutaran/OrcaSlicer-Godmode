@@ -1547,59 +1547,66 @@ void PrintObject::slice_volumes()
                             }
 	                    }
 	                } else {
-                        float max_growth = std::max(xy_hole_scaled, xy_contour_scaled);
-                        float min_growth = std::min(xy_hole_scaled, xy_contour_scaled);
-                        ExPolygons merged_poly_for_holes_growing;
-                        if (max_growth > 0) {
-                            //BBS: merge polygons because region can cut "holes".
-                            //Then, cut them to give them again later to their region
-                            merged_poly_for_holes_growing = layer->merged(float(SCALED_EPSILON));
-                            merged_poly_for_holes_growing = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
-                                                                                  std::max(0.f, xy_hole_scaled),
-                                                                                  union_ex(merged_poly_for_holes_growing));
+                        const float contour_grow_s    = std::max(0.f, xy_contour_scaled);
+                        const float hole_grow_solid_s = std::max(0.f, -xy_hole_scaled); // negative xy_hole_compensation shrinks holes -> grows solid
+                        const float max_solid_grow    = std::max(contour_grow_s, hole_grow_solid_s);
+                        const float contour_shrink_s  = std::min(0.f, xy_contour_scaled);
+                        const float hole_shrink_s     = std::max(0.f, xy_hole_scaled);  // positive xy_hole_compensation enlarges holes -> shrinks solid
+                        const bool  has_solid_shrink  = (contour_shrink_s < 0.f) || (hole_shrink_s > 0.f);
 
-                            // BBS: clipping regions, priority is given to the first regions.
-                            Polygons processed;
-                            for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
-                                ExPolygons slices = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
-                                if (max_growth > 0.f) {
-                                    slices = intersection_ex(offset_ex(slices, max_growth), merged_poly_for_holes_growing);
+                        if (max_solid_grow > 0.f) {
+                            // Merge regions so internal seams are not treated as outer contours or holes, then grow
+                            // only into the outer-contour / hole-shrink expansion rim while preserving internal region boundaries.
+                            const float eps_s           = float(SCALED_EPSILON);
+                            const ExPolygons pre_merged = offset_ex(layer->merged(eps_s), -eps_s);
+                            const ExPolygons grown_merged = _shrink_contour_holes(
+                                contour_grow_s, std::min(0.f, xy_hole_scaled), pre_merged);
+                            const ExPolygons grown_rim  = diff_ex(grown_merged, offset_ex(pre_merged, -2.f * eps_s));
+
+                            if (!grown_rim.empty()) {
+                                Polygons claimed;
+                                for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
+                                    ExPolygons orig_slices = to_expolygons(std::move(layer->m_regions[region_id]->slices.surfaces));
+                                    if (!orig_slices.empty()) {
+                                        ExPolygons extra = intersection_ex(
+                                            offset_ex(orig_slices, max_solid_grow + 2.f * eps_s), grown_rim);
+                                        if (!extra.empty()) {
+                                            orig_slices = union_ex(orig_slices, extra);
+                                            if (region_id > 0 && !claimed.empty())
+                                                orig_slices = diff_ex(to_polygons(std::move(orig_slices)), claimed);
+                                        }
+                                        if (region_id + 1 < layer->regions().size())
+                                            polygons_append(claimed, orig_slices);
+                                    }
+                                    layer->m_regions[region_id]->slices.set(std::move(orig_slices), stInternal);
                                 }
-
-                                //BBS: Trim by the slices of already processed regions.
-                                if (region_id > 0)
-                                    slices = diff_ex(to_polygons(std::move(slices)), processed);
-                                if (region_id + 1 < layer->regions().size())
-                                    // Collect the already processed regions to trim the to be processed regions.
-                                    polygons_append(processed, slices);
-                                layer->m_regions[region_id]->slices.set(std::move(slices), stInternal);
                             }
                         }
-                        if (min_growth < 0.f || apply_elfoot) {
-                            // Apply the negative XY compensation. (the ones that is <0)
+                        if (has_solid_shrink || apply_elfoot) {
+                            // Merge regions with SCALED_EPSILON (never slice_closing_radius*1.5 only on elephant-foot layers,
+                            // which fused nearby islands on layer 1 while leaving layers 2+ separate), apply solid-shrinking
+                            // XY compensation first so lslices_elfoot_uncompensated matches upper layers, then apply elephant-foot.
+                            ExPolygons xy_compensated_merged = offset_ex(
+                                layer->merged(float(SCALED_EPSILON)), -float(SCALED_EPSILON));
+                            if (has_solid_shrink) {
+                                xy_compensated_merged = _shrink_contour_holes(
+                                    contour_shrink_s, hole_shrink_s, xy_compensated_merged);
+                            }
                             ExPolygons trimming;
-                            const float eps = float(scale_(m_config.slice_closing_radius.value) * 1.5);
                             if (apply_elfoot) {
-                                ExPolygons expolygons_to_compensate = offset_ex(layer->merged(eps), -eps);
-                                lslices_elfoot_uncompensated[layer_id] = expolygons_to_compensate;
+                                lslices_elfoot_uncompensated[layer_id] = xy_compensated_merged;
                                 trimming = elephant_foot_separate
                                     ? Slic3r::elephant_foot_compensation_contour_holes(
-                                          expolygons_to_compensate, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm, elfoot_hole_mm)
-                                    : Slic3r::elephant_foot_compensation(
-                                          expolygons_to_compensate, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm);
+                                          xy_compensated_merged, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm, elfoot_hole_mm)
+                                    : union_ex(Slic3r::elephant_foot_compensation(
+                                          xy_compensated_merged, layer->m_regions.front()->flow(frExternalPerimeter), elfoot_contour_mm));
                             } else {
-                                trimming = layer->merged(float(SCALED_EPSILON));
+                                trimming = std::move(xy_compensated_merged);
                             }
-                            if (min_growth < 0.0f)
-                                trimming = _shrink_contour_holes(std::min(0.f, xy_contour_scaled),
-                                                                 std::min(0.f, xy_hole_scaled),
-                                                                 trimming);
-                            //BBS: trim surfaces
+                            const Polygons trimming_polys = to_polygons(trimming);
                             for (size_t region_id = 0; region_id < layer->regions().size(); ++region_id) {
-                                // BBS: split trimming result by region
                                 ExPolygons contour_exp = to_expolygons(std::move(layer->regions()[region_id]->slices.surfaces));
-
-                                layer->regions()[region_id]->slices.set(intersection_ex(contour_exp, to_polygons(trimming)), stInternal);
+                                layer->regions()[region_id]->slices.set(intersection_ex(contour_exp, trimming_polys), stInternal);
                             }
                         }
 	                }

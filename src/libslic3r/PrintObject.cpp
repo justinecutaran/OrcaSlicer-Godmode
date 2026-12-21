@@ -3251,7 +3251,7 @@ template<typename T> void debug_draw(std::string name, const T& a, const T& b, c
 
 // Whether a fill surface of the layer with the given id prints at full density, by the density Fill.cpp gives its type, once
 // bridge_over_infill() and combine_infill() have run.
-static bool prints_dense(const Surface &surface, const PrintRegionConfig &region_config, const PrintObjectConfig &object_config, size_t layer_id)
+static bool prints_dense(const Surface &surface, const PrintRegionConfig &region_config, const PrintObjectConfig &object_config, const Layer &layer)
 {
     switch (surface.surface_type) {
     case stInternal: return region_config.sparse_infill_density.value == 100;
@@ -3261,10 +3261,16 @@ static bool prints_dense(const Surface &surface, const PrintRegionConfig &region
     case stInternalSolid:
         // Elephant foot compensation thins it on the layers just above the first, and combining infill leaves voids below
         // the top layer of each group.
-        if (region_config.infill_combination.value ||
-            (object_config.elefant_foot_layers_density.value < 100 && layer_id > 0 &&
-             layer_id <= size_t(object_config.elefant_foot_compensation_layers.value)))
+        if (region_config.infill_combination.value)
             return false;
+        if (object_config.elefant_foot_layers_density.value < 100 && layer.id() > 0) {
+            if (object_config.elefant_foot_compensation_height.value > EPSILON) {
+                if (layer.bottom_z() < object_config.elefant_foot_compensation_height.value - EPSILON)
+                    return false;
+            } else if (layer.id() <= size_t(object_config.elefant_foot_compensation_layers.value)) {
+                return false;
+            }
+        }
         // Where it lies over sparse infill, bridge_over_infill() turns it into an internal bridge.
         [[fallthrough]];
     case stInternalBridge:
@@ -3336,7 +3342,7 @@ void PrintObject::bridge_over_infill()
                             Polygons p = to_polygons(surface.expolygon);
                             lower_layer_solids.insert(lower_layer_solids.end(), p.begin(), p.end());
                         }
-                        dense_below = dense_below && prints_dense(surface, region->region().config(), po->config(), layer->lower_layer->id());
+                        dense_below = dense_below && prints_dense(surface, region->region().config(), po->config(), *layer->lower_layer);
                     }
                 }
                 unsupported_area = closing(unsupported_area, float(SCALED_EPSILON));

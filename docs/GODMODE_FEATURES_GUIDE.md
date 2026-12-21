@@ -174,8 +174,8 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
 | **Elephant foot taper profile** | `Quality → Precision` | `elefant_foot_compensation_profile` | Enum | `linear` | `linear`, `quadratic`, `convex`, `uniform` |
 
 **Key safeguards:**
-- Compensation becomes strictly `0` at and above `elefant_foot_compensation_height`.
-- Uncompensated `lslices` are preserved internally so upper layers never falsely trigger overhang detection or spurious support/bridge paths.
+- Compensation becomes strictly `0` at and above `elefant_foot_compensation_height` (including `elefant_foot_layers_density` solid-infill density tapering when `< 100%`).
+- Uncompensated `lslices` (with full `xy_contour_compensation` and `xy_hole_compensation` already applied across both single-region and multi-region/modifier objects, without closing gaps between nearby islands on Layer 1) are preserved internally so upper layers (`Layers 2–4`) never falsely trigger overhang detection or spurious bottom-bridge shells.
 
 ---
 

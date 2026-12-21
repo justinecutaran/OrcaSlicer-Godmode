@@ -740,3 +740,173 @@ TEST_CASE("Z contouring follows the surface of each instance as it is turned", "
         CHECK(lifted > 0);
     }
 }
+
+namespace {
+
+BoundingBox outer_wall_bbox_for_layer(const Layer &layer)
+{
+    BoundingBox bbox;
+    std::function<void(const ExtrusionEntity &)> visit = [&](const ExtrusionEntity &entity) {
+        if (const auto *path = dynamic_cast<const ExtrusionPath *>(&entity)) {
+            if (path->role() == erExternalPerimeter) {
+                const coord_t half_w = coord_t(0.5 * scale_(path->width));
+                for (const Point3 &pt : path->polyline.points) {
+                    bbox.merge(Point(pt.x() - half_w, pt.y() - half_w));
+                    bbox.merge(Point(pt.x() + half_w, pt.y() + half_w));
+                }
+            }
+        } else if (const auto *multipath = dynamic_cast<const ExtrusionMultiPath *>(&entity)) {
+            for (const ExtrusionPath &path : multipath->paths)
+                visit(path);
+        } else if (const auto *loop = dynamic_cast<const ExtrusionLoop *>(&entity)) {
+            for (const ExtrusionPath &path : loop->paths)
+                visit(path);
+        } else if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection *>(&entity)) {
+            for (const ExtrusionEntity *child : collection->entities)
+                visit(*child);
+        }
+    };
+    for (const LayerRegion *region : layer.regions())
+        visit(region->perimeters);
+    return bbox;
+}
+
+} // namespace
+
+TEST_CASE("Single-layer elephant foot compensation shrinks only layer 1 and leaves upper layers matched", "[PrintObject][ElephantFoot]")
+{
+    Print print;
+    init_and_process_print({ cube(20.0) }, print, {
+        { "layer_height",                     0.2 },
+        { "initial_layer_print_height",       0.2 },
+        { "outer_wall_line_width",            0.5 },
+        { "initial_layer_line_width",         0.5 },
+        { "xy_contour_compensation",          0.06 },
+        { "xy_hole_compensation",            -0.06 },
+        { "elefant_foot_compensation",        0.225 },
+        { "elefant_foot_compensation_layers", 1 },
+        { "elefant_foot_compensation_height", 0.0 },
+        { "elefant_foot_layers_density",     "100%" }
+    });
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject &obj = *print.objects().front();
+    REQUIRE(obj.layer_count() >= 5);
+
+    const BoundingBox bb1 = outer_wall_bbox_for_layer(*obj.get_layer(0));
+    const BoundingBox bb2 = outer_wall_bbox_for_layer(*obj.get_layer(1));
+    const BoundingBox bb3 = outer_wall_bbox_for_layer(*obj.get_layer(2));
+    const BoundingBox bb4 = outer_wall_bbox_for_layer(*obj.get_layer(3));
+    const BoundingBox bb5 = outer_wall_bbox_for_layer(*obj.get_layer(4));
+
+    const double span1_x = unscale<double>(bb1.size().x());
+    const double span2_x = unscale<double>(bb2.size().x());
+    const double span1_y = unscale<double>(bb1.size().y());
+    const double span2_y = unscale<double>(bb2.size().y());
+
+    REQUIRE_THAT(span2_x - span1_x, Catch::Matchers::WithinAbs(0.45, 0.015));
+    REQUIRE_THAT(span2_y - span1_y, Catch::Matchers::WithinAbs(0.45, 0.015));
+    REQUIRE_THAT(unscale<double>(bb3.size().x()), Catch::Matchers::WithinAbs(span2_x, 1e-3));
+    REQUIRE_THAT(unscale<double>(bb4.size().x()), Catch::Matchers::WithinAbs(span2_x, 1e-3));
+    REQUIRE_THAT(unscale<double>(bb5.size().x()), Catch::Matchers::WithinAbs(span2_x, 1e-3));
+    REQUIRE_THAT(unscale<double>(bb3.size().y()), Catch::Matchers::WithinAbs(span2_y, 1e-3));
+    REQUIRE_THAT(unscale<double>(bb4.size().y()), Catch::Matchers::WithinAbs(span2_y, 1e-3));
+    REQUIRE_THAT(unscale<double>(bb5.size().y()), Catch::Matchers::WithinAbs(span2_y, 1e-3));
+}
+
+TEST_CASE("Multi-region XY contour and hole compensation stays consistent with single-layer elephant foot", "[PrintObject][ElephantFoot][Regression]")
+{
+    // Build a 20x20x2mm block with a 10x10mm center through-hole ([5,15]x[5,15]) plus a second 6x20x2mm tab
+    // separated by a 0.22mm raw gap (0.10mm gap after +0.06mm contour expansion, which is < 2 * 1.5 * 0.049mm
+    // slice_closing_radius and previously fused into 1 island on layer 1 only when a modifier created >1 region).
+    TriangleMesh main_mesh = make_cube(20.0, 20.0, 2.0);
+    TriangleMesh tab_mesh  = make_cube(6.0, 20.0, 2.0);
+    tab_mesh.translate(20.22f, 0.0f, 0.0f);
+    main_mesh.merge(tab_mesh);
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "layer_height",                     "0.2" },
+        { "initial_layer_print_height",       "0.2" },
+        { "outer_wall_line_width",            "0.5" },
+        { "initial_layer_line_width",         "0.5" },
+        { "slice_closing_radius",             "0.049" },
+        { "xy_contour_compensation",          "0.06" },
+        { "xy_hole_compensation",            "-0.06" },
+        { "elefant_foot_compensation",        "0.225" },
+        { "elefant_foot_compensation_layers", "1" },
+        { "elefant_foot_compensation_height", "0" },
+        { "elefant_foot_layers_density",      "100%" }
+    });
+
+    Model model;
+    ModelObject *mo = model.add_object();
+    mo->add_volume(std::move(main_mesh));
+    TriangleMesh hole_mesh = make_cube(10.0, 10.0, 4.0);
+    hole_mesh.translate(5.0f, 5.0f, -1.0f);
+    mo->add_volume(std::move(hole_mesh), ModelVolumeType::NEGATIVE_VOLUME);
+    // Add an internal modifier volume inside the 5mm corner wall so the object takes the multi-region slice path.
+    TriangleMesh mod_mesh = make_cube(2.5, 2.5, 2.0);
+    mod_mesh.translate(1.25f, 1.25f, 0.0f);
+    ModelVolume *mod_vol = mo->add_volume(std::move(mod_mesh), ModelVolumeType::PARAMETER_MODIFIER);
+    mod_vol->config.set_key_value("wall_loops", new ConfigOptionInt(4));
+
+    ModelInstance *inst = mo->add_instance();
+    inst->set_offset(Vec3d(100.0, 100.0, 0.0));
+    mo->ensure_on_bed();
+
+    Print print;
+    print.auto_assign_extruders(mo);
+    print.apply(model, config);
+    print.validate();
+    print.set_status_silent();
+    print.process();
+
+    REQUIRE(print.objects().size() == 1);
+    const PrintObject &obj = *print.objects().front();
+    REQUIRE(obj.layer_count() >= 5);
+    REQUIRE(obj.get_layer(0)->region_count() == 2);
+
+    // Layer 1 and Layers 2..5 keep both islands separate (no layer-1-only island fusion).
+    for (int lid = 0; lid < 5; ++lid) {
+        INFO("layer " << lid);
+        REQUIRE(obj.get_layer(lid)->lslices.size() == 2);
+    }
+
+    // Layer 1 uncompensated lslices match Layer 2 lslices so upper layers see zero false overhangs.
+    const BoundingBox lslice0 = get_extents(obj.get_layer(0)->lslices);
+    const BoundingBox lslice1 = get_extents(obj.get_layer(1)->lslices);
+    REQUIRE_THAT(unscale<double>(lslice0.size().x()), Catch::Matchers::WithinAbs(unscale<double>(lslice1.size().x()), 1e-3));
+    REQUIRE_THAT(unscale<double>(lslice0.size().y()), Catch::Matchers::WithinAbs(unscale<double>(lslice1.size().y()), 1e-3));
+
+    // Negative xy_hole_compensation (-0.06mm) shrinks the 10mm hole to 9.88mm on multi-region layers 2..5.
+    bool found_hole_layer2 = false;
+    double hole_span_l2 = 0.0;
+    for (const ExPolygon &ex : obj.get_layer(1)->lslices) {
+        if (!ex.holes.empty()) {
+            found_hole_layer2 = true;
+            hole_span_l2 = unscale<double>(get_extents(ex.holes.front()).size().x());
+        }
+    }
+    REQUIRE(found_hole_layer2);
+    REQUIRE_THAT(hole_span_l2, Catch::Matchers::WithinAbs(9.88, 0.01));
+
+    // No spurious bottom-bridge surfaces on layers 2..4.
+    for (int lid = 1; lid <= 3; ++lid) {
+        for (const LayerRegion *reg : obj.get_layer(lid)->regions()) {
+            INFO("layer " << lid);
+            CHECK(reg->fill_surfaces.filter_by_type(stBottomBridge).empty());
+        }
+    }
+
+    // Outer wall spans: layer 1 is shrunk by 2 * 0.225 = 0.45mm in Y relative to layer 2 (within variable_offset corner smoothing),
+    // and layers 2..5 match each other to the micron.
+    const double y1 = unscale<double>(outer_wall_bbox_for_layer(*obj.get_layer(0)).size().y());
+    const double y2 = unscale<double>(outer_wall_bbox_for_layer(*obj.get_layer(1)).size().y());
+    const double y3 = unscale<double>(outer_wall_bbox_for_layer(*obj.get_layer(2)).size().y());
+    const double y4 = unscale<double>(outer_wall_bbox_for_layer(*obj.get_layer(3)).size().y());
+    const double y5 = unscale<double>(outer_wall_bbox_for_layer(*obj.get_layer(4)).size().y());
+    REQUIRE_THAT(y2 - y1, Catch::Matchers::WithinAbs(0.45, 0.03));
+    REQUIRE_THAT(y3, Catch::Matchers::WithinAbs(y2, 1e-3));
+    REQUIRE_THAT(y4, Catch::Matchers::WithinAbs(y2, 1e-3));
+    REQUIRE_THAT(y5, Catch::Matchers::WithinAbs(y2, 1e-3));
+}

@@ -1645,9 +1645,19 @@ void Layer::make_fills(const FillAdaptive::RegionOctrees* fill_octrees, FillLigh
             // Orca: Elephant foot compensation for solid layers above bottommost by infill density manipulation.
             float elefant_density = f->print_object_config->elefant_foot_layers_density.get_abs_value(1.0);
             if (!is_approx(elefant_density, 1.0f) && surface_fill.surface.is_solid_infill()) {
-                size_t elefant_layers = f->print_object_config->elefant_foot_compensation_layers.value;
-                if (f->layer_id > 0 && f->layer_id <= elefant_layers)
-                    params.density = 1.0f - (1.0f - elefant_density) * (elefant_layers - (f->layer_id - 1)) / elefant_layers; // Reverse calculation - The higher layer number means the higher density. Counting starts from the second layer.
+                const double elefant_height = f->print_object_config->elefant_foot_compensation_height.value;
+                if (elefant_height > EPSILON) {
+                    if (f->layer_id > 0 && this->bottom_z() < elefant_height - EPSILON && !this->object()->layers().empty()) {
+                        const double first_z = this->object()->layers().front()->print_z;
+                        const double span    = std::max(EPSILON, elefant_height - first_z);
+                        const double t       = std::clamp((this->bottom_z() - first_z) / span, 0.0, 1.0);
+                        params.density       = float(elefant_density + (1.0 - elefant_density) * t);
+                    }
+                } else {
+                    size_t elefant_layers = f->print_object_config->elefant_foot_compensation_layers.value;
+                    if (f->layer_id > 0 && f->layer_id <= elefant_layers)
+                        params.density = 1.0f - (1.0f - elefant_density) * (elefant_layers - (f->layer_id - 1)) / elefant_layers; // Reverse calculation - The higher layer number means the higher density. Counting starts from the second layer.
+                }
             }
             // make fill
             const size_t prev_entity_count = m_regions[surface_fill.region_id]->fills.entities.size();
