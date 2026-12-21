@@ -982,3 +982,88 @@ TEST_CASE("Thin-wall window lintel composed solely of erOverhangPerimeter applie
     CHECK(max_lintel_e_per_mm > 0.022);
     CHECK(min_lintel_fan_s >= 254);
 }
+
+TEST_CASE("Wipe on retract never drags across mid-air overhang perimeter bridges", "[LengthTieredBridges]")
+{
+    auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+        TriangleMesh m = make_cube(x1 - x0, y1 - y0, z1 - z0);
+        m.translate(float(x0), float(y0), float(z0));
+        return m;
+    };
+    TriangleMesh window_frame = box(0.0, 0.0, 0.0, 5.0, 2.0, 4.05);
+    window_frame.merge(box(15.0, 0.0, 0.0, 20.0, 2.0, 4.05));
+    window_frame.merge(box(0.0, 0.0, 4.0, 20.0, 2.0, 5.0));
+
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    cfg.set_deserialize_strict({
+        { "wall_generator", "arachne" },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "enable_support", false },
+        { "skirt_loops", 0 },
+        { "brim_type", "no_brim" },
+        { "wall_loops", 3 },
+        { "outer_wall_line_width", 0.5 },
+        { "inner_wall_line_width", 0.5 },
+        { "seam_slope_type", "all" },
+        { "seam_slope_min_length", 10.0 },
+        { "wipe", true },
+        { "wipe_distance", 2.0 },
+        { "retraction_length", 0.8 },
+        { "use_relative_e_distances", true },
+        { "gcode_comments", true }
+    });
+
+    const std::string gcode = Test::slice({ window_frame }, cfg);
+
+    // Find the X bounding box of the bridge layer (Z=4.2) and verify zero negative-E wipe moves
+    // travel across the clear 10 mm bridge span interior.
+    bool in_lintel_layer = false;
+    double cx = 0.0, cy = 0.0;
+    double min_x = 1e9, max_x = -1e9;
+    struct WipeSeg { double x0, x1; };
+    std::vector<WipeSeg> wipe_segs;
+
+    auto parse = [](const std::string &l, const char *k, double &o) {
+        const size_t p = l.find(k);
+        if (p == std::string::npos) return false;
+        o = std::atof(l.c_str() + p + 2);
+        return true;
+    };
+
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            in_lintel_layer = (std::abs(std::stod(line.substr(3)) - 4.2) < 0.05);
+            continue;
+        }
+        if (!in_lintel_layer) continue;
+        if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+            const double px = cx;
+            const bool hx = parse(line, " X", cx);
+            const bool hy = parse(line, " Y", cy);
+            const size_t ep = line.find(" E");
+            if (hx) {
+                min_x = std::min(min_x, cx);
+                max_x = std::max(max_x, cx);
+            }
+            if (ep != std::string::npos && (hx || hy)) {
+                const double de = std::atof(line.c_str() + ep + 2);
+                if (de < -1e-6 && std::abs(cx - px) > 0.05)
+                    wipe_segs.push_back({ std::min(px, cx), std::max(px, cx) });
+            }
+        }
+    }
+
+    REQUIRE(max_x - min_x > 18.0);
+    // Clear 10 mm bridge span sits in [min_x + 5.0, max_x - 5.0]; check interior [min_x + 5.4, max_x - 5.4].
+    const double gap_lo = min_x + 5.4;
+    const double gap_hi = max_x - 5.4;
+    int midair_wipes = 0;
+    for (const auto &ws : wipe_segs) {
+        if (ws.x1 > gap_lo && ws.x0 < gap_hi)
+            ++midair_wipes;
+    }
+    CHECK(midair_wipes == 0);
+}

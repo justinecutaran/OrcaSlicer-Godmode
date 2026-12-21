@@ -97,7 +97,7 @@ public:
     // Orca: calculate the retraction portions that can be emitted at wipe speed.
     RetractionValues calculateWipeRetractionLengths(GCode& gcodegen, bool toolchange);
     // Orca: rebuild the stored path while deduplicating shared path boundaries.
-    void update_path(const ExtrusionPaths &paths, bool reverse = false);
+    void update_path(const ExtrusionPaths &paths, bool reverse = false, bool stop_before_unsupported = false);
 };
 
 class WipeTowerIntegration {

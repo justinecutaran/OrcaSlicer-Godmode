@@ -693,7 +693,7 @@ Classifies overhanging perimeter segments by physical tension geometry — **Str
   - `Curved overhang max radius` (`overhang_geometry_max_radius`, mm, default `25.0`, range `1–500`)
   - `Force Inner/Outer on concave overhangs` (`overhang_concave_inner_first`, bool, default `true`)
   - Per-geometry profiles (`straight`, `convex`, `concave`):
-    - `overhang_<g>_speed` (`mm/s` or `%`, `0` = inherit; defaults `25` / `35` / `12 mm/s`)
+    - `overhang_<g>_speed` (`mm/s` or `%`, `0` = inherit; defaults `25` / `35` / `12 mm/s` — on extreme `>= 85%` cantilevered overhangs (`overlap <= 0.15`), never overrides Orca's dynamic `overhang_4_4_speed` upward)
     - `overhang_<g>_flow` (flow multiplier, `0` = inherit; defaults `1.00` / `1.00` / `1.05` — automatically un-applies `bridge_flow` on `erOverhangPerimeter` only when `bridge_flow` was actually baked into `path.mm3_per_mm`, tracking Arachne `thick_bridges = false` paths via `ExtrusionPath::unscaled_bridge_flow` so Arachne overhangs are never inflated by `1 / bridge_flow`)
     - `overhang_<g>_acceleration` (`mm/s²`, `0` = inherit)
     - `overhang_<g>_fan_speed` (`%`, `-1` = inherit standard overhang/layer fan, `0–100` = exact fan %)
@@ -701,6 +701,7 @@ Classifies overhanging perimeter segments by physical tension geometry — **Str
   - Uses exact Menger circumcircle curvature over a midpoint arc window combined with the orientation-invariant signed-distance gradient of `prev->lslices` (`d(M + ε·δ̂) - d(M - ε·δ̂)`), remaining 100% immune to `overhang_reverse` loop reversal and open Arachne paths.
   - `island_has_concave_overhang()` switches only concave-overhanging islands (e.g., female inner threads) to `Inner/Outer` while keeping convex islands (e.g., male screws on the same plate) on global `wall_sequence`.
   - Emits per-segment `dE * flow_multiplier`, dynamic acceleration transitions, and parameterized `;_OVERHANG_GEOM_FAN_START <pct>` / `;_OVERHANG_GEOM_FAN_END` markers consumed by `CoolingBuffer`.
+  - `Wipe::update_path()` stops non-inward loop wipes and reverse multipath wipes before `erOverhangPerimeter` / bridge paths so wipe-on-retract never drags across freshly bridged or cantilevered mid-air strands (while preserving `wipe_inward` offsets onto supported inner walls).
 - Key files: `src/libslic3r/GCode/OverhangGeometry.{hpp,cpp}`, `src/libslic3r/GCode/ExtrusionProcessor.hpp`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/GCode/CoolingBuffer.cpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/GUI_Factories.cpp`, `docs/HLSD/geometry-overhangs.md`.
 - Tests: `tests/libslic3r/test_overhang_geometry.cpp`, `tests/fff_print/test_overhang_geometry.cpp` (`[OverhangGeometry]`).
 

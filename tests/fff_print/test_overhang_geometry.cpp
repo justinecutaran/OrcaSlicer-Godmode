@@ -568,3 +568,94 @@ TEST_CASE("Inner/Outer/Inner switches thin overhanging pillars to Inner/Outer an
     CHECK(first_wall_type_on_oh_layer == "Inner wall");
     CHECK(overhang_sloped_z_moves == 0);
 }
+
+TEST_CASE("Extreme >= 85% cantilevered lip respects overhang_4_4_speed under geometry overhangs", "[OverhangGeometry]")
+{
+    // A 12x12 mm box from Z=0..2.0 mm topped by a wider shelf that steps out +0.46 mm on +Y
+    // (92% unsupported on a 0.50 mm outer wall, matching a roof visor eave).
+    indexed_triangle_set its;
+    auto append_box = [&](double x0, double y0, double z0, double x1, double y1, double z1) {
+        const int b = int(its.vertices.size());
+        its.vertices.emplace_back(float(x0), float(y0), float(z0));
+        its.vertices.emplace_back(float(x1), float(y0), float(z0));
+        its.vertices.emplace_back(float(x1), float(y1), float(z0));
+        its.vertices.emplace_back(float(x0), float(y1), float(z0));
+        its.vertices.emplace_back(float(x0), float(y0), float(z1));
+        its.vertices.emplace_back(float(x1), float(y0), float(z1));
+        its.vertices.emplace_back(float(x1), float(y1), float(z1));
+        its.vertices.emplace_back(float(x0), float(y1), float(z1));
+        const int f[12][3] = {
+            {0,2,1},{0,3,2}, {4,5,6},{4,6,7},
+            {0,1,5},{0,5,4}, {2,3,7},{2,7,6},
+            {1,2,6},{1,6,5}, {3,0,4},{3,4,7}
+        };
+        for (const auto &tri : f)
+            its.indices.emplace_back(b + tri[0], b + tri[1], b + tri[2]);
+    };
+    append_box(10.0, 10.0, 0.0, 24.0, 22.0, 2.02);
+    append_box(10.0, 10.0, 2.0, 24.0, 22.46, 3.0);
+
+    TriangleMesh shelf(std::move(its));
+
+    DynamicPrintConfig cfg = make_base_config();
+    cfg.set_deserialize_strict("wall_generator", "arachne");
+    cfg.set_deserialize_strict("outer_wall_line_width", "0.5");
+    cfg.set_deserialize_strict("inner_wall_line_width", "0.5");
+    cfg.set_deserialize_strict("enable_overhang_speed", "1");
+    cfg.set_deserialize_strict("overhang_4_4_speed", "10");
+    cfg.set_deserialize_strict("slowdown_for_curled_perimeters", "1");
+    cfg.set_deserialize_strict("enable_geometry_overhangs", "1");
+    cfg.set_deserialize_strict("overhang_straight_speed", "25");
+    cfg.set_deserialize_strict("overhang_straight_flow", "1.0");
+    cfg.set_deserialize_strict("use_relative_e_distances", "1");
+    cfg.set_deserialize_strict("gcode_comments", "1");
+
+    const std::string gcode = Test::slice({shelf}, cfg);
+
+    // At Z=2.20 mm, the +0.46 mm straight lip must stay at ~10 mm/s (F600), not sped up to 25 mm/s (F1500).
+    double cur_z = 0.0, cur_f = 0.0, cx = 0.0, cy = 0.0;
+    std::string cur_type;
+    int lip_moves = 0;
+    double max_lip_speed = 0.0;
+
+    auto parse = [](const std::string &l, const char *k, double &o) {
+        const size_t p = l.find(k);
+        if (p == std::string::npos) return false;
+        o = std::atof(l.c_str() + p + 2);
+        return true;
+    };
+
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            cur_z = std::stod(line.substr(3));
+            cur_type.clear();
+            continue;
+        }
+        if (std::abs(cur_z - 2.2) > 0.05)
+            continue;
+        if (line.rfind(";TYPE:", 0) == 0) {
+            cur_type = line.substr(6);
+            while (!cur_type.empty() && (cur_type.back() == '\r' || cur_type.back() == ' '))
+                cur_type.pop_back();
+        } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+            parse(line, " F", cur_f);
+            const double px = cx, py = cy;
+            const bool hx = parse(line, " X", cx);
+            const bool hy = parse(line, " Y", cy);
+            const size_t ep = line.find(" E");
+            if (cur_type == "Overhang wall" && ep != std::string::npos && (hx || hy)) {
+                const double de = std::atof(line.c_str() + ep + 2);
+                const double dist = std::hypot(cx - px, cy - py);
+                if (de > 0.0 && dist > 3.0) {
+                    ++lip_moves;
+                    max_lip_speed = std::max(max_lip_speed, cur_f / 60.0);
+                }
+            }
+        }
+    }
+
+    REQUIRE(lip_moves > 0);
+    CHECK(max_lip_speed <= 12.0);
+}

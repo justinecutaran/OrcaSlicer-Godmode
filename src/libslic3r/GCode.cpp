@@ -671,13 +671,31 @@ static std::vector<Vec2d> get_path_of_change_filament(const Print& print)
     }
 
     // Orca: rebuild the stored wipe path while preserving Polyline's boundary deduplication.
-    void Wipe::update_path(const ExtrusionPaths &paths, bool reverse)
+    // When stop_before_unsupported is true, truncate before any erOverhangPerimeter or bridge
+    // so wipe-on-retract never drags across freshly bridged/mid-air strands at wipe speed.
+    void Wipe::update_path(const ExtrusionPaths &paths, bool reverse, bool stop_before_unsupported)
     {
         reset_path();
-        for (const ExtrusionPath& extrusion_path : paths)
-            path.append(extrusion_path.polyline.to_polyline());
-        if (reverse)
-            path.reverse();
+        const auto is_unsupported = [](ExtrusionRole r) {
+            return r == erOverhangPerimeter || is_bridge(r);
+        };
+        if (!reverse) {
+            for (const ExtrusionPath &extrusion_path : paths) {
+                if (stop_before_unsupported && is_unsupported(extrusion_path.role()))
+                    break;
+                path.append(extrusion_path.polyline.to_polyline());
+            }
+        } else {
+            for (auto it = paths.rbegin(); it != paths.rend(); ++it) {
+                if (stop_before_unsupported && is_unsupported(it->role()))
+                    break;
+                Polyline rev = it->polyline.to_polyline();
+                rev.reverse();
+                path.append(rev);
+            }
+        }
+        if (stop_before_unsupported && path.points.size() < 2)
+            reset_path();
     }
 
     std::string Wipe::wipe(GCode& gcodegen,double length, bool toolchange, bool is_last)
@@ -9513,6 +9531,7 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
     // Orca: store loop paths in print order because inward offsets use this orientation.
     if (m_wipe.enable && FILAMENT_CONFIG(wipe)) {
         m_wipe.update_path(paths);
+        bool used_inward_wipe = false;
 
         // A loop's role is its first path's role. An overhanging start must
         // not hide ordinary external-wall segments elsewhere in the loop.
@@ -9561,9 +9580,14 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
                     // Only the stored geometry changes. Like the regular wipe, the path
                     // runs when travel planning retracts and is skipped on short travels.
                     m_wipe.path = std::move(inward_path);
+                    used_inward_wipe = true;
                 }
             }
         }
+        // If wipe stays on the loop path itself (not offset inward onto supported material),
+        // never drag the wipe move across an unsupported overhang perimeter or bridge.
+        if (!used_inward_wipe)
+            m_wipe.update_path(paths, false, true);
     }
 
     // Orca: make the configured inward move before leaving the loop.
@@ -9609,7 +9633,7 @@ std::string GCode::extrude_multi_path(const ExtrusionMultiPath& multipath, const
     // Orca: multipath wipes retrace the extrusion in reverse order.
     // Skip wipe path tracking during active spiral vase layers (m_enable_loop_clipping == false).
     if (m_wipe.enable && FILAMENT_CONFIG(wipe) && m_enable_loop_clipping)
-        m_wipe.update_path(multipath.paths, true);
+        m_wipe.update_path(multipath.paths, true, true);
 
     return gcode;
 }
@@ -11553,6 +11577,12 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                         double geom_speed = prof.speed_is_percent
                             ? (double(point.speed) * (prof.speed_value / 100.0))
                             : std::min(prof.speed_value, max_geom_speed);
+                        // On extreme cantilevered overhangs (>= 85% unsupported, i.e. the 75-100%
+                        // overhang_4_4_speed band), never speed up above Orca's dynamic overhang
+                        // slowdown — e.g. a 25 mm/s straight profile must not override a 10 mm/s
+                        // overhang_4_4_speed on a 90% roof visor lip.
+                        if (NOZZLE_CONFIG(enable_overhang_speed) && !prof.speed_is_percent && point.overlap <= 0.15f)
+                            geom_speed = std::min(geom_speed, double(point.speed));
                         if (effective_cap_mvs > 0.0 && _mm3_per_mm * flow_mult > EPSILON)
                             geom_speed = std::min(geom_speed, effective_cap_mvs / (_mm3_per_mm * flow_mult));
                         point.speed = float(std::max(1.0, geom_speed));
