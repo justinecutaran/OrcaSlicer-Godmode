@@ -143,6 +143,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/ShrinkageCalibrationDialog.hpp
     GUI/BoltBearingStudioDialog.cpp
     GUI/BoltBearingStudioDialog.hpp
+    GUI/MidPrintRecoveryDialog.cpp
+    GUI/MidPrintRecoveryDialog.hpp
     GUI/BedTypeProfilesDialog.cpp
     GUI/BedTypeProfilesDialog.hpp
     GUI/CalibZOffsetDialog.cpp

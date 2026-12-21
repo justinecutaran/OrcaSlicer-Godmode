@@ -59,6 +59,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
 45. [Interlocking Strength Toolpaths (`stagger_perimeters`, `interlocking_solid`, `non_planar_sine_interlock`)](#45-interlocking-strength-toolpaths-stagger_perimeters-interlocking_solid-non_planar_sine_interlock)
 46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio (`enable_small_hole_compensation`, `BoltBearingStudioDialog`)](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio-enable_small_hole_compensation-boltbearingstudiodialog)
+47. [Built-In Mid-Print Recovery Generator (`MidPrintRecovery`, `MidPrintRecoveryDialog`)](#47-built-in-mid-print-recovery-generator-midprintrecovery-midprintrecoverydialog)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -880,6 +881,24 @@ Eliminates the flat `xy_hole_compensation` compromise between tight `M2–M6` sc
   - Procedural watertight `96 × 64 × 6 mm` gauge block (`make_bolt_bearing_clearance_plate_mesh`, 19 features: `M2–M8` tap & clearance holes, `M3/M4` hex nut traps, and `MR105 Ø10 / 625 Ø16 / 608 Ø22 mm` bearing bores) + `WebViewHostDialog` (`BoltBearingStudioDialog.{hpp,cpp}`, `resources/web/dialog/BoltBearingClearance/index.html`) with quick pass/fail fit buttons (`Tight / Snug / Good / Loose`), caliper ID inputs, live Canvas curve plot, closed-form weighted least-squares curve solver, Standard/Annealed session persistence, and 1-click Apply to Filament or Process presets.
 - Key files: `src/libslic3r/SmallHoleCompensation.{hpp,cpp}`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/BoltBearingStudioDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/BoltBearingClearance/index.html`, `docs/HLSD/small-hole-compensation.md`.
 - Tests: `tests/fff_print/test_small_hole_compensation.cpp` (`[SmallHoleCompensation]`).
+
+---
+
+## 47. Built-In Mid-Print Recovery Generator (`MidPrintRecovery`, `MidPrintRecoveryDialog`)
+
+Generates safe, ready-to-print `resume_L<N>.gcode` / `resume_L<N>_step<K>.gcode` recovery files from either the **currently sliced Preview plate** or any `.gcode` file on disk — eliminating error-prone hand-editing and preventing bed-mesh/Z-home toolhead crashes:
+- **Entry points:**
+  - `File → Export → Generate Mid-Print Recovery G-code...`
+  - `Calibration → Mid-Print Recovery Generator (Resume From Layer / Z)`
+  - SpeedDial action `mid_print_recovery` (`Mid-Print Recovery Generator`)
+- **Pure Recovery Engine (`src/libslic3r/GCode/MidPrintRecovery.{hpp,cpp}`):**
+  - Indexes all printable layers, intra-layer extrusion steps, nominal Z heights, and cumulative printed XY footprints (`snap_caliper_z_to_layer()` snaps caliper-measured Z directly to the matching layer, with optional `z_micro_nudge_mm` fine adjustment).
+  - **Collision-Free Bare-Bed Z-Homing (`find_safe_bare_bed_home_point`):** Automatically locates a bare-plate coordinate outside the printed footprint + `36 mm` toolhead margin (`Rear Center`, `Front Center`, or corners), and automatically switches to **Top-of-Part Nozzle Touch (`G92 Z<resume_z>`)** with clear gantry/footprint warnings when full-plate parts leave no bare bed space.
+  - **Exact Modal State Replay:** Reconstructs active tool `T<n>`, printing nozzle & bed temperatures, part/aux/chamber fans (`M106`), Pressure Advance (`M900` / `SET_PRESSURE_ADVANCE`), Z-offset (`G29.1` / `SET_GCODE_OFFSET`), `M83`/`M82` + `G92 E`, `M204` acceleration, `G1 F` feedrate, and Bambu `M624` object labels right up to the chosen layer & intra-layer step, stripping `G29` crash moves and generating tailored safe preambles for **Bambu Lab A1 / A1 Mini** (`G29.2 S1` saved mesh + poop-chute purge/wipe), **Klipper** (`BED_MESH_PROFILE LOAD=default`), and **Marlin / RepRap** (`M420 S1`).
+- **Interactive Studio (`MidPrintRecoveryDialog.{hpp,cpp}`, `resources/web/dialog/MidPrintRecovery/index.html`):**
+  - Live 2D SVG build-plate map showing printed part keepout, green collision-free bare-PEI Z-home target, and cyan resume entry XY, plus live generated G-code preamble preview and 1-click `.gcode` export.
+- Key files: `src/libslic3r/GCode/MidPrintRecovery.{hpp,cpp}`, `src/slic3r/GUI/MidPrintRecoveryDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/MidPrintRecovery/index.html`, `docs/HLSD/mid-print-recovery.md`.
+- Tests: `tests/fff_print/test_mid_print_recovery.cpp` (`[MidPrintRecovery]`).
 
 ---
 

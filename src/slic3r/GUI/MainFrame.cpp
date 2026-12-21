@@ -27,6 +27,7 @@
 #include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
 #include "slic3r/GUI/ShrinkageCalibrationDialog.hpp"
 #include "slic3r/GUI/BoltBearingStudioDialog.hpp"
+#include "slic3r/GUI/MidPrintRecoveryDialog.hpp"
 #include "slic3r/GUI/CalibZOffsetDialog.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -3167,6 +3168,11 @@ void MainFrame::init_menubar_as_editor()
             [this](wxCommandEvent&) { if (m_plater) m_plater->export_gcode(false); }, "menu_export_gcode", nullptr,
             [this]() {return can_export_gcode(); }, this);
 
+        append_menu_item(export_menu, wxID_ANY, _L("Generate Mid-Print Recovery G-code..."),
+            _L("Generate a safe resume_L<N>.gcode from the current sliced plate or any .gcode file"),
+            [this](wxCommandEvent&) { MidPrintRecoveryDialog::open_studio((wxWindow*)this, m_plater); }, "menu_export_gcode", nullptr,
+            []() { return true; }, this);
+
         append_menu_item(export_menu, wxID_ANY, _L("Export toolpaths as OBJ") + dots, _L("Export toolpaths as OBJ"),
             [this](wxCommandEvent&) { if (m_plater != nullptr) m_plater->export_toolpaths_to_obj(); }, "menu_export_toolpaths", nullptr,
             [this]() {return can_export_toolpaths(); }, this);
@@ -3767,6 +3773,11 @@ void MainFrame::init_menubar_as_editor()
             if (auto* tab = dynamic_cast<TabPrinter*>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
                 tab->open_start_sequence_studio();
         }, "", nullptr, []() { return true; }, this);
+
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Mid-Print Recovery Generator (Resume From Layer / Z)"),
+        _L("Recover a paused or failed print safely from a layer number or caliper-measured Z height"),
+        [this](wxCommandEvent&) { MidPrintRecoveryDialog::open_studio((wxWindow*)this, m_plater); }, "", nullptr,
+        []() { return true; }, this);
     m_topbar->GetCalibMenu()->AppendSeparator();
 
     // help
@@ -3904,6 +3915,11 @@ void MainFrame::init_menubar_as_editor()
             if (auto* tab = dynamic_cast<TabPrinter*>(wxGetApp().get_tab(Preset::TYPE_PRINTER)))
                 tab->open_start_sequence_studio();
         }, "", nullptr, []() { return true; }, this);
+
+    append_menu_item(calib_menu, wxID_ANY, _L("Mid-Print Recovery Generator (Resume From Layer / Z)"),
+        _L("Recover a paused or failed print safely from a layer number or caliper-measured Z height"),
+        [this](wxCommandEvent&) { MidPrintRecoveryDialog::open_studio((wxWindow*)this, m_plater); }, "", nullptr,
+        []() { return true; }, this);
     calib_menu->AppendSeparator();
 
     // help

@@ -20,6 +20,7 @@
 #include "PlateSettingsDialog.hpp"
 #include "SceneBenchmark.hpp"
 #include "StartSequenceStudioDialog.hpp"
+#include "MidPrintRecoveryDialog.hpp"
 #include "Tab.hpp"
 #include "DeviceCore/DevManager.h"
 
@@ -317,6 +318,11 @@ std::vector<NativeCommand> build_command_catalog()
         [](const std::string&) { return calib_command(CalibKind::TopSurfaceOptimizer); });
     add_with_icon("calib_bolt_bearing_studio", L("Bolt & Bearing Clearance Studio"), L("Calibration"), "param_precision",
         [](const std::string&) { return calib_command(CalibKind::BoltBearingClearance); });
+    add_with_icon("mid_print_recovery", L("Mid-Print Recovery Generator"), L("Calibration"), "menu_export_gcode",
+        [](const std::string&) {
+            MidPrintRecoveryDialog::open_studio(wxGetApp().mainframe, wxGetApp().plater());
+            return AppActionRunResult{AppActionRunResult::Level::Success};
+        });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.

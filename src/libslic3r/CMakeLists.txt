@@ -277,6 +277,8 @@ set(lisbslic3r_sources
     GCode/MachineKinematics.hpp
     GCode/ConflictChecker.cpp
     GCode/ConflictChecker.hpp
+    GCode/MidPrintRecovery.cpp
+    GCode/MidPrintRecovery.hpp
     GCode/CoolingBuffer.cpp
     GCode/CoolingBuffer.hpp
     GCode/ExclusionVolumePathCheck.cpp

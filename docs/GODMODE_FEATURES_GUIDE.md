@@ -80,6 +80,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
   45. [Interlocking Strength Toolpaths (Stagger Perimeters, Interlocking Solid & Non-Planar Sine)](#45-interlocking-strength-toolpaths-stagger-perimeters-interlocking-solid--non-planar-sine)
   46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio)
+  47. [Built-In Mid-Print Recovery Generator (Resume From Layer / Z)](#47-built-in-mid-print-recovery-generator-resume-from-layer--z)
 
 ---
 
@@ -939,6 +940,20 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 3. Click **`Apply Curve → Filament (Standard / Annealed)`** or **`Apply Curve → Process (Global)`** to save the curve in one click.
 
 *(Full design doc: [`docs/HLSD/small-hole-compensation.md`](HLSD/small-hole-compensation.md))*
+
+---
+
+### 47. Built-In Mid-Print Recovery Generator (Resume From Layer / Z)
+
+**Problem solved:** Recovering a long print after a clog, filament runout, power blip, or pause previously required hand-editing raw `.gcode` — risking nozzle crashes into the part during `G28`/`G29` probing or failed restarts from missing feedrate, fan, PA, or E-axis state.
+
+#### Workflow (`File → Export → Generate Mid-Print Recovery G-code...` or `Calibration → Mid-Print Recovery Generator`)
+1. Click **`Load Current Sliced Plate`** (if your plate is already sliced in Preview) or **`Browse .gcode File…`**.
+2. Measure the printed height on the bed with calipers and click **`Snap`** (or scrub the **Layer** and **Intra-Layer Step** controls directly).
+3. Inspect the live **2D Build Plate & Safe Homing Map** — the generator automatically picks a collision-free bare-PEI Z-home coordinate (`>= 36 mm` clear of the printed part) or switches to **Top-of-Part Nozzle Touch (`G92 Z`)** if the part covers the whole bed.
+4. Select your firmware profile (**`Bambu Lab A1 / A1 Mini`**, **`Klipper`**, or **`Marlin / RepRap`**), review the reconstructed nozzle/bed temps, fan speed, PA, Z-offset, and overhead `Safe Travel Z`, and click **`Export Safe resume_L<N>.gcode…`**.
+
+*(Full design doc: [`docs/HLSD/mid-print-recovery.md`](HLSD/mid-print-recovery.md))*
 
 ## Credits & License Summary
 

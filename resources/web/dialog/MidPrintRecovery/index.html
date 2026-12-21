@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mid-Print Recovery Generator</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171c23; --panel-2: #1e252f; --border: #2a3340;
+    --text: #e6edf3; --muted: #8b98a8; --accent: #38bdf8;
+    --green: #22c55e; --green-bg: rgba(34, 197, 94, 0.15);
+    --amber: #f59e0b; --amber-bg: rgba(245, 158, 11, 0.16);
+    --red: #ef4444; --red-bg: rgba(239, 68, 68, 0.18);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  body.light {
+    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #f1f5f9; --border: #d5dde7;
+    --text: #111827; --muted: #5b6778; --accent: #0284c7;
+    --green: #16a34a; --amber: #d97706; --red: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.45; }
+  .wrap { max-width: 1420px; margin: 0 auto; padding: 14px 18px 30px; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.22rem; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 0.82rem; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; font-size: 0.81rem; font-weight: 600; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #07131c; border-color: var(--accent); }
+  button.green-btn { background: var(--green); color: #041d0d; border-color: var(--green); font-size: 0.9rem; padding: 10px 18px; }
+
+  .grid-main { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1000px) { .grid-main { grid-template-columns: 1fr; } }
+
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .card-head h2 { margin: 0; font-size: 0.84rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+
+  .bed-stage { background: #11151b; border: 1px solid var(--border); border-radius: 11px; aspect-ratio: 1 / 1; width: 100%; overflow: hidden; }
+  .bed-stage svg { width: 100%; height: 100%; display: block; }
+
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .field label { display: block; font-size: 0.72rem; color: var(--muted); margin-bottom: 3px; }
+  .field input, .field select {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 6px 8px; font-family: var(--mono); font-size: 0.81rem;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+  .state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .sbox { background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px; }
+  .sbox .lbl { font-size: 0.68rem; color: var(--muted); }
+  .sbox .val { font-family: var(--mono); font-size: 0.94rem; font-weight: 700; margin-top: 2px; }
+
+  .warn-box { display: none; background: var(--amber-bg); border: 1px solid var(--amber); border-radius: 9px; padding: 8px 12px; margin-bottom: 10px; font-size: 0.8rem; }
+  .warn-box.show { display: block; }
+
+  pre.gcode-preview {
+    margin: 0; background: #0b0e12; border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px 12px; font-family: var(--mono); font-size: 0.75rem; color: #a5f3fc;
+    max-height: 290px; overflow-y: auto; white-space: pre-wrap;
+  }
+  .status-bar { margin-top: 10px; padding: 8px 12px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Mid-Print Recovery Generator</h1>
+      <p>Safe Resume From Layer / Step / Caliper Z · Collision-Free Bare-Bed Homing + Modal State Restoration</p>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="primary" onclick="sendToHost({command:'load_active_plate'})">Load Current Sliced Plate</button>
+      <button onclick="sendToHost({command:'browse_gcode'})">Browse .gcode File…</button>
+    </div>
+  </header>
+
+  <div class="grid-main">
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Build Plate &amp; Safe Homing Map</h2>
+          <span id="fileBadge" style="font-size:0.74rem; font-family:var(--mono); color:var(--accent);">No file loaded</span>
+        </div>
+        <div class="bed-stage">
+          <svg id="bedSvg" viewBox="-16 -16 288 288" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; font-size:0.73rem; color:var(--muted);">
+          <span><b style="color:#ef4444;">■</b> Printed Part Keepout</span>
+          <span><b style="color:#22c55e;">●</b> Safe Bare-PEI Z-Home</span>
+          <span><b style="color:#38bdf8;">✚</b> Resume Entry XY</span>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>1. Pick Resume Layer or Caliper-Measured Z Height</h2>
+          <span id="layerReadout" style="font-family:var(--mono); font-size:0.84rem; font-weight:700; color:var(--accent);">Layer 1 / 1 (Z = 0.20 mm)</span>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <input type="range" id="layerSlider" min="1" max="1" value="1" />
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="layerInput">Resume Layer Number</label>
+            <input type="number" id="layerInput" min="1" value="1" />
+          </div>
+          <div class="field">
+            <label for="caliperZ">Caliper Measured Z (mm → Snap)</label>
+            <div style="display:flex; gap:4px;">
+              <input type="number" id="caliperZ" step="0.05" placeholder="e.g. 2.80" />
+              <button onclick="snapCaliperZ()">Snap</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="stepInput">Intra-Layer Step (<span id="maxStepsLbl">0</span>)</label>
+            <input type="number" id="stepInput" min="0" value="0" />
+          </div>
+          <div class="field">
+            <label for="zNudge">Fine Z Micro-Nudge (mm)</label>
+            <input type="number" id="zNudge" step="0.02" value="0.00" />
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="fwProfile">Firmware Recovery Profile</label>
+            <select id="fwProfile">
+              <option value="0">Bambu Lab A1 / A1 Mini (Saved Mesh + Wiper)</option>
+              <option value="1">Klipper (BED_MESH_PROFILE LOAD)</option>
+              <option value="2">Marlin / RepRap (M420 S1)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="zMode">Z Reference Strategy</label>
+            <select id="zMode">
+              <option value="0">Auto Bare-Bed Z-Home (Collision-Free PEI)</option>
+              <option value="1">Top-of-Part Nozzle Touch (G92 Z)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="zClearance">Overhead Z Clearance (+mm)</label>
+            <input type="number" id="zClearance" step="1" min="5" max="100" value="12" />
+          </div>
+          <div class="field" style="display:flex; align-items:end; padding-bottom:6px;">
+            <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:0.8rem; color:var(--text);">
+              <input type="checkbox" id="optPrime" checked style="width:auto;" /> Off-Part Front Prime Line
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="ovrNozzle">Nozzle Temp Override (°C, blank=auto)</label>
+            <input type="number" id="ovrNozzle" placeholder="Auto from G-code" />
+          </div>
+          <div class="field">
+            <label for="ovrBed">Bed Temp Override (°C, blank=auto)</label>
+            <input type="number" id="ovrBed" placeholder="Auto from G-code" />
+          </div>
+          <div class="field">
+            <label for="ovrFan">Part Fan PWM Override (0–255, blank=auto)</label>
+            <input type="number" id="ovrFan" min="0" max="255" placeholder="Auto from G-code" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>2. Reconstructed Printer State &amp; Safe Recovery Header Preview</h2>
+          <button class="green-btn" onclick="exportRecoveryGcode()">Export Safe resume_L&lt;N&gt;.gcode…</button>
+        </div>
+
+        <div class="warn-box" id="warnBox"></div>
+
+        <div class="state-grid">
+          <div class="sbox"><div class="lbl">Active Tool</div><div class="val" id="stTool">T0</div></div>
+          <div class="sbox"><div class="lbl">Nozzle / Bed</div><div class="val" id="stTemps">— / —</div></div>
+          <div class="sbox"><div class="lbl">Part Fan</div><div class="val" id="stFan">—</div></div>
+          <div class="sbox"><div class="lbl">Entry XY</div><div class="val" id="stXY">—</div></div>
+          <div class="sbox"><div class="lbl">Safe Travel Z</div><div class="val" id="stLiftZ">—</div></div>
+          <div class="sbox"><div class="lbl">Feedrate / PA</div><div class="val" id="stFeedPa">—</div></div>
+        </div>
+
+        <pre class="gcode-preview" id="preambleBox">; Load a sliced plate or browse a .gcode file above to preview the generated safe recovery sequence.</pre>
+        <div class="status-bar" id="statusBar">Ready.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const app = {
+  hasFile: false,
+  bedW: 256,
+  bedD: 256,
+  layers: [],
+  lastPreview: null
+};
+
+function sendToHost(payload) {
+  const msg = JSON.stringify(payload);
+  if (window.wx && typeof window.wx.postMessage === 'function') window.wx.postMessage(msg);
+  else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wx) window.webkit.messageHandlers.wx.postMessage(msg);
+}
+
+function currentLayerInfo() {
+  const ln = parseInt(document.getElementById('layerInput').value, 10) || 1;
+  return app.layers[Math.max(0, Math.min(app.layers.length - 1, ln - 1))] || null;
+}
+
+function drawBedMap(li, prev) {
+  const svg = document.getElementById('bedSvg');
+  const W = app.bedW || 256, D = app.bedD || 256;
+  svg.setAttribute('viewBox', `-14 -14 ${W + 28} ${D + 28}`);
+  const sy = y => D - y;
+
+  let html = `<rect x="0" y="0" width="${W}" height="${D}" rx="6" fill="#18202a" stroke="#475569" stroke-width="1.5" />`;
+  for (let g = 32; g < W; g += 32) html += `<line x1="${g}" y1="0" x2="${g}" y2="${D}" stroke="#222c3a" stroke-width="0.6" />`;
+  for (let g = 32; g < D; g += 32) html += `<line x1="0" y1="${g}" x2="${W}" y2="${g}" stroke="#222c3a" stroke-width="0.6" />`;
+
+  if (li && li.hasBounds) {
+    const pw = Math.max(2, li.maxX - li.minX);
+    const ph = Math.max(2, li.maxY - li.minY);
+    html += `<rect x="${li.minX}" y="${sy(li.maxY)}" width="${pw}" height="${ph}" fill="rgba(239,68,68,0.24)" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="4 2" />`;
+  }
+  if (prev && prev.bareHomeFound) {
+    html += `<circle cx="${prev.bareHomeX}" cy="${sy(prev.bareHomeY)}" r="6" fill="rgba(34,197,94,0.3)" stroke="#22c55e" stroke-width="2" />`;
+  }
+  if (prev && prev.state) {
+    const ex = prev.state.entryX, ey = sy(prev.state.entryY);
+    html += `<circle cx="${ex}" cy="${ey}" r="4.5" fill="#38bdf8" stroke="#fff" stroke-width="1.3" />`;
+  }
+  svg.innerHTML = html;
+}
+
+function gatherOptionsPayload(cmdName) {
+  const ovrN = parseFloat(document.getElementById('ovrNozzle').value);
+  const ovrB = parseFloat(document.getElementById('ovrBed').value);
+  const ovrF = parseInt(document.getElementById('ovrFan').value, 10);
+  return {
+    command: cmdName,
+    layerNum: parseInt(document.getElementById('layerInput').value, 10) || 1,
+    stepOffset: parseInt(document.getElementById('stepInput').value, 10) || 0,
+    profile: parseInt(document.getElementById('fwProfile').value, 10) || 0,
+    zMode: parseInt(document.getElementById('zMode').value, 10) || 0,
+    zClearance: parseFloat(document.getElementById('zClearance').value) || 12.0,
+    zNudge: parseFloat(document.getElementById('zNudge').value) || 0.0,
+    includePrime: document.getElementById('optPrime').checked,
+    overrideNozzleTemp: isNaN(ovrN) ? -1.0 : ovrN,
+    overrideBedTemp: isNaN(ovrB) ? -1.0 : ovrB,
+    overrideFanPwm: isNaN(ovrF) ? -1 : ovrF
+  };
+}
+
+let previewTimer = null;
+function schedulePreview() {
+  if (!app.hasFile) return;
+  const li = currentLayerInfo();
+  if (li) {
+    document.getElementById('layerReadout').textContent =
+      `Layer ${li.layer} / ${app.layers.length} (Z = ${li.z.toFixed(2)} mm)`;
+    document.getElementById('maxStepsLbl').textContent = `0..${Math.max(0, li.steps - 1)}`;
+  }
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    sendToHost(gatherOptionsPayload('preview_recovery'));
+  }, 80);
+}
+
+function snapCaliperZ() {
+  const z = parseFloat(document.getElementById('caliperZ').value);
+  if (!isNaN(z) && app.hasFile) {
+    sendToHost({ command: 'snap_z', caliperZ: z });
+  }
+}
+
+function exportRecoveryGcode() {
+  if (!app.hasFile) {
+    document.getElementById('statusBar').textContent = 'Load a sliced plate or .gcode file first.';
+    return;
+  }
+  sendToHost(gatherOptionsPayload('export_recovery'));
+}
+
+window.HandleMidPrintRecovery = function (msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.cmd === 'analysis') {
+    if (msg.darkMode === false) document.body.classList.add('light');
+    else document.body.classList.remove('light');
+
+    app.hasFile = !!msg.hasFile;
+    app.bedW = msg.bedWidth || 256;
+    app.bedD = msg.bedDepth || 256;
+    app.layers = msg.layers || [];
+    if (!app.hasFile || !app.layers.length) {
+      drawBedMap(null, null);
+      return;
+    }
+
+    document.getElementById('fileBadge').textContent = `${msg.fileName} (${app.layers.length} layers)`;
+    document.getElementById('fwProfile').value = String(msg.detectedProfile || 0);
+    const midL = Math.max(1, Math.round(app.layers.length / 2));
+    const slider = document.getElementById('layerSlider');
+    const lInput = document.getElementById('layerInput');
+    slider.max = app.layers.length;
+    lInput.max = app.layers.length;
+    slider.value = midL;
+    lInput.value = midL;
+    document.getElementById('stepInput').value = 0;
+    document.getElementById('statusBar').textContent = `Loaded ${msg.fileName} (${app.layers.length} layers). Pick your failed layer or caliper Z height.`;
+    schedulePreview();
+    return;
+  }
+  if (msg.cmd === 'snapped_layer') {
+    document.getElementById('layerSlider').value = msg.layerNum;
+    document.getElementById('layerInput').value = msg.layerNum;
+    document.getElementById('stepInput').value = 0;
+    schedulePreview();
+    return;
+  }
+  if (msg.cmd === 'preview') {
+    app.lastPreview = msg;
+    document.getElementById('preambleBox').textContent = msg.preamble || '';
+    const st = msg.state || {};
+    document.getElementById('stTool').textContent   = `T${st.tool ?? 0}`;
+    document.getElementById('stTemps').textContent  = `${st.nozzleTemp}°C / ${st.bedTemp}°C`;
+    document.getElementById('stFan').textContent    = `${Math.round(((st.fanPwm || 0) / 255) * 100)}% (S${st.fanPwm || 0})`;
+    document.getElementById('stXY').textContent     = `${(st.entryX || 0).toFixed(2)}, ${(st.entryY || 0).toFixed(2)}`;
+    document.getElementById('stLiftZ').textContent  = `Z = ${(msg.safeLiftZ || 15).toFixed(2)} mm`;
+    document.getElementById('stFeedPa').textContent = `${(st.feedrate || 0).toFixed(0)} mm/s`;
+
+    const wb = document.getElementById('warnBox');
+    if (Array.isArray(msg.warnings) && msg.warnings.length > 0) {
+      wb.classList.add('show');
+      wb.textContent = msg.warnings.join(' ');
+    } else {
+      wb.classList.remove('show');
+    }
+    drawBedMap(currentLayerInfo(), msg);
+    return;
+  }
+  if (msg.cmd === 'exported' || msg.cmd === 'error') {
+    document.getElementById('statusBar').textContent = msg.message || '';
+  }
+};
+
+document.getElementById('layerSlider').addEventListener('input', e => {
+  document.getElementById('layerInput').value = e.target.value;
+  document.getElementById('stepInput').value = 0;
+  schedulePreview();
+});
+document.getElementById('layerInput').addEventListener('input', e => {
+  document.getElementById('layerSlider').value = e.target.value;
+  document.getElementById('stepInput').value = 0;
+  schedulePreview();
+});
+['stepInput', 'zNudge', 'fwProfile', 'zMode', 'zClearance', 'optPrime', 'ovrNozzle', 'ovrBed', 'ovrFan'].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener('input', schedulePreview);
+  el.addEventListener('change', schedulePreview);
+});
+
+drawBedMap(null, null);
+sendToHost({ command: 'ready' });
+</script>
+</body>
+</html>

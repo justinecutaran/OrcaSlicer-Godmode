@@ -7,6 +7,7 @@ add_executable(${_TEST_NAME}_tests
 	test_adaptive_pa_travel_gating.cpp
 	test_annealed_shrinkage.cpp
 	test_small_hole_compensation.cpp
+	test_mid_print_recovery.cpp
 	test_bed_type_z_offset.cpp
 	test_calib_z_offset.cpp
 	test_calib.cpp
