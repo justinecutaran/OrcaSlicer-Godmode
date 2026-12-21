@@ -1015,6 +1015,25 @@ Automatically audits every sliced plate in Preview for mechanical, dimensional, 
 
 ---
 
+## 55. Preview Weak Z-Plane & Thermal Bonding Heatmap with 1-Click Reinforcement (`WeakZPlaneAnalyzer`, `GCodeViewer`)
+
+Scores every sliced Z layer for mechanical stress risers and thermal inter-layer bonding weaknesses, renders a live 3D Z-halo heatmap in Preview, and reinforces weak Z-bands in 1 click:
+- **Entry points:**
+  - **`Weak Z-Planes`** status pill at the top-left of **3D Preview** (`Weak Z-Planes: Nominal` / `N Band(s)`)
+  - SpeedDial action `weak_z_plane_heatmap` (`Weak Z-Plane & Thermal Bonding Heatmap`)
+- **4-Factor Structural & Thermal Scorer (`src/libslic3r/GCode/WeakZPlaneAnalyzer.{hpp,cpp}`):**
+  - **Cross-Section Neck / Step (`CrossSectionNeck`):** Abrupt extrusion-area step changes and local `±4`-layer cross-section bottlenecks.
+  - **Cold-Weld Thermal Plane (`ColdWeldBonding`):** Long prior-layer cooling (`> 18 s`) paired with high part-cooling fan (`>= 55%`).
+  - **Short-Layer Overheating (`ThermalOverheat`):** Sub-`4.5 s` layer duration with inadequate fan cooling.
+  - **Aligned Seam Stress Stack (`AlignedSeamStack`):** Vertically stacked (`<= 0.9 mm` XY) seams across `±2` layers on slender features.
+- **3D Z-Plane Halo Overlay & 1-Click Reinforcement (`GCodeViewer.{hpp,cpp}`):**
+  - Projects `Green -> Amber -> Crimson` 3D bounding halos around elevated-risk Z planes directly in Preview + a bottom-to-top Z-risk profile bar + **`Inspect Band`** layer-slider isolation.
+  - **`1-Click Reinforce Z-Band`** creates an Undo-safe Plate Height-Range Modifier (`[z_low, z_high]`) applying tailored `+1..+2` `wall_loops`, `stagger_perimeters`, `interlocking_solid`, `seam_position = spRandom`, and/or `outer_wall_speed` throttling.
+- Key files: `src/libslic3r/GCode/WeakZPlaneAnalyzer.{hpp,cpp}`, `src/slic3r/GUI/GCodeViewer.{hpp,cpp}`, `src/slic3r/GUI/NativeCommands.cpp`, `docs/HLSD/weak-z-plane-heatmap.md`.
+- Tests: `tests/fff_print/test_weak_z_plane.cpp` (`[WeakZPlane]`).
+
+---
+
 ## Verified Fixes
 
 - **Multi-Region Elephant's Foot & XY Contour/Hole Compensation Consistency (`PrintObjectSlice.cpp`, `Fill.cpp`, `PrintObject.cpp`, `test_printobject.cpp`):** Fixed three bugs in the multi-region (`m_regions.size() > 1`, e.g. assemblies and objects with modifiers) `make_slices` path when `elefant_foot_compensation` is combined with `xy_contour_compensation` and `xy_hole_compensation`: (1) corrected inverted solid-growth vs. solid-shrink hole sign (`xy_hole_compensation < 0` shrinks holes -> grows solid into holes, while `> 0` enlarges holes -> shrinks solid around holes) while preserving internal modifier region boundaries; (2) replaced the `apply_elfoot`-only `1.5 * slice_closing_radius` merge with `SCALED_EPSILON` across all layers so Layer 1 no longer fuses nearby separate islands into a single connected outline while Layers 2+ stay split; and (3) applied solid-shrinking XY compensation *before* saving `lslices_elfoot_uncompensated` so `layer 0`'s `lslices` matches `layer 1+` and never triggers false overhang / bottom-shell propagation across Layers 2–4. Also added `elefant_foot_compensation_height` support to `elefant_foot_layers_density` in `Fill.cpp` and `prints_dense()`.

@@ -88,6 +88,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   52. [Kinematic (Acceleration-Aware) CoolingBuffer & Off-Part Layer-Time Cooling Dwell](#52-kinematic-acceleration-aware-coolingbuffer--off-part-layer-time-cooling-dwell)
   53. [Visual Preset Diff, Auto-Snapshots & Per-Key Rollback](#53-visual-preset-diff-auto-snapshots--per-key-rollback)
   54. [Pre-Flight Printability & Bedslinger Failure Guard](#54-pre-flight-printability--bedslinger-failure-guard)
+  55. [Preview Weak Z-Plane & Thermal Bonding Heatmap with 1-Click Reinforcement](#55-preview-weak-z-plane--thermal-bonding-heatmap-with-1-click-reinforcement)
 
 ---
 
@@ -1054,6 +1055,19 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 - Click the pill (or run **`Pre-Flight Printability & Bedslinger Failure Guard`** from **SpeedDial**) to inspect `CoM Z`, `Min Y Contact`, `Tip-Over Ratio`, and `Outer-Wall Flow Step`, jump straight to any flagged layer, or apply **1-click fixes** (`Enable 6mm Brim + Z-Dynamics`, `Enable 6mm Outer Brim`, `Use Arachne + Thin Walls`, `Remove Legacy Script`, `Open Slice Audit`).
 
 *(Full design doc: [`docs/HLSD/preflight-guard.md`](HLSD/preflight-guard.md))*
+
+---
+
+### 55. Preview Weak Z-Plane & Thermal Bonding Heatmap with 1-Click Reinforcement
+
+**Problem solved:** Parts rarely snap in random places — they fail along predictable Z-planes where cross-sectional area drops abruptly, long-layer cooling + high fan creates a cold weld, or seams stack vertically up a thin boss.
+
+#### Capabilities in 3D Preview
+1. Click the **`Weak Z-Planes`** pill in the top-left of **Preview** (or run **`Weak Z-Plane & Thermal Bonding Heatmap`** from **SpeedDial**).
+2. Enable **`Show 3D Thermal & Structural Z-Plane Halo Overlay`** to highlight elevated-risk Z planes (`Green → Amber → Crimson`) directly on the 3D sliced model alongside the bottom-to-top Z-risk profile bar.
+3. Click **`Inspect Band`** to isolate any flagged Z band on the layer slider, or click **`1-Click Reinforce Z-Band`** to automatically create an Undo-safe Plate Height-Range Modifier (`[z_low, z_high]`) with extra `wall_loops`, `Stagger Perimeters`, `Interlocking Solid`, `Random` seams, or outer-wall speed throttling tailored to that failure mode.
+
+*(Full design doc: [`docs/HLSD/weak-z-plane-heatmap.md`](HLSD/weak-z-plane-heatmap.md))*
 
 ## Credits & License Summary
 

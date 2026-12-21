@@ -291,6 +291,8 @@ set(lisbslic3r_sources
     GCode/KinematicCooling.hpp
     GCode/PreFlightGuard.cpp
     GCode/PreFlightGuard.hpp
+    GCode/WeakZPlaneAnalyzer.cpp
+    GCode/WeakZPlaneAnalyzer.hpp
     GCode/CoolingBuffer.cpp
     GCode/CoolingBuffer.hpp
     GCode/ExclusionVolumePathCheck.cpp

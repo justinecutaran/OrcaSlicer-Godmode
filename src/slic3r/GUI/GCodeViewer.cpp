@@ -29,6 +29,7 @@
 #include "Preferences.hpp"
 #include "CostEstimation.hpp"
 #include "BedTypeProfilesDialog.hpp"
+#include "GUI_ObjectList.hpp"
 #include "SliceAuditDialog.hpp"
 #include "Tab.hpp"
 #include "libslic3r/ShrinkageAudit.hpp"
@@ -1908,6 +1909,8 @@ void GCodeViewer::load_as_gcode(const GCodeProcessorResult& gcode_result, const 
         }
         m_preflight_report = evaluate_preflight_guard(gcode_result, &print, audit_ptr);
         m_preflight_status_msg.clear();
+        m_weak_z_report = analyze_weak_z_planes(gcode_result);
+        m_weak_z_status_msg.clear();
     }
 
     //BBS: add mutex for protection of gcode result
@@ -2570,6 +2573,7 @@ void GCodeViewer::render_overlay(int canvas_width, int canvas_height, int right_
     m_sequential_view.render_overlay(!m_no_render_path, legend_height, &m_viewer, m_viewer.get_current_vertex().gcode_id, canvas_width, sequential_view_height(canvas_height), right_margin * m_scale, m_viewer.get_view_type());
     render_caliper_and_diff_overlay(canvas_width, canvas_height);
     render_preflight_guard_overlay(canvas_width, canvas_height);
+    render_weak_z_heatmap_overlay(canvas_width, canvas_height);
 
 #if VGCODE_ENABLE_COG_AND_TOOL_MARKERS
     if (is_legend_shown()) {
@@ -6389,6 +6393,232 @@ void GCodeViewer::render_preflight_guard_overlay(int canvas_width, int canvas_he
                         apply_preflight_fix(iss.fix_action);
                 }
                 if (idx + 1 < m_preflight_report.issues.size())
+                    ImGui::Separator();
+                ImGui::PopID();
+            }
+        }
+    }
+    imgui.end();
+}
+
+void GCodeViewer::apply_weak_z_band_reinforcement(const WeakZBand &band)
+{
+    PresetBundle *pb     = wxGetApp().preset_bundle;
+    Plater       *plater = wxGetApp().plater();
+    if (!pb || !plater)
+        return;
+
+    PartPlateList &ppl      = plater->get_partplate_list();
+    PartPlate     *plate    = ppl.get_curr_plate();
+    const int      plate_id = ppl.get_curr_plate_index();
+    if (!plate)
+        return;
+
+    Plater::TakeSnapshot snapshot(plater, _u8L("Reinforce Weak Z-Band"));
+
+    const DynamicPrintConfig &proc_cfg = pb->prints.get_edited_preset().config;
+    const double base_lh    = proc_cfg.has("layer_height") ? proc_cfg.opt_float("layer_height") : 0.2;
+    const int    base_walls = proc_cfg.has("wall_loops") ? proc_cfg.opt_int("wall_loops") : 2;
+    const double base_ow_v  = proc_cfg.has("outer_wall_speed") ? proc_cfg.opt_float("outer_wall_speed", 0) : 120.0;
+
+    DynamicPrintConfig mod_cfg;
+    mod_cfg.set_key_value("layer_height", new ConfigOptionFloat(base_lh));
+    mod_cfg.set_key_value("extruder", new ConfigOptionInt(0));
+    mod_cfg.set_key_value("wall_loops", new ConfigOptionInt(base_walls + std::max(1, band.extra_wall_loops)));
+    if (band.enable_stagger_perimeters)
+        mod_cfg.set_key_value("stagger_perimeters", new ConfigOptionBool(true));
+    if (band.enable_interlocking_solid)
+        mod_cfg.set_key_value("interlocking_solid", new ConfigOptionBool(true));
+    if (band.randomize_seams)
+        mod_cfg.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spRandom));
+    if (band.outer_wall_speed_scale < 0.99 && base_ow_v > 5.0) {
+        const double v = std::max(15.0, std::round(base_ow_v * band.outer_wall_speed_scale));
+        mod_cfg.set_key_value("outer_wall_speed", new ConfigOptionFloats{ v });
+    }
+
+    t_layer_config_ranges &ranges = plate->plate_host().layer_config_ranges();
+    ranges[{ static_cast<coordf_t>(band.z_low_mm), static_cast<coordf_t>(band.z_high_mm) }].assign_config(mod_cfg);
+    plate->update_slice_result_valid_state(false);
+
+    if (ObjectList *olist = wxGetApp().obj_list()) {
+        if (ObjectDataViewModel *om = olist->GetModel()) {
+            const wxDataViewItem plate_item = om->GetItemByPlateId(plate_id);
+            if (plate_item.IsOk()) {
+                wxDataViewItem layers_item = om->GetLayerRootItem(plate_item);
+                if (layers_item.IsOk())
+                    om->Delete(layers_item);
+                layers_item = olist->add_layer_root_item(plate_item);
+                if (layers_item.IsOk())
+                    olist->Expand(plate_item);
+            }
+        }
+    }
+    plater->changed_objects({});
+
+    char msg[196];
+    std::snprintf(msg, sizeof(msg),
+        "Added Plate Height-Range Modifier [%.2f - %.2f mm] (%d walls%s%s). Re-slice to apply!",
+        band.z_low_mm, band.z_high_mm,
+        base_walls + std::max(1, band.extra_wall_loops),
+        band.enable_stagger_perimeters ? " + Stagger" : "",
+        band.enable_interlocking_solid ? " + Interlock" : "");
+    m_weak_z_status_msg = msg;
+}
+
+void GCodeViewer::render_weak_z_heatmap_overlay(int canvas_width, int canvas_height)
+{
+    if (!has_data() || !m_weak_z_report.analyzed)
+        return;
+    (void)canvas_width;
+    (void)canvas_height;
+
+    ImGuiWrapper &imgui = *wxGetApp().imgui();
+
+    auto risk_color_u32 = [](float r, uint8_t alpha) -> ImU32 {
+        const float t = std::clamp(r, 0.0f, 1.0f);
+        uint8_t cr = 0, cg = 0, cb = 0;
+        if (t < 0.5f) {
+            const float u = t * 2.0f;
+            cr = static_cast<uint8_t>(34 + u * (245 - 34));
+            cg = static_cast<uint8_t>(197 + u * (158 - 197));
+            cb = static_cast<uint8_t>(94 + u * (11 - 94));
+        } else {
+            const float u = (t - 0.5f) * 2.0f;
+            cr = static_cast<uint8_t>(245 + u * (239 - 245));
+            cg = static_cast<uint8_t>(158 + u * (68 - 158));
+            cb = static_cast<uint8_t>(11 + u * (68 - 11));
+        }
+        return IM_COL32(cr, cg, cb, alpha);
+    };
+
+    // Draw 3D Weak Z-Plane Heatmap Halos around elevated-risk Z slices when panel + 3D overlay are active
+    if (m_weak_z_panel_open && m_weak_z_heatmap_3d) {
+        ImDrawList *bg = ImGui::GetBackgroundDrawList();
+        if (bg) {
+            const Camera             &camera  = wxGetApp().plater()->get_camera();
+            const Transform3d        &view_m  = camera.get_view_matrix();
+            const Transform3d        &proj_m  = camera.get_projection_matrix();
+            const std::array<int, 4> &vp      = camera.get_viewport();
+            const int                 max_vis = m_layers_slider ? m_layers_slider->GetHigherValue() : 999999;
+            const int                 min_vis = m_layers_slider ? m_layers_slider->GetLowerValue() : 1;
+
+            const size_t stride = std::max<size_t>(1, m_weak_z_report.layers.size() / 220);
+            for (size_t i = 1; i < m_weak_z_report.layers.size(); ++i) {
+                const WeakZLayerScore &ls = m_weak_z_report.layers[i];
+                if (ls.layer_1based < min_vis || ls.layer_1based > max_vis)
+                    continue;
+                const bool high = ls.combined_risk >= 0.38f;
+                if (!high && (i % stride != 0))
+                    continue;
+
+                const double pad = high ? 1.2 : 0.4;
+                const Vec3d corners[4] = {
+                    Vec3d(ls.min_x - pad, ls.min_y - pad, ls.z_mm),
+                    Vec3d(ls.max_x + pad, ls.min_y - pad, ls.z_mm),
+                    Vec3d(ls.max_x + pad, ls.max_y + pad, ls.z_mm),
+                    Vec3d(ls.min_x - pad, ls.max_y + pad, ls.z_mm)
+                };
+                Vec2d scr[4];
+                bool ok = true;
+                for (int c = 0; c < 4; ++c) {
+                    double ndc_z = 0.0;
+                    if (!project_world_to_screen(corners[c], view_m, proj_m, vp, scr[c], ndc_z)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    const ImU32 col = risk_color_u32(ls.combined_risk, high ? 215 : 85);
+                    const float thk = (high ? 2.4f : 1.0f) * m_scale;
+                    for (int c = 0; c < 4; ++c) {
+                        const int cn = (c + 1) & 3;
+                        bg->AddLine(ImVec2(float(scr[c].x()), float(scr[c].y())),
+                                    ImVec2(float(scr[cn].x()), float(scr[cn].y())), col, thk);
+                    }
+                }
+            }
+        }
+    }
+
+    imgui.set_next_window_pos(385.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
+    if (!m_weak_z_panel_open) {
+        if (imgui.begin(std::string("WeakZPlaneHeatmapPill"),
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+            const size_t nb = m_weak_z_report.bands.size();
+            ImVec4 col = nb == 0
+                ? ImVec4(0.12f, 0.48f, 0.35f, 0.92f)
+                : (m_weak_z_report.max_risk >= 0.70f ? ImVec4(0.82f, 0.18f, 0.22f, 0.95f) : ImVec4(0.78f, 0.46f, 0.08f, 0.95f));
+            char txt[96];
+            if (nb == 0)
+                std::snprintf(txt, sizeof(txt), "Weak Z-Planes: Nominal");
+            else
+                std::snprintf(txt, sizeof(txt), "Weak Z-Planes: %zu Band(s)", nb);
+            ImGui::PushStyleColor(ImGuiCol_Button, col);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(std::min(1.0f, col.x + 0.1f), std::min(1.0f, col.y + 0.1f), std::min(1.0f, col.z + 0.1f), 1.0f));
+            if (ImGui::Button(txt))
+                m_weak_z_panel_open = true;
+            ImGui::PopStyleColor(2);
+        }
+        imgui.end();
+        return;
+    }
+
+    if (imgui.begin(std::string("Weak Z-Plane & Thermal Bonding Heatmap"), &m_weak_z_panel_open,
+                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Checkbox("Show 3D Thermal & Structural Z-Plane Halo Overlay", &m_weak_z_heatmap_3d);
+        ImGui::Text("Peak Z-Plane Risk: %.0f%% | Elevated Layers: %d / %zu | Actionable Weak Bands: %zu",
+            m_weak_z_report.max_risk * 100.0f,
+            m_weak_z_report.elevated_layers,
+            m_weak_z_report.layers.size(),
+            m_weak_z_report.bands.size());
+
+        // Horizontal Z-profile color strip (bottom -> top left -> right)
+        if (!m_weak_z_report.layers.empty()) {
+            const ImVec2 p0   = ImGui::GetCursorScreenPos();
+            const float  barw = 460.0f * m_scale;
+            const float  barh = 12.0f * m_scale;
+            ImDrawList  *dl   = ImGui::GetWindowDrawList();
+            const size_t nl   = m_weak_z_report.layers.size();
+            for (size_t i = 0; i < nl; ++i) {
+                const float x0 = p0.x + (float(i) / float(nl)) * barw;
+                const float x1 = p0.x + (float(i + 1) / float(nl)) * barw + 0.5f;
+                dl->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p0.y + barh),
+                                  risk_color_u32(m_weak_z_report.layers[i].combined_risk, 235));
+            }
+            ImGui::Dummy(ImVec2(barw, barh + 4.0f * m_scale));
+        }
+
+        if (!m_weak_z_status_msg.empty()) {
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.34f, 0.89f, 0.55f, 1.0f), "%s", m_weak_z_status_msg.c_str());
+        }
+
+        ImGui::Separator();
+        if (m_weak_z_report.bands.empty()) {
+            ImGui::TextColored(ImVec4(0.34f, 0.89f, 0.55f, 1.0f),
+                "No severe cross-section necks, cold-weld planes, or aligned thin-feature seam stacks detected.");
+        } else {
+            for (size_t idx = 0; idx < m_weak_z_report.bands.size(); ++idx) {
+                const WeakZBand &b = m_weak_z_report.bands[idx];
+                ImGui::PushID(static_cast<int>(idx));
+                const ImVec4 hdr = b.peak_risk >= 0.70f
+                    ? ImVec4(0.97f, 0.35f, 0.35f, 1.0f)
+                    : ImVec4(0.98f, 0.75f, 0.18f, 1.0f);
+                ImGui::TextColored(hdr, "%s", b.summary_label.c_str());
+                ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + 460.0f * m_scale);
+                ImGui::TextUnformatted(b.diagnosis.c_str());
+                ImGui::PopTextWrapPos();
+
+                if (m_layers_slider && ImGui::SmallButton("Inspect Band")) {
+                    const int max_l = std::max(1, m_layers_slider->GetMaxValue());
+                    m_layers_slider->SetLowerValue(std::clamp(b.start_layer_1based, 1, max_l));
+                    m_layers_slider->SetHigherValue(std::clamp(b.end_layer_1based, 1, max_l));
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("1-Click Reinforce Z-Band"))
+                    apply_weak_z_band_reinforcement(b);
+
+                if (idx + 1 < m_weak_z_report.bands.size())
                     ImGui::Separator();
                 ImGui::PopID();
             }

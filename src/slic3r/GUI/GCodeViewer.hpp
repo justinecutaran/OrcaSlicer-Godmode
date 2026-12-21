@@ -6,6 +6,7 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/GCode/PreFlightGuard.hpp"
 #include "libslic3r/GCode/PreviewCaliperMath.hpp"
+#include "libslic3r/GCode/WeakZPlaneAnalyzer.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "IMSlider.hpp"
 #include "GLModel.hpp"
@@ -462,6 +463,7 @@ public:
     bool is_caliper_probe_active() const { return m_caliper_panel_open && m_caliper_probe_enabled; }
     void toggle_caliper_panel() { m_caliper_panel_open = !m_caliper_panel_open; }
     void toggle_preflight_panel() { m_preflight_panel_open = !m_preflight_panel_open; }
+    void toggle_weak_z_panel() { m_weak_z_panel_open = !m_weak_z_panel_open; }
     bool on_caliper_click(const Vec2d& screen_pos, const Camera& camera, bool reset_pair);
     const BoundingBoxf3& get_max_bounding_box() const { return m_max_bounding_box; }
     const BoundingBoxf3& get_shell_bounding_box() const { return m_shell_bounding_box; }
@@ -604,6 +606,14 @@ private:
     std::string          m_preflight_status_msg;
     void                 render_preflight_guard_overlay(int canvas_width, int canvas_height);
     void                 apply_preflight_fix(PreFlightFixAction action);
+
+    // FEAT-11: Preview Weak Z-Plane & Thermal Bonding Heatmap with 1-Click Reinforcement
+    bool                 m_weak_z_panel_open { false };
+    bool                 m_weak_z_heatmap_3d { true };
+    WeakZPlaneReport     m_weak_z_report;
+    std::string          m_weak_z_status_msg;
+    void                 render_weak_z_heatmap_overlay(int canvas_width, int canvas_height);
+    void                 apply_weak_z_band_reinforcement(const WeakZBand &band);
 };
 
 } // namespace GUI

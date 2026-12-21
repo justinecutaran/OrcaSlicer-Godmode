@@ -15,6 +15,7 @@ add_executable(${_TEST_NAME}_tests
 	test_kinematic_cooling.cpp
 	test_preset_history.cpp
 	test_preflight_guard.cpp
+	test_weak_z_plane.cpp
 	test_bed_type_z_offset.cpp
 	test_calib_z_offset.cpp
 	test_calib.cpp

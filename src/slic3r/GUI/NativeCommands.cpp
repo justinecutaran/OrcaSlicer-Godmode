@@ -357,6 +357,17 @@ std::vector<NativeCommand> build_command_catalog()
             }
             return AppActionRunResult{AppActionRunResult::Level::Success};
         });
+    add_with_icon("weak_z_plane_heatmap", L("Weak Z-Plane & Thermal Bonding Heatmap"), L("View"), "param_strength",
+        [](const std::string&) {
+            Plater* plater = wxGetApp().plater();
+            if (!plater)
+                return AppActionRunResult{AppActionRunResult::Level::Info, _L("Slice a plate in Preview first.")};
+            if (GLCanvas3D* canvas = plater->get_current_canvas3D()) {
+                canvas->get_gcode_viewer().toggle_weak_z_panel();
+                canvas->set_as_dirty();
+            }
+            return AppActionRunResult{AppActionRunResult::Level::Success};
+        });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.
