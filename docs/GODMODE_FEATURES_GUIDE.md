@@ -81,6 +81,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   45. [Interlocking Strength Toolpaths (Stagger Perimeters, Interlocking Solid & Non-Planar Sine)](#45-interlocking-strength-toolpaths-stagger-perimeters-interlocking-solid--non-planar-sine)
   46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio)
   47. [Built-In Mid-Print Recovery Generator (Resume From Layer / Z)](#47-built-in-mid-print-recovery-generator-resume-from-layer--z)
+  48. [Bedslinger Z-Height Dynamics Taper (Automatic Height-Based Accel & Speed Ramp)](#48-bedslinger-z-height-dynamics-taper-automatic-height-based-accel--speed-ramp)
 
 ---
 
@@ -954,6 +955,21 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 4. Select your firmware profile (**`Bambu Lab A1 / A1 Mini`**, **`Klipper`**, or **`Marlin / RepRap`**), review the reconstructed nozzle/bed temps, fan speed, PA, Z-offset, and overhead `Safe Travel Z`, and click **`Export Safe resume_L<N>.gcode…`**.
 
 *(Full design doc: [`docs/HLSD/mid-print-recovery.md`](HLSD/mid-print-recovery.md))*
+
+---
+
+### 48. Bedslinger Z-Height Dynamics Taper (Automatic Height-Based Accel & Speed Ramp)
+
+**Problem solved:** On bedslingers like the Bambu Lab A1, tall slender parts wobble along the Y axis as Z rises, causing ringing, seam chatter, or bed detachment — previously requiring 4–5 manual Height Range Modifiers on every tall model.
+
+| Setting (`Speed → Bedslinger Z-height dynamics`) | Config Key | Default | Notes |
+|---|---|---|---|
+| **Enable Z-height dynamics taper** | `enable_z_height_dynamics` | `false` | Master switch (Global, Per-Plate, or Per-Object). |
+| **Auto-scale by Y aspect ratio** | `z_dynamics_auto_aspect` | `true` | Scales taper by `Height / Base_Y_Span` (`0%` on squat parts `AR_y <= 1.2`, `100%` on slender parts `AR_y >= 3.0`). |
+| **Z taper start / full-effect height** | `z_dynamics_start_height`, `z_dynamics_end_height` | `40 mm` / `180 mm` | Smoothstep `C¹` ramp window with zero discrete speed steps on outer walls. |
+| **Min Y/print accel · outer wall speed · travel accel** | `z_dynamics_min_accel_pct`, `z_dynamics_min_outer_wall_speed_pct`, `z_dynamics_min_travel_accel_pct` | `35%` / `55%` / `40%` | Throttles `M201 Y` bed acceleration, `M204` print/travel accel, and external wall speed at high Z. |
+
+*(Full design doc: [`docs/HLSD/z-dynamics-taper.md`](HLSD/z-dynamics-taper.md))*
 
 ## Credits & License Summary
 

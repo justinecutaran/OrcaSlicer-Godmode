@@ -1077,6 +1077,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("small_hole_min_diameter",       have_small_hole_comp, -1, small_hole_reason);
     toggle_line("small_hole_max_diameter",       have_small_hole_comp, -1, small_hole_reason);
 
+    const bool have_z_dyn = config->opt_bool("enable_z_height_dynamics");
+    const wxString z_dyn_reason = _L("Enable Z-height dynamics taper to edit this setting.");
+    for (const char *k : { "z_dynamics_auto_aspect", "z_dynamics_start_height", "z_dynamics_end_height",
+                           "z_dynamics_min_accel_pct", "z_dynamics_min_outer_wall_speed_pct", "z_dynamics_min_travel_accel_pct" })
+        toggle_line(k, have_z_dyn, -1, z_dyn_reason);
+
     bool have_raft = config->opt_int("raft_layers") > 0 && !is_belt_printer;
     if (is_belt_printer)
         toggle_field("raft_layers", false, -1, _L("Rafts are unavailable for belt printers."));

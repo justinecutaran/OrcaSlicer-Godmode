@@ -10510,6 +10510,73 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(12.0));
 
+    def = this->add("enable_z_height_dynamics", coBool);
+    def->label = L("Enable Z-height dynamics taper");
+    def->category = L("Speed");
+    def->tooltip = L("Smoothly tapers Y-axis / print acceleration, outer-wall speed, and travel acceleration as Z height climbs, eliminating tall-part bedslinger wobble, ringing, and bed detachment without manual height-range modifiers.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("z_dynamics_auto_aspect", coBool);
+    def->label = L("Auto-scale by Y aspect ratio");
+    def->category = L("Speed");
+    def->tooltip = L("Automatically scales taper strength by each object's height-to-Y-footprint aspect ratio so wide squat parts print at full speed while tall slender parts receive full anti-wobble tapering.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("z_dynamics_start_height", coFloat);
+    def->label = L("Z taper start height");
+    def->category = L("Speed");
+    def->tooltip = L("Z height above the build plate where acceleration and outer-wall speed begin tapering.");
+    def->sidetext = L("mm");
+    def->min = 1.0;
+    def->max = 1000.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(40.0));
+
+    def = this->add("z_dynamics_end_height", coFloat);
+    def->label = L("Z taper full-effect height");
+    def->category = L("Speed");
+    def->tooltip = L("Z height at and above which acceleration and outer-wall speed reach their configured minimum percentages.");
+    def->sidetext = L("mm");
+    def->min = 5.0;
+    def->max = 1000.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(180.0));
+
+    def = this->add("z_dynamics_min_accel_pct", coPercent);
+    def->label = L("Minimum Y / print acceleration");
+    def->category = L("Speed");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Minimum Y-axis (M201 Y) and print acceleration percentage reached at Z taper full-effect height.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(35));
+
+    def = this->add("z_dynamics_min_outer_wall_speed_pct", coPercent);
+    def->label = L("Minimum outer wall speed");
+    def->category = L("Speed");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Minimum external perimeter speed percentage reached at Z taper full-effect height.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(55));
+
+    def = this->add("z_dynamics_min_travel_accel_pct", coPercent);
+    def->label = L("Minimum travel acceleration");
+    def->category = L("Speed");
+    // xgettext:no-c-format, no-boost-format
+    def->tooltip = L("Minimum travel acceleration percentage reached at Z taper full-effect height.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(40));
+
     def = this->add("hole_to_polyhole", coBool);
     def->label = L("Convert holes to polyholes");
     def->category = L("Quality");

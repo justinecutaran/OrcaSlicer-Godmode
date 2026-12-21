@@ -1498,6 +1498,13 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloat,               small_hole_compensation_boost))
     ((ConfigOptionFloat,               small_hole_min_diameter))
     ((ConfigOptionFloat,               small_hole_max_diameter))
+    ((ConfigOptionBool,                enable_z_height_dynamics))
+    ((ConfigOptionBool,                z_dynamics_auto_aspect))
+    ((ConfigOptionFloat,               z_dynamics_start_height))
+    ((ConfigOptionFloat,               z_dynamics_end_height))
+    ((ConfigOptionPercent,             z_dynamics_min_accel_pct))
+    ((ConfigOptionPercent,             z_dynamics_min_outer_wall_speed_pct))
+    ((ConfigOptionPercent,             z_dynamics_min_travel_accel_pct))
     ((ConfigOptionBool,                use_annealed_shrinkage))
     ((ConfigOptionBool,                flush_into_objects))
     // BBS

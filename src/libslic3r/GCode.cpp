@@ -57,6 +57,7 @@
 #include "libslic3r/format.hpp"
 #include "Time.hpp"
 #include "GCode/ExtrusionProcessor.hpp"
+#include "GCode/ZDynamicsTaper.hpp"
 #include <Eigen/Geometry>
 #include <Shiny/ShinyMacros.h>
 #include <algorithm>
@@ -8302,6 +8303,29 @@ LayerResult GCode::process_layer(
                 m_last_obj_copy = this_object_copy;
                 this->set_origin(unscale(offset));
                 this->on_set_origin(&instance_to_print.print_object, offset);
+                {
+                    const ZDynamicsMultipliers zdyn_obj = evaluate_object_z_dynamics(
+                        instance_to_print.print_object, layer_to_print.print_z());
+                    if ((zdyn_obj.active || m_last_emitted_m201_y > 0) &&
+                        print.config().emit_machine_limits_to_gcode.value &&
+                        m_writer.get_gcode_flavor() != gcfKlipper &&
+                        !print.config().machine_max_acceleration_y.values.empty()) {
+                        const double base_y_max = print.config().machine_max_acceleration_y.values.front();
+                        if (base_y_max > 0.0) {
+                            const int target_y_accel = zdyn_obj.active
+                                ? std::max(250, static_cast<int>(std::lround(base_y_max * zdyn_obj.accel_mult)))
+                                : static_cast<int>(std::lround(base_y_max));
+                            const bool should_emit = (m_last_emitted_m201_y < 0)
+                                ? zdyn_obj.active
+                                : (std::abs(target_y_accel - m_last_emitted_m201_y) >= 25 ||
+                                   (!zdyn_obj.active && target_y_accel != m_last_emitted_m201_y));
+                            if (should_emit) {
+                                gcode += "M201 Y" + std::to_string(target_y_accel) + "\n";
+                                m_last_emitted_m201_y = target_y_accel;
+                            }
+                        }
+                    }
+                }
                 if (visit.first_visit && instance_to_print.object_by_extruder.support != nullptr) {
                     m_layer = layers[instance_to_print.layer_id].support_layer;
                     m_object_layer_over_raft = false;
@@ -11028,6 +11052,11 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         } else {
             acceleration = m_config.default_acceleration.get_at(nozzle);
         }
+        if (!path_on_first_layer) {
+            const ZDynamicsMultipliers zdyn = evaluate_layer_z_dynamics(m_layer);
+            if (zdyn.active && acceleration > 0.0)
+                acceleration = std::max(250.0, acceleration * zdyn.accel_mult);
+        }
         acceleration_i = (unsigned int)floor(acceleration + 0.5);
     }
 
@@ -11136,6 +11165,11 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
             }
         } else if (path.role() == erExternalPerimeter) {
             speed = NOZZLE_CONFIG(outer_wall_speed);
+            if (!path_on_first_layer) {
+                const ZDynamicsMultipliers zdyn = evaluate_layer_z_dynamics(m_layer);
+                if (zdyn.active && speed > 0.0)
+                    speed = std::max(10.0, speed * zdyn.outer_wall_speed_mult);
+            }
             if (sloped) {
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(speed));
             }
@@ -12393,6 +12427,10 @@ std::string GCode::travel_to(const Point& point, ExtrusionRole role, std::string
                     jerk_to_set = NOZZLE_CONFIG(travel_jerk);
             }
         }
+
+        const ZDynamicsMultipliers zdyn = evaluate_layer_z_dynamics(m_layer);
+        if (zdyn.active && acceleration_to_set > 0)
+            acceleration_to_set = std::max(250u, static_cast<unsigned int>(std::lround(acceleration_to_set * zdyn.travel_accel_mult)));
     }
     
     if (m_writer.get_gcode_flavor() == gcfKlipper) {

@@ -3456,6 +3456,15 @@ void TabPrint::build()
         optgroup->append_single_option_line("max_volumetric_extrusion_rate_slope_segment_length", "speed_settings_advanced");
         optgroup->append_single_option_line("extrusion_rate_smoothing_external_perimeter_only", "speed_settings_advanced#apply-only-on-external-features");
 
+        optgroup = page->new_optgroup(L("Bedslinger Z-height dynamics"), L"param_acceleration", 15);
+        optgroup->append_single_option_line("enable_z_height_dynamics", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_auto_aspect", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_start_height", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_end_height", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_min_accel_pct", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_min_outer_wall_speed_pct", "speed_settings_acceleration");
+        optgroup->append_single_option_line("z_dynamics_min_travel_accel_pct", "speed_settings_acceleration");
+
     page = add_options_page(L("Support"), "custom-gcode_support"); // ORCA: icon only visible on placeholders
         optgroup = page->new_optgroup(L("Support process preset"), L"param_support");
         {

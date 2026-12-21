@@ -60,6 +60,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 45. [Interlocking Strength Toolpaths (`stagger_perimeters`, `interlocking_solid`, `non_planar_sine_interlock`)](#45-interlocking-strength-toolpaths-stagger_perimeters-interlocking_solid-non_planar_sine_interlock)
 46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio (`enable_small_hole_compensation`, `BoltBearingStudioDialog`)](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio-enable_small_hole_compensation-boltbearingstudiodialog)
 47. [Built-In Mid-Print Recovery Generator (`MidPrintRecovery`, `MidPrintRecoveryDialog`)](#47-built-in-mid-print-recovery-generator-midprintrecovery-midprintrecoverydialog)
+48. [Bedslinger Z-Height Dynamics Taper (`enable_z_height_dynamics`, `ZDynamicsTaper`)](#48-bedslinger-z-height-dynamics-taper-enable_z_height_dynamics-zdynamicstaper)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -899,6 +900,21 @@ Generates safe, ready-to-print `resume_L<N>.gcode` / `resume_L<N>_step<K>.gcode`
   - Live 2D SVG build-plate map showing printed part keepout, green collision-free bare-PEI Z-home target, and cyan resume entry XY, plus live generated G-code preamble preview and 1-click `.gcode` export.
 - Key files: `src/libslic3r/GCode/MidPrintRecovery.{hpp,cpp}`, `src/slic3r/GUI/MidPrintRecoveryDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.cpp`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/MidPrintRecovery/index.html`, `docs/HLSD/mid-print-recovery.md`.
 - Tests: `tests/fff_print/test_mid_print_recovery.cpp` (`[MidPrintRecovery]`).
+
+---
+
+## 48. Bedslinger Z-Height Dynamics Taper (`enable_z_height_dynamics`, `ZDynamicsTaper`)
+
+Eliminates tall-part Y-axis wobble, upper-layer ringing, and bed detachment on bedslingers (such as the Bambu Lab A1) without stacking manual Height Range Modifiers (100% inert and byte-identical when disabled):
+- **Settings (`Speed → Bedslinger Z-height dynamics`, `PrintObjectConfig` — Global / Plate / Per-Object, `comAdvanced`):**
+  - `Enable Z-height dynamics taper` (`enable_z_height_dynamics`, `coBool`, default `false`).
+  - `Auto-scale by Y aspect ratio` (`z_dynamics_auto_aspect`, `coBool`, default `true`) — computes each object's height-to-first-layer-Y-span aspect ratio \(\text{AR}_y = H_z / W_y\) so wide squat parts (\(\text{AR}_y \le 1.2\)) print at 100% speed while tall slender columns (\(\text{AR}_y \ge 3.0\)) receive full stabilization (and earlier \(Z_{\text{start}}\) above \(\text{AR}_y > 3.5\)).
+  - `Z taper start height` (`z_dynamics_start_height`, `coFloat`, default `40.0 mm`) & `Z taper full-effect height` (`z_dynamics_end_height`, `coFloat`, default `180.0 mm`).
+  - `Minimum Y / print acceleration` (`z_dynamics_min_accel_pct`, `coPercent`, default `35%`), `Minimum outer wall speed` (`z_dynamics_min_outer_wall_speed_pct`, `coPercent`, default `55%`), and `Minimum travel acceleration` (`z_dynamics_min_travel_accel_pct`, `coPercent`, default `40%`).
+- **G-Code Emission (`ZDynamicsTaper.{hpp,cpp}`, `GCode.{hpp,cpp}`):**
+  - Applies a \(C^1\)-continuous smoothstep curve \(u^2(3-2u)\) across `[Z_start, Z_end]`, emitting deduplicated per-axis `M201 Y<accel>` bed-axis limits (restored automatically across multi-object layers when visiting squat objects) alongside smooth print acceleration, outer-wall speed, and travel acceleration scaling.
+- Key files: `src/libslic3r/GCode/ZDynamicsTaper.{hpp,cpp}`, `src/libslic3r/GCode.{hpp,cpp}`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/z-dynamics-taper.md`.
+- Tests: `tests/fff_print/test_z_dynamics_taper.cpp` (`[ZDynamicsTaper]`).
 
 ---
 
