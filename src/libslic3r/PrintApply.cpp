@@ -191,8 +191,13 @@ struct PrintObjectTrafoAndInstances
 };
 
 // Generate a list of trafos and XY offsets for instances of a ModelObject
-// Orca: Updated to include XYZ filament shrinkage compensation
-static std::vector<PrintObjectTrafoAndInstances> print_objects_from_model_object(const ModelObject &model_object, const Vec3d &shrinkage_compensation, bool force_separate_instances = false)
+// Orca: Updated to include XYZ filament shrinkage compensation (+ Godmode native XY skew)
+static std::vector<PrintObjectTrafoAndInstances> print_objects_from_model_object(
+    const ModelObject &model_object,
+    const Vec3d       &shrinkage_compensation,
+    bool               force_separate_instances = false,
+    double             xy_skew_deg              = 0.0,
+    double             bed_center_y             = 0.0)
 {
     std::set<PrintObjectTrafoAndInstances> trafos;
     PrintObjectTrafoAndInstances           trafo;
@@ -201,9 +206,10 @@ static std::vector<PrintObjectTrafoAndInstances> print_objects_from_model_object
     int unique_counter = 0;
     for (ModelInstance *model_instance : model_object.instances) {
         if (model_instance->is_printable()) {
-            // Orca: Updated with XYZ filament shrinkage compensation
+            // Orca: Updated with XYZ filament shrinkage compensation + native XY skew
             Geometry::Transformation model_instance_transformation = model_instance->get_transformation();
-            trafo.trafo = model_instance_transformation.get_matrix_with_applied_shrinkage_compensation(shrinkage_compensation);
+            trafo.trafo = model_instance_transformation.get_matrix_with_applied_shrinkage_compensation(
+                shrinkage_compensation, xy_skew_deg, bed_center_y);
 
             auto shift = Point::new_scale(trafo.trafo.data()[12], trafo.trafo.data()[13]);
             // Reset the XY axes of the transformation.
@@ -229,6 +235,50 @@ static std::vector<PrintObjectTrafoAndInstances> print_objects_from_model_object
 
     //BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", Line %1%: got %2% print objects")%__LINE__ %trafos.size();
     return std::vector<PrintObjectTrafoAndInstances>(trafos.begin(), trafos.end());
+}
+
+static void apply_filament_xy_compensation_overrides(
+    PrintObjectConfig       &cfg,
+    const ModelObject       &mo,
+    const PrintConfig       &print_cfg,
+    const PrintRegionConfig &default_region_cfg,
+    size_t                   num_extruders)
+{
+    if (num_extruders == 0)
+        return;
+
+    int fil_id = default_region_cfg.outer_wall_filament_id.value;
+    if (mo.config.has("outer_wall_filament_id") && mo.config.opt_int("outer_wall_filament_id") > 0) {
+        fil_id = mo.config.opt_int("outer_wall_filament_id");
+    } else if (mo.config.has("extruder") && mo.config.opt_int("extruder") > 0) {
+        fil_id = mo.config.opt_int("extruder");
+    } else {
+        for (const ModelVolume *v : mo.volumes) {
+            if (v && v->is_model_part()) {
+                if (v->config.has("outer_wall_filament_id") && v->config.opt_int("outer_wall_filament_id") > 0)
+                    fil_id = v->config.opt_int("outer_wall_filament_id");
+                else if (v->config.has("extruder") && v->config.opt_int("extruder") > 0)
+                    fil_id = v->config.opt_int("extruder");
+                break;
+            }
+        }
+    }
+    const size_t ext_idx = (static_cast<size_t>(std::max(0, fil_id - 1)) < num_extruders)
+        ? static_cast<size_t>(std::max(0, fil_id - 1))
+        : 0;
+
+    if (!mo.config.has("xy_contour_compensation")) {
+        if (cfg.use_annealed_shrinkage.value && !print_cfg.filament_annealed_xy_contour_compensation.is_nil(ext_idx))
+            cfg.xy_contour_compensation.value = print_cfg.filament_annealed_xy_contour_compensation.get_at(ext_idx);
+        else if (!print_cfg.filament_xy_contour_compensation.is_nil(ext_idx))
+            cfg.xy_contour_compensation.value = print_cfg.filament_xy_contour_compensation.get_at(ext_idx);
+    }
+    if (!mo.config.has("xy_hole_compensation")) {
+        if (cfg.use_annealed_shrinkage.value && !print_cfg.filament_annealed_xy_hole_compensation.is_nil(ext_idx))
+            cfg.xy_hole_compensation.value = print_cfg.filament_annealed_xy_hole_compensation.get_at(ext_idx);
+        else if (!print_cfg.filament_xy_hole_compensation.is_nil(ext_idx))
+            cfg.xy_hole_compensation.value = print_cfg.filament_xy_hole_compensation.get_at(ext_idx);
+    }
 }
 
 // Compare just the layer ranges and their layer heights, not the associated configs.
@@ -1989,8 +2039,17 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
 			if (object_config_changed)
 				model_object.config.assign_config(model_object_new.config);
             const bool print_spiral_changed = std::find(print_diff.begin(), print_diff.end(), "spiral_mode") != print_diff.end();
-            if (! object_diff.empty() || object_config_changed || num_extruders_changed || print_spiral_changed) {
+            const bool filament_xy_changed  =
+                std::any_of(print_diff.begin(), print_diff.end(), [](const std::string &k) {
+                    return k == "filament_xy_contour_compensation" ||
+                           k == "filament_xy_hole_compensation" ||
+                           k == "filament_annealed_xy_contour_compensation" ||
+                           k == "filament_annealed_xy_hole_compensation";
+                }) ||
+                std::find(region_diff.begin(), region_diff.end(), "outer_wall_filament_id") != region_diff.end();
+            if (! object_diff.empty() || object_config_changed || num_extruders_changed || print_spiral_changed || filament_xy_changed) {
                 PrintObjectConfig new_config = PrintObject::object_config_from_model_object(m_default_object_config, model_object, num_extruders, print_variant_index);
+                apply_filament_xy_compensation_overrides(new_config, model_object, m_config, m_default_region_config, num_extruders);
                 const DynamicPrintConfig &obj_dyn_cfg = model_object.config.get();
                 const bool obj_spiral_mode = obj_dyn_cfg.has("spiral_mode") ? obj_dyn_cfg.opt_bool("spiral_mode") : m_config.spiral_mode.value;
                 if (obj_spiral_mode)
@@ -2080,6 +2139,17 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     // 4) Generate PrintObjects from ModelObjects and their instances.
     {
         this->update_shrinkage_compensation(num_extruders, print_variant_index);
+        double bed_center_y = 0.0;
+        if (!m_config.printable_area.values.empty()) {
+            double min_y = m_config.printable_area.values.front().y();
+            double max_y = min_y;
+            for (const Vec2d &pt : m_config.printable_area.values) {
+                min_y = std::min(min_y, pt.y());
+                max_y = std::max(max_y, pt.y());
+            }
+            bed_center_y = 0.5 * (min_y + max_y);
+        }
+        const double xy_skew_deg = m_config.belt_printer.value ? 0.0 : m_config.printer_xy_skew_deg.value;
         PrintObjectPtrs print_objects_new;
         print_objects_new.reserve(std::max(m_objects.size(), m_model.objects.size()));
         bool new_objects = false;
@@ -2087,12 +2157,13 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         // Walk over all new model objects and check, whether there are matching PrintObjects.
         for (ModelObject *model_object : m_model.objects) {
             ModelObjectStatus &model_object_status = const_cast<ModelObjectStatus&>(model_object_status_db.reuse(*model_object));
-            // Orca: Updated for XYZ filament shrink compensation
+            // Orca: Updated for XYZ filament shrink compensation + native XY skew
             // Belt printers: force each instance into its own PrintObject so each
             // gets independent layer Z values (its bed position is folded into them).
             bool belt_force_separate = m_config.belt_printer.value;
             const PrintObjectConfig obj_shrink_cfg = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index);
-            model_object_status.print_instances = print_objects_from_model_object(*model_object, this->shrinkage_compensation_for_object(obj_shrink_cfg), belt_force_separate);
+            model_object_status.print_instances = print_objects_from_model_object(
+                *model_object, this->shrinkage_compensation_for_object(obj_shrink_cfg), belt_force_separate, xy_skew_deg, bed_center_y);
             std::vector<const PrintObjectStatus*> old;
             old.reserve(print_object_status_db.count(*model_object));
             for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(*model_object))
@@ -2124,6 +2195,7 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     print_object->config_apply(print_object_last->config());
                 } else {
                     PrintObjectConfig obj_cfg = PrintObject::object_config_from_model_object(m_default_object_config, *model_object, num_extruders, print_variant_index);
+                    apply_filament_xy_compensation_overrides(obj_cfg, *model_object, m_config, m_default_region_config, num_extruders);
                     if (obj_spiral_mode)
                         normalize_spiral_vase_object_config(obj_cfg);
                     print_object->config_apply(obj_cfg);

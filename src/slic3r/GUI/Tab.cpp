@@ -5872,21 +5872,29 @@ void TabFilament::add_filament_overrides_page()
                                      })
         append_retraction_option(toolchange_optgroup, opt_key, extruder_idx);
 
+    auto process_fallback_key = [](const std::string &opt_key) -> std::string {
+        if (opt_key == "filament_annealed_xy_contour_compensation")
+            return "xy_contour_compensation";
+        if (opt_key == "filament_annealed_xy_hole_compensation")
+            return "xy_hole_compensation";
+        return opt_key.substr(strlen("filament_"));
+    };
+
     ConfigOptionsGroupShp ironing_optgroup = page->new_optgroup(L("Ironing"), L"param_ironing");
-    auto append_ironing_option = [this, ironing_optgroup](const std::string& opt_key, int opt_index)
+    auto append_process_override_option = [this, process_fallback_key](ConfigOptionsGroupShp target_optgroup, const std::string& opt_key, int opt_index)
     {
         Line line {"",""};
-        line = ironing_optgroup->create_single_option_line(ironing_optgroup->get_option(opt_key, opt_index));
+        line = target_optgroup->create_single_option_line(target_optgroup->get_option(opt_key, opt_index));
 
-        line.near_label_widget = [this, optgroup_wk = ConfigOptionsGroupWkp(ironing_optgroup), opt_key, opt_index](wxWindow* parent) {
+        line.near_label_widget = [this, process_fallback_key, optgroup_wk = ConfigOptionsGroupWkp(target_optgroup), opt_key, opt_index](wxWindow* parent) {
             auto check_box = new ::CheckBox(parent); // ORCA modernize checkboxes
-            check_box->Bind(wxEVT_TOGGLEBUTTON, [this, optgroup_wk, opt_key, opt_index](wxCommandEvent& evt) {
+            check_box->Bind(wxEVT_TOGGLEBUTTON, [this, process_fallback_key, optgroup_wk, opt_key, opt_index](wxCommandEvent& evt) {
                 const bool is_checked = evt.IsChecked();
                 if (auto optgroup_sh = optgroup_wk.lock(); optgroup_sh) {
                     if (Field *field = optgroup_sh->get_fieldc(opt_key, opt_index); field != nullptr) {
                         field->toggle(is_checked);
 
-                        const std::string process_opt_key = opt_key.substr(strlen("filament_"));
+                        const std::string process_opt_key = process_fallback_key(opt_key);
                         const auto process_config = m_preset_bundle->prints.get_edited_preset().config;
                         const ConfigOption *process_option = process_config.option(process_opt_key);
                         const auto *process_vector = dynamic_cast<const ConfigOptionVectorBase*>(process_option);
@@ -5949,7 +5957,7 @@ void TabFilament::add_filament_overrides_page()
             return check_box;
         };
 
-        ironing_optgroup->append_line(line);
+        target_optgroup->append_line(line);
     };
 
     for (const std::string opt_key : {  "filament_ironing_flow",
@@ -5957,7 +5965,15 @@ void TabFilament::add_filament_overrides_page()
                                         "filament_ironing_inset",
                                         "filament_ironing_speed"
                                      })
-        append_ironing_option(opt_key, extruder_idx);
+        append_process_override_option(ironing_optgroup, opt_key, extruder_idx);
+
+    ConfigOptionsGroupShp precision_optgroup = page->new_optgroup(L("Dimensional precision"), L"param_quality_precision");
+    for (const std::string opt_key : {  "filament_xy_contour_compensation",
+                                        "filament_xy_hole_compensation",
+                                        "filament_annealed_xy_contour_compensation",
+                                        "filament_annealed_xy_hole_compensation"
+                                     })
+        append_process_override_option(precision_optgroup, opt_key, extruder_idx);
 }
 
 void TabFilament::update_filament_overrides_page(const DynamicPrintConfig* printers_config)
@@ -6088,6 +6104,38 @@ void TabFilament::update_filament_overrides_page(const DynamicPrintConfig* print
                 field->set_value(process_config_value, false);
             }
 
+            field->toggle(is_checked);
+        }
+    }
+
+    // Handle dimensional precision overrides
+    const auto og_precision_it = std::find_if(page->m_optgroups.begin(), page->m_optgroups.end(), [](const ConfigOptionsGroupShp og) { return og->title == "Dimensional precision"; });
+    if (og_precision_it != page->m_optgroups.end())
+    {
+        ConfigOptionsGroupShp precision_optgroup = *og_precision_it;
+        const std::vector<std::pair<std::string, std::string>> precision_keys = {
+            { "filament_xy_contour_compensation",          "xy_contour_compensation" },
+            { "filament_xy_hole_compensation",             "xy_hole_compensation" },
+            { "filament_annealed_xy_contour_compensation", "xy_contour_compensation" },
+            { "filament_annealed_xy_hole_compensation",    "xy_hole_compensation" }
+        };
+        const auto &process_config = m_preset_bundle->prints.get_edited_preset().config;
+        for (const auto &[opt_key, process_opt_key] : precision_keys) {
+            if (m_overrides_options.find(opt_key) == m_overrides_options.end())
+                continue;
+            const auto *opt_vec = dynamic_cast<const ConfigOptionVectorBase*>(m_config->option(opt_key));
+            const bool is_checked = opt_vec != nullptr && !opt_vec->is_nil(extruder_idx);
+            m_overrides_options[opt_key]->Enable(true);
+            m_overrides_options[opt_key]->SetValue(is_checked);
+
+            Field *field = precision_optgroup->get_fieldc(opt_key, 0);
+            if (field == nullptr)
+                continue;
+            if (!is_checked) {
+                const boost::any process_config_value = precision_optgroup->get_config_value(process_config, process_opt_key, 0);
+                field->update_na_value(process_config_value);
+                field->set_value(process_config_value, false);
+            }
             field->toggle(is_checked);
         }
     }
@@ -6891,6 +6939,7 @@ void TabPrinter::build_fff()
         }
         optgroup->append_single_option_line("printer_shrinkage_compensation_x", "printer_basic_information_printable_space#x-axis-shrinkage");
         optgroup->append_single_option_line("printer_shrinkage_compensation_y", "printer_basic_information_printable_space#y-axis-shrinkage");
+        optgroup->append_single_option_line("printer_xy_skew_deg", "printer_basic_information_printable_space#xy-skew");
         optgroup->append_single_option_line("preferred_orientation", "printer_basic_information_printable_space#preferred-orientation");
 
         optgroup = page->new_optgroup(L("Advanced"), L"param_advanced");

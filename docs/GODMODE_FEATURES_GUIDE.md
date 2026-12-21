@@ -770,29 +770,31 @@ When combining multiple objects with **Assemble** (`Merge to assembly`), each so
 
 **Problem solved:** Engineering filaments such as PA6-CF, PET-CF, PPA-CF, PPS-CF, and annealed PLA/PETG shrink differently after oven annealing than right off the build plate — often shrinking in X/Y (`< 100%`) while expanding slightly in Z (`> 100%`). Keeping duplicate filament presets just to swap shrinkage percentages causes settings drift, and measuring XY, Skew, Wall Offsets, and Z shrinkage separately required external spreadsheets and manual post-processing scripts.
 
-#### Part A — Annealed Shrinkage Overrides & Per-Object `Others` Toggle
-1. Open **Filament Settings → Basic information** and enter your post-annealing percentages right below standard `Shrinkage (X/Y/Z)`:
+#### Part A — Native Printer XY Skew, Annealed Shrinkage & Per-Filament XY Wall Overrides
+1. Open **Filament Settings → Basic information** (and **Setting Overrides → Dimensional precision**) or **Printer Settings → Printable space**:
 
 | Setting | Config Key | Default | Notes |
 |---|---|---|---|
-| **Annealed shrinkage (X)** | `filament_annealed_shrinkage_compensation_x` | `100%` | Overrides standard filament X shrinkage when annealed mode is active; still multiplies with printer mechanical X shrinkage. |
-| **Annealed shrinkage (Y)** | `filament_annealed_shrinkage_compensation_y` | `100%` | Overrides standard filament Y shrinkage when annealed mode is active; still multiplies with printer mechanical Y shrinkage. |
-| **Annealed shrinkage (Z)** | `filament_annealed_shrinkage_compensation_z` | `100%` | Supports values above `100%` to shrink printed Z height when a filament expands vertically during annealing. |
-| **Annealed shrinkage** *(Others → Special mode)* | `use_annealed_shrinkage` | `false` | Slice-time toggle available **Globally**, **Per-Plate**, or **Per-Object** so annealed and un-annealed parts can be mixed on the same build plate. |
+| **XY skew compensation** *(Printer)* | `printer_xy_skew_deg` | `0.0°` | Native slicer-level XY frame skew compensation (`measured_angle - 90°`), preview-accurate with no Python script required. |
+| **Annealed shrinkage (X / Y / Z)** | `filament_annealed_shrinkage_compensation_{x,y,z}` | `100%` | Overrides standard filament X/Y/Z shrinkage when annealed mode is active (`> 100%` compensates Z expansion). |
+| **X-Y contour / hole compensation** *(Filament)* | `filament_xy_{contour,hole}_compensation` | `nil` | Optional per-filament standard contour/hole wall overrides (`Setting Overrides → Dimensional precision`). |
+| **Annealed X-Y contour / hole comp.** *(Filament)* | `filament_annealed_xy_{contour,hole}_compensation` | `nil` | Optional post-annealing contour/hole wall overrides activated automatically when `use_annealed_shrinkage` is enabled. |
+| **Annealed shrinkage** *(Others → Special mode)* | `use_annealed_shrinkage` | `false` | Slice-time toggle available **Globally**, **Per-Plate**, or **Per-Object** so annealed and un-annealed parts share the same build plate. |
 
 2. To anneal an entire job, check **Global → Others → Special mode → Annealed shrinkage** before slicing.
-3. To mix **un-annealed and annealed parts on the same build plate**, switch to **Objects** in the Prepare sidebar, select each part that will be oven-annealed, and enable **Others → Special mode → Annealed shrinkage** on that object only — each object slices with its own X/Y/Z shrinkage compensation in a single pass.
+3. To mix **un-annealed and annealed parts on the same build plate**, switch to **Objects** in the Prepare sidebar, select each part that will be oven-annealed, and enable **Others → Special mode → Annealed shrinkage** on that object only — each object slices with its own X/Y/Z shrinkage AND its own standard vs. annealed contour/hole wall compensation in a single pass.
 
-#### Part B — Dimensional Shrinkage Calibration Studio (`Calibration → Dimensional Shrinkage (X / Y / Z & Skew)`)
+#### Part B — Smarter Dimensional Shrinkage Calibration Studio (`Calibration → Dimensional Shrinkage (X / Y / Z & Skew)`)
 1. Open **Calibration → Dimensional Shrinkage (X / Y / Z & Skew)** from the top menu.
-2. Select whether you are calibrating **`As-Printed (Standard)`** or **`Post-Annealing Override`**, then click **`Generate Calibration Plate`** to place the bundled **CaliFlower** (`110 × 110 × 5 mm`) alongside two flat-top Z calibration towers (**`Z_Tower_100mm`** and **`Z_Tower_50mm`**, `10 × 10 mm` footprint with optional `6 mm` brim and Arc Fitting disabled).
-3. Print (and anneal, if calibrating annealed mode), then measure features **`#1–#10`** on the CaliFlower and **`#11–#12`** on the two Z towers (hovering any number highlights the exact caliper jaw surfaces on the interactive SVG diagrams).
-4. **Two-Point Z Slope** automatically computes `(Z100 − Z50) / (100 − 50)` so constant first-layer Z squish never corrupts your Z shrinkage percentage (and reports your measured **1st-Layer Z Bias** in mm).
+   - If your Process preset still carries a legacy Python XY scaling script in `post_process`, an automatic warning banner offers 1-click **`Fold into Baseline & Remove Script`** so you never silently double-compensate.
+2. Click **`Generate Calibration Plate`** to place the bundled **CaliFlower** (`110 × 110 × 5 mm`) alongside **`Z_Tower_100mm`** and **`Z_Tower_50mm`** — this automatically snapshots and **locks your Printed Baseline** (`Shrinkage X/Y/Z`, `XY Skew`, and `Contour/Hole`) so switching between `As-Printed (Standard)` and `Post-Annealing Override` or applying presets never overwrites the baseline your print was sliced with.
+3. Enter your **As-Printed** and **Annealed** caliper readings (`#1–#12`) side-by-side in the same session (switching tabs swaps between persistent tables and displays your **Pure Annealing Shift** delta).
+4. **Two-Point Z Slope** computes `(Z100 − Z50) / (100 − 50)` so constant first-layer squish never corrupts Z shrinkage (and carries Standard Z over automatically if Annealed Z towers are left blank).
 5. Click any one-click Apply button to write directly into your active presets:
-   - **`Apply Standard Shrinkage (X/Y/Z) → Filament`**
-   - **`Apply Annealed Shrinkage (X/Y/Z) → Filament`**
-   - **`Apply Mechanical (X/Y) → Printer`**
-   - **`Apply Contour & Hole Comp. → Process`**
+   - **`Apply Standard Shrinkage (X/Y/Z) → Filament`** & **`Apply Annealed Shrinkage (X/Y/Z) → Filament`**
+   - **`Apply Contour & Hole → Filament (Standard)`** & **`Apply Contour & Hole → Filament (Annealed)`**
+   - **`Apply Native XY Skew → Printer`** & **`Apply Mechanical (X/Y + Skew) → Printer`**
+   - **`Apply Contour & Hole → Process (Global)`**
 
 *(Full design doc: [`docs/HLSD/annealed-shrinkage-calibration.md`](HLSD/annealed-shrinkage-calibration.md))*
 

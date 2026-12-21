@@ -134,7 +134,11 @@ bool is_filament_extruder_override_key(const std::string &opt_key)
            opt_key == "filament_ironing_flow" ||
            opt_key == "filament_ironing_spacing" ||
            opt_key == "filament_ironing_inset" ||
-           opt_key == "filament_ironing_speed";
+           opt_key == "filament_ironing_speed" ||
+           opt_key == "filament_xy_contour_compensation" ||
+           opt_key == "filament_xy_hole_compensation" ||
+           opt_key == "filament_annealed_xy_contour_compensation" ||
+           opt_key == "filament_annealed_xy_hole_compensation";
 }
 
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id)
@@ -4211,6 +4215,60 @@ void PrintConfigDef::init_fff_params()
     def->max = 150;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionPercent(100));
+
+    def = this->add("printer_xy_skew_deg", coFloat);
+    def->label = L("XY skew compensation");
+    def->tooltip = L("Printer-level mechanical XY frame non-orthogonality compensation in degrees (measured angle minus 90 degrees from CaliFlower diagonals). "
+        "Applied natively during slicing alongside X/Y shrinkage so toolpath Preview and G-code are square without any external post-processing script.");
+    def->sidetext = L("°");
+    def->min = -10.0;
+    def->max = 10.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.0));
+
+    def = this->add("filament_xy_contour_compensation", coFloats);
+    def->label = L("X-Y contour compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for X-Y contour compensation (as-printed / standard mode). When unchecked, falls back to Process -> Quality -> Precision -> X-Y contour compensation.");
+    def->sidetext = L("mm");
+    def->min = -5.0;
+    def->max = 5.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_xy_hole_compensation", coFloats);
+    def->label = L("X-Y hole compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for X-Y hole compensation (as-printed / standard mode). When unchecked, falls back to Process -> Quality -> Precision -> X-Y hole compensation.");
+    def->sidetext = L("mm");
+    def->min = -5.0;
+    def->max = 5.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_annealed_xy_contour_compensation", coFloats);
+    def->label = L("Annealed X-Y contour compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for X-Y contour compensation when 'Annealed shrinkage' is enabled under Others -> Special mode (globally, per-plate, or per-object).");
+    def->sidetext = L("mm");
+    def->min = -5.0;
+    def->max = 5.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_annealed_xy_hole_compensation", coFloats);
+    def->label = L("Annealed X-Y hole compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for X-Y hole compensation when 'Annealed shrinkage' is enabled under Others -> Special mode (globally, per-plate, or per-object).");
+    def->sidetext = L("mm");
+    def->min = -5.0;
+    def->max = 5.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
 
     def           = this->add("filament_adhesiveness_category", coInts);
     def->label    = L("Adhesiveness Category");
@@ -12060,6 +12118,10 @@ std::set<std::string> filament_options_with_variant = {
     "filament_ironing_spacing",
     "filament_ironing_inset",
     "filament_ironing_speed",
+    "filament_xy_contour_compensation",
+    "filament_xy_hole_compensation",
+    "filament_annealed_xy_contour_compensation",
+    "filament_annealed_xy_hole_compensation",
     // Orca: pressure advance
     "enable_pressure_advance",
     "pressure_advance",

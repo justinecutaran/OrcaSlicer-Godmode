@@ -122,6 +122,8 @@ set(lisbslic3r_sources
     ContourZ.cpp
     InterlockingToolpaths.hpp
     InterlockingToolpaths.cpp
+    ShrinkageAudit.hpp
+    ShrinkageAudit.cpp
     CustomGCode.cpp
     CustomGCode.hpp
     CutUtils.cpp

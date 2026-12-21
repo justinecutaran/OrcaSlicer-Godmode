@@ -67,6 +67,27 @@
   button.anneal-btn:hover { filter: brightness(1.1); }
   button.green-btn { background: var(--green); color: #041d0d; border-color: var(--green); }
   button.green-btn:hover { filter: brightness(1.08); }
+  button.warn-btn { background: var(--amber); color: #1c1002; border-color: var(--amber); }
+  button.warn-btn:hover { filter: brightness(1.08); }
+
+  .legacy-banner {
+    display: none; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; background: var(--amber-bg); border: 1px solid var(--amber);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; font-size: 0.81rem;
+  }
+  .legacy-banner.show { display: flex; }
+  .lock-pill {
+    display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono);
+    font-size: 0.72rem; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--muted); cursor: pointer;
+  }
+  .lock-pill.locked { background: var(--green-bg); border-color: var(--green); color: var(--green); }
+  .anneal-delta-bar {
+    display: none; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    background: var(--purple-bg); border: 1px solid rgba(168, 85, 247, 0.45);
+    border-radius: 10px; padding: 7px 12px; margin-bottom: 12px; font-size: 0.78rem;
+  }
+  .anneal-delta-bar.show { display: flex; }
 
   .mode-bar {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
@@ -284,19 +305,32 @@
     </div>
   </header>
 
+  <!-- LEGACY POST_PROCESS AUTO-DETECTION WARNING BANNER -->
+  <div class="legacy-banner" id="legacyBanner">
+    <div>
+      <strong style="color:var(--amber);">Legacy XY Scaling Script Detected in Process → Post-processing Scripts:</strong>
+      <div id="legacyDesc" style="margin-top:2px; font-family:var(--mono); font-size:0.75rem;"></div>
+    </div>
+    <div style="display:flex; gap:7px; flex-wrap:wrap;">
+      <button class="warn-btn" onclick="foldAndRemoveLegacyScript()">Fold into Baseline &amp; Remove Script</button>
+      <button onclick="removeLegacyScriptOnly()">Remove Script Only</button>
+    </div>
+  </div>
+
   <!-- TARGET MODE + ACTIVE PRESET SNAPSHOT -->
   <div class="mode-bar">
     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
       <span style="font-size:0.78rem; font-weight:700; color:var(--muted);">CALIBRATING FOR:</span>
       <div class="seg-group">
-        <button id="modeStdBtn" class="seg-btn active" onclick="setTargetMode('standard')">As-Printed (Standard)</button>
-        <button id="modeAnnBtn" class="seg-btn" onclick="setTargetMode('annealed')">Post-Annealing Override</button>
+        <button id="modeStdBtn" class="seg-btn active" onclick="setTargetMode('standard')">As-Printed (Standard) <span id="cntStd" style="opacity:0.75;font-weight:500;"></span></button>
+        <button id="modeAnnBtn" class="seg-btn" onclick="setTargetMode('annealed')">Post-Annealing Override <span id="cntAnn" style="opacity:0.75;font-weight:500;"></span></button>
       </div>
     </div>
     <div class="preset-chips">
       <span>Filament: <strong class="pchip" id="chipFilament">—</strong></span>
       <span>Printer: <strong class="pchip" id="chipPrinter">—</strong></span>
-      <button onclick="requestRefreshPresets()" title="Reload current shrinkage values from active presets">Sync Presets</button>
+      <span>Skew: <strong class="pchip" id="chipSkew">0.000°</strong></span>
+      <button onclick="syncBaselineFromPresets()" title="Unlock and reload Step 3 baseline from active presets">Sync Presets</button>
     </div>
   </div>
 
@@ -492,11 +526,22 @@
         </div>
       </div>
 
+      <!-- PURE ANNEALING THERMAL SHIFT SUMMARY (SHOWN WHEN BOTH TABLES HAVE DATA) -->
+      <div class="anneal-delta-bar" id="annealDeltaBar">
+        <strong>Pure Annealing Shift (Annealed vs. As-Printed):</strong>
+        <span id="annealDeltaText" style="font-family:var(--mono);">—</span>
+      </div>
+
       <!-- DIRECT ORCASLICER APPLY CARD -->
       <div class="orca-card">
         <div class="card-head" style="margin-bottom:8px;">
-          <h2 style="color:var(--accent);">3. Apply Directly to OrcaSlicer Presets</h2>
-          <button onclick="setPrevShrinkageTo100()" title="Set Existing Shrinkage X/Y/Z to 100% if this test was printed raw">Set Existing to 100% (Raw Print)</button>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 style="color:var(--accent);">3. Printed Baseline &amp; Direct OrcaSlicer Apply</h2>
+            <span id="baselineLockPill" class="lock-pill" onclick="toggleBaselineLock()" title="Click to lock/unlock the Printed Baseline so switching Standard ↔ Annealed or applying settings does not overwrite what was used to slice your print">Unlocked</span>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button onclick="setPrevShrinkageTo100()" title="Set Baseline X/Y/Z=100%, Skew=0°, Contour/Hole=0 if printed raw">Set Raw (100% / 0)</button>
+          </div>
         </div>
 
         <div class="cfg-subgrid">
@@ -513,11 +558,15 @@
             <input class="cfg-input" id="prevShrinkZ" type="number" step="0.001" value="100.000" />
           </div>
           <div class="field">
-            <label for="prevContour">Current Contour Comp. (mm)</label>
+            <label for="prevSkew">XY Skew used to print (°)</label>
+            <input class="cfg-input" id="prevSkew" type="number" step="0.005" value="0.000" />
+          </div>
+          <div class="field">
+            <label for="prevContour">Contour Comp. used (mm)</label>
             <input class="cfg-input" id="prevContour" type="number" step="0.005" value="0.000" />
           </div>
           <div class="field">
-            <label for="prevHole">Current Hole Comp. (mm)</label>
+            <label for="prevHole">Hole Comp. used (mm)</label>
             <input class="cfg-input" id="prevHole" type="number" step="0.005" value="0.000" />
           </div>
         </div>
@@ -539,30 +588,38 @@
             <div class="sub" id="outScaleZ">Scale ×1.00000</div>
           </div>
           <div class="mini-metric">
+            <div class="lbl">New Printer XY Skew</div>
+            <div class="val" id="outSkewDeg">+0.000°</div>
+            <div class="sub">Native Printer Skew</div>
+          </div>
+          <div class="mini-metric">
             <div class="lbl">X-Y Contour Comp.</div>
             <div class="val" id="outContour">+0.000 mm</div>
-            <div class="sub">Quality → Precision</div>
+            <div class="sub" id="outContourSub">Filament / Process</div>
           </div>
           <div class="mini-metric">
             <div class="lbl">X-Y Hole Comp.</div>
             <div class="val" id="outHole">+0.000 mm</div>
-            <div class="sub">Quality → Precision</div>
+            <div class="sub" id="outHoleSub">Filament / Process</div>
           </div>
         </div>
 
         <div class="apply-grid">
           <button class="primary" onclick="applyFilamentShrinkage(false)">Apply Standard Shrinkage (X/Y/Z) → Filament</button>
           <button class="anneal-btn" onclick="applyFilamentShrinkage(true)">Apply Annealed Shrinkage (X/Y/Z) → Filament</button>
-          <button class="green-btn" onclick="applyPrinterShrinkage()">Apply Mechanical (X/Y) → Printer</button>
-          <button onclick="applyWallComp()">Apply Contour &amp; Hole Comp. → Process</button>
+          <button onclick="applyFilamentWallComp(false)">Apply Contour &amp; Hole → Filament (Standard)</button>
+          <button onclick="applyFilamentWallComp(true)" style="border-color:rgba(168,85,247,0.55);">Apply Contour &amp; Hole → Filament (Annealed)</button>
+          <button class="green-btn" onclick="applyPrinterSkewOnly()">Apply Native XY Skew → Printer</button>
+          <button class="green-btn" onclick="applyPrinterShrinkage()">Apply Mechanical (X/Y + Skew) → Printer</button>
+          <button onclick="applyWallComp()">Apply Contour &amp; Hole → Process (Global)</button>
         </div>
 
-        <div class="status-bar" id="statusBar">Ready. Measure printed parts and click any Apply button to write directly into active presets.</div>
+        <div class="status-bar" id="statusBar">Ready. As-Printed &amp; Annealed measurement tables are saved side-by-side in one session.</div>
       </div>
 
-      <!-- COLLAPSIBLE ADVANCED XY SKEW SCRIPT -->
+      <!-- COLLAPSIBLE LEGACY PYTHON XY SKEW SCRIPT (FALLBACK ONLY) -->
       <details class="adv-box">
-        <summary>Advanced: Optional Python XY Skew Post-Processing One-Liner (Only if Skew &gt; ±0.10°)</summary>
+        <summary>Legacy Fallback: External Python XY Skew Post-Processing One-Liner (Not needed when using Native Printer XY Skew above)</summary>
         <div style="margin-top:10px;">
           <div class="cfg-subgrid">
             <div class="field" style="grid-column: span 2;">
@@ -789,14 +846,22 @@ const FEATURES = [
 ];
 
 const COLOR_MAP = { outer: '#0284c7', inner: '#16a34a', diag: '#d97706', ztower: '#9333ea' };
-const STORAGE_KEY = 'orca_shrinkage_studio_v1';
+const STORAGE_KEY = 'orca_shrinkage_studio_v2';
+
+function makeDefaultReadings(blank) {
+  return FEATURES.map(f => [0, 1, 2].map(() => blank ? '' : f.base.toFixed(2)));
+}
 
 const appState = {
   targetMode: 'standard',
   presets: null,
+  baselineLocked: false,
+  baselineLockedAt: '',
+  readingsStandard: makeDefaultReadings(false),
+  readingsAnnealed: makeDefaultReadings(true),
   computed: {
     newShrinkX: 100, newShrinkY: 100, newShrinkZ: 100,
-    printerX: 100, printerY: 100,
+    printerX: 100, printerY: 100, newSkewDeg: 0,
     contour: 0, hole: 0,
     hasXY: true, hasZ: true
   }
@@ -817,7 +882,7 @@ function showToast(text) {
   const t = document.getElementById('toast');
   t.textContent = text;
   t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2200);
+  setTimeout(() => t.classList.remove('show'), 2400);
 }
 
 function setStatus(text) {
@@ -828,6 +893,75 @@ function focusRow(rowIdx) {
   setActive(FEATURES[rowIdx].id);
   const el = document.querySelector(`input.reading[data-row="${rowIdx}"][data-col="0"]`);
   if (el) { el.focus(); el.select(); }
+}
+
+function activeReadingsTable() {
+  return appState.targetMode === 'annealed' ? appState.readingsAnnealed : appState.readingsStandard;
+}
+
+function syncDOMToActiveTable() {
+  const tbl = activeReadingsTable();
+  FEATURES.forEach((_, idx) => {
+    [0, 1, 2].forEach(c => {
+      const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
+      if (el) tbl[idx][c] = el.value;
+    });
+  });
+}
+
+function loadActiveTableIntoDOM() {
+  const tbl = activeReadingsTable();
+  FEATURES.forEach((_, idx) => {
+    [0, 1, 2].forEach(c => {
+      const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
+      if (el) el.value = (tbl[idx] && tbl[idx][c] !== undefined) ? tbl[idx][c] : '';
+    });
+  });
+  updateTableRowCounts();
+}
+
+function countMeasuredRows(tbl) {
+  if (!Array.isArray(tbl)) return 0;
+  let n = 0;
+  for (let r = 0; r < tbl.length; r++) {
+    if (Array.isArray(tbl[r]) && tbl[r].some(v => v !== '' && !isNaN(parseFloat(v)))) n++;
+  }
+  return n;
+}
+
+function updateTableRowCounts() {
+  const nStd = countMeasuredRows(appState.readingsStandard);
+  const nAnn = countMeasuredRows(appState.readingsAnnealed);
+  document.getElementById('cntStd').textContent = nStd > 0 ? `(${nStd}/12)` : '';
+  document.getElementById('cntAnn').textContent = nAnn > 0 ? `(${nAnn}/12)` : '';
+}
+
+function updateBaselineLockUI() {
+  const pill = document.getElementById('baselineLockPill');
+  if (!pill) return;
+  if (appState.baselineLocked) {
+    pill.classList.add('locked');
+    pill.textContent = appState.baselineLockedAt ? `Locked (${appState.baselineLockedAt})` : 'Baseline Locked';
+  } else {
+    pill.classList.remove('locked');
+    pill.textContent = 'Unlocked (Auto-Sync)';
+  }
+}
+
+function setBaselineLocked(locked, label) {
+  appState.baselineLocked = !!locked;
+  if (locked) {
+    appState.baselineLockedAt = label || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } else {
+    appState.baselineLockedAt = '';
+  }
+  updateBaselineLockUI();
+}
+
+function toggleBaselineLock() {
+  setBaselineLocked(!appState.baselineLocked, appState.baselineLocked ? '' : 'Manual');
+  saveState();
+  showToast(appState.baselineLocked ? 'Printed Baseline locked' : 'Printed Baseline unlocked');
 }
 
 function buildUI() {
@@ -872,14 +1006,27 @@ function buildUI() {
 
   document.querySelectorAll('input.reading').forEach(inp => {
     inp.addEventListener('focus', () => { inp.select(); setActive(FEATURES[+inp.dataset.row].id); });
-    inp.addEventListener('input', () => { saveState(); recalc(); });
+    inp.addEventListener('input', () => { syncDOMToActiveTable(); updateTableRowCounts(); saveState(); recalc(); });
   });
-  ['scalePct', 'prevShrinkX', 'prevShrinkY', 'prevShrinkZ', 'prevContour', 'prevHole', 'zSlopeMode', 'pyPath', 'bedCX', 'bedCY', 'useSkew'].forEach(id => {
+  ['prevShrinkX', 'prevShrinkY', 'prevShrinkZ', 'prevSkew', 'prevContour', 'prevHole'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const onBaselineEdit = () => {
+      if (!appState.baselineLocked) setBaselineLocked(true, 'Edited');
+      saveState();
+      recalc();
+    };
+    el.addEventListener('input', onBaselineEdit);
+    el.addEventListener('change', onBaselineEdit);
+  });
+  ['scalePct', 'zSlopeMode', 'pyPath', 'bedCX', 'bedCY', 'useSkew'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('input', () => { saveState(); recalc(); });
     el.addEventListener('change', () => { saveState(); recalc(); });
   });
+  updateBaselineLockUI();
+  updateTableRowCounts();
 }
 
 function setActive(id) {
@@ -917,39 +1064,128 @@ function setActive(id) {
   pill.textContent = f.type === 'inner' ? 'INSIDE JAWS' : (f.type === 'ztower' ? 'Z HEIGHT JAWS' : 'OUTSIDE JAWS');
 }
 
-function applyPresetSnapshot(p, fillInputs) {
+function updateLegacyBanner(p) {
+  const banner = document.getElementById('legacyBanner');
+  const desc   = document.getElementById('legacyDesc');
+  const lp     = p && p.legacyPostProcess;
+  if (lp && lp.detected) {
+    banner.classList.add('show');
+    desc.textContent = `sx=${lp.sx.toFixed(5)} (=${lp.equivShrinkX.toFixed(3)}% X), sy=${lp.sy.toFixed(5)} (=${lp.equivShrinkY.toFixed(3)}% Y), skew=${lp.skewDeg >= 0 ? '+' : ''}${lp.skewDeg.toFixed(3)}°`;
+  } else {
+    banner.classList.remove('show');
+  }
+}
+
+function foldAndRemoveLegacyScript() {
+  const p = appState.presets;
+  const lp = p && p.legacyPostProcess;
+  if (!lp || !lp.detected) return;
+
+  const curX = parseFloat(document.getElementById('prevShrinkX').value) || 100.0;
+  const curY = parseFloat(document.getElementById('prevShrinkY').value) || 100.0;
+  const curSk = parseFloat(document.getElementById('prevSkew').value) || 0.0;
+
+  document.getElementById('prevShrinkX').value = ((curX * lp.equivShrinkX) / 100.0).toFixed(3);
+  document.getElementById('prevShrinkY').value = ((curY * lp.equivShrinkY) / 100.0).toFixed(3);
+  document.getElementById('prevSkew').value    = (curSk + lp.skewDeg).toFixed(3);
+  setBaselineLocked(true, 'Folded Script');
+  saveState();
+  recalc();
+  sendToHost({ command: 'remove_legacy_post_process' });
+}
+
+function removeLegacyScriptOnly() {
+  sendToHost({ command: 'remove_legacy_post_process' });
+}
+
+function populateBaselineFromPresets(p, forceReset100) {
+  if (!p) return;
+  if (forceReset100) {
+    document.getElementById('prevShrinkX').value = '100.000';
+    document.getElementById('prevShrinkY').value = '100.000';
+    document.getElementById('prevShrinkZ').value = '100.000';
+  } else {
+    const useAnn = !!p.useAnnealed;
+    document.getElementById('prevShrinkX').value = (useAnn ? p.annX : p.stdX).toFixed(3);
+    document.getElementById('prevShrinkY').value = (useAnn ? p.annY : p.stdY).toFixed(3);
+    document.getElementById('prevShrinkZ').value = (useAnn ? p.annZ : p.stdZ).toFixed(3);
+  }
+  document.getElementById('prevSkew').value    = (p.printerSkewDeg || 0).toFixed(3);
+  const effC = p.useAnnealed ? (p.effContourAnn ?? p.contourComp ?? 0) : (p.effContourStd ?? p.contourComp ?? 0);
+  const effH = p.useAnnealed ? (p.effHoleAnn ?? p.holeComp ?? 0)       : (p.effHoleStd ?? p.holeComp ?? 0);
+  document.getElementById('prevContour').value = effC.toFixed(3);
+  document.getElementById('prevHole').value    = effH.toFixed(3);
+}
+
+function applyPresetSnapshot(p, allowBaselineFill) {
   if (!p) return;
   appState.presets = p;
   document.getElementById('chipFilament').textContent = p.filamentName || 'Active Filament';
   document.getElementById('chipPrinter').textContent  = p.printerName  || 'Active Printer';
+  const sk = p.printerSkewDeg || 0;
+  document.getElementById('chipSkew').textContent     = `${sk >= 0 ? '+' : ''}${sk.toFixed(3)}°`;
   if (typeof p.bedCenterX === 'number') document.getElementById('bedCX').value = p.bedCenterX;
   if (typeof p.bedCenterY === 'number') document.getElementById('bedCY').value = p.bedCenterY;
-  if (fillInputs) {
-    const isAnn = appState.targetMode === 'annealed';
-    document.getElementById('prevShrinkX').value = (isAnn ? p.annX : p.stdX).toFixed(3);
-    document.getElementById('prevShrinkY').value = (isAnn ? p.annY : p.stdY).toFixed(3);
-    document.getElementById('prevShrinkZ').value = (isAnn ? p.annZ : p.stdZ).toFixed(3);
-    document.getElementById('prevContour').value = (p.contourComp || 0).toFixed(3);
-    document.getElementById('prevHole').value    = (p.holeComp || 0).toFixed(3);
-    recalc();
+  updateLegacyBanner(p);
+  if (allowBaselineFill && !appState.baselineLocked) {
+    populateBaselineFromPresets(p, false);
   }
+  recalc();
+}
+
+function syncBaselineFromPresets() {
+  setBaselineLocked(false);
+  sendToHost({ command: 'refresh_presets' });
 }
 
 function setTargetMode(mode) {
+  syncDOMToActiveTable();
   appState.targetMode = mode === 'annealed' ? 'annealed' : 'standard';
   document.getElementById('modeStdBtn').className = 'seg-btn' + (appState.targetMode === 'standard' ? ' active' : '');
   document.getElementById('modeAnnBtn').className = 'seg-btn' + (appState.targetMode === 'annealed' ? ' active anneal' : '');
-  if (appState.presets) applyPresetSnapshot(appState.presets, true);
+  loadActiveTableIntoDOM();
   saveState();
+  recalc();
 }
 
 function setPrevShrinkageTo100() {
   document.getElementById('prevShrinkX').value = '100.000';
   document.getElementById('prevShrinkY').value = '100.000';
   document.getElementById('prevShrinkZ').value = '100.000';
+  document.getElementById('prevSkew').value    = '0.000';
+  document.getElementById('prevContour').value = '0.000';
+  document.getElementById('prevHole').value    = '0.000';
+  setBaselineLocked(true, 'Raw 100%');
   saveState();
   recalc();
-  showToast('Existing shrinkage set to 100% (raw print)');
+  showToast('Baseline set to raw 100% / 0 mm and locked');
+}
+
+function computeTableAvgs(tbl, scale) {
+  return FEATURES.map((f, idx) => {
+    const row = Array.isArray(tbl) && Array.isArray(tbl[idx]) ? tbl[idx] : [];
+    const vals = [];
+    for (let c = 0; c < 3; c++) {
+      const v = parseFloat(row[c]);
+      if (!isNaN(v)) vals.push(v);
+    }
+    return vals.length ? vals.reduce((s, v) => s + v, 0) / vals.length : NaN;
+  });
+}
+
+function computeZFromAvgs(avgs, targs, useSlope) {
+  const z100 = avgs[10], z50 = avgs[11];
+  const t100 = targs[10], t50 = targs[11];
+  if (!isNaN(z100) && !isNaN(z50) && (t100 - t50) > 1e-6) {
+    if (useSlope) {
+      const r = (z100 - z50) / (t100 - t50);
+      return { hasZ: true, zRatio: r, zBias: z50 - r * t50, zMethod: '2-Pt Slope' };
+    }
+    return { hasZ: true, zRatio: (z100 + z50) / (t100 + t50), zBias: ((z100 - t100) + (z50 - t50)) / 2, zMethod: 'Direct Ratio' };
+  }
+  if (!isNaN(z100)) return { hasZ: true, zRatio: z100 / t100, zBias: 0.0, zMethod: '100mm Only' };
+  if (!isNaN(z50))  return { hasZ: true, zRatio: z50 / t50,   zBias: 0.0, zMethod: '50mm Only' };
+  return { hasZ: false, zRatio: 1.0, zBias: 0.0, zMethod: 'Not Measured' };
 }
 
 function recalc() {
@@ -983,6 +1219,7 @@ function recalc() {
   const prevX = parseFloat(document.getElementById('prevShrinkX').value) || 100.0;
   const prevY = parseFloat(document.getElementById('prevShrinkY').value) || 100.0;
   const prevZ = parseFloat(document.getElementById('prevShrinkZ').value) || 100.0;
+  const prevSkew = parseFloat(document.getElementById('prevSkew').value) || 0.0;
   const prevContour = parseFloat(document.getElementById('prevContour').value) || 0.0;
   const prevHole    = parseFloat(document.getElementById('prevHole').value) || 0.0;
 
@@ -1033,65 +1270,82 @@ function recalc() {
     document.getElementById('outSplit').textContent   = `${split.toFixed(3)}%`;
   }
 
+  let newSkewDeg = prevSkew;
   if (hasDiag) {
     const d1 = avgs[8], d2 = avgs[9];
     const cosT = Math.max(-1, Math.min(1, (d1*d1 - d2*d2) / (d1*d1 + d2*d2)));
     const angle = Math.acos(cosT) * (180 / Math.PI);
     skew = angle - 90;
+    const chainedTan = Math.tan(prevSkew * Math.PI / 180) + Math.tan(skew * Math.PI / 180);
+    newSkewDeg = Math.atan(chainedTan) * (180 / Math.PI);
     document.getElementById('resAngle').textContent = `${angle.toFixed(3)}°`;
     document.getElementById('resSkew').textContent  = fmt(skew, 3, '°');
-    document.getElementById('skewPreview').textContent = fmt(skew, 3, '°');
+    document.getElementById('skewPreview').textContent = fmt(newSkewDeg, 3, '°');
     const sv = document.getElementById('resSkewVerdict');
     sv.textContent = Math.abs(skew) <= 0.10 ? 'OK (≤0.10°)' : 'Noticeable';
     sv.style.color = Math.abs(skew) <= 0.10 ? 'var(--green)' : 'var(--amber)';
   }
+  appState.computed.newSkewDeg = newSkewDeg;
+  document.getElementById('outSkewDeg').textContent = fmt(newSkewDeg, 3, '°');
 
-  // Z Compensation (rows 10 & 11: 100mm & 50mm Z towers)
-  const z100 = avgs[10], z50 = avgs[11];
-  const t100 = targs[10], t50 = targs[11];
+  // Z Compensation (rows 10 & 11: 100mm & 50mm Z towers; carries over Standard Z if blank in Annealed mode)
   const useSlope = document.getElementById('zSlopeMode').checked;
-  let zRatio = 1.0, zBias = 0.0, zMethod = 'Not Measured', hasZ = false;
-
-  if (!isNaN(z100) && !isNaN(z50) && (t100 - t50) > 1e-6) {
-    hasZ = true;
-    if (useSlope) {
-      zRatio = (z100 - z50) / (t100 - t50);
-      zBias  = z50 - zRatio * t50;
-      zMethod = '2-Pt Slope';
-    } else {
-      zRatio = (z100 + z50) / (t100 + t50);
-      zBias  = ((z100 - t100) + (z50 - t50)) / 2;
-      zMethod = 'Direct Ratio';
+  const zRes = computeZFromAvgs(avgs, targs, useSlope);
+  let newSZ = prevZ, zMethod = zRes.zMethod;
+  if (zRes.hasZ) {
+    newSZ = prevZ * zRes.zRatio;
+  } else if (appState.targetMode === 'annealed') {
+    const stdAvgs = computeTableAvgs(appState.readingsStandard, scale);
+    const stdZRes = computeZFromAvgs(stdAvgs, targs, useSlope);
+    if (stdZRes.hasZ) {
+      newSZ   = prevZ * stdZRes.zRatio;
+      zMethod = 'Carried from Std Z';
+    } else if (appState.presets && Math.abs((appState.presets.stdZ || 100) - 100) > 1e-4) {
+      newSZ   = appState.presets.stdZ;
+      zMethod = 'Preset Std Z';
     }
-  } else if (!isNaN(z100)) {
-    hasZ = true;
-    zRatio = z100 / t100;
-    zBias  = 0.0;
-    zMethod = '100mm Only';
-  } else if (!isNaN(z50)) {
-    hasZ = true;
-    zRatio = z50 / t50;
-    zBias  = 0.0;
-    zMethod = '50mm Only';
   }
-
-  appState.computed.hasZ = hasZ;
-  const newSZ = hasZ ? (prevZ * zRatio) : prevZ;
+  appState.computed.hasZ       = zRes.hasZ;
   appState.computed.newShrinkZ = newSZ;
 
-  document.getElementById('resZErr').textContent    = hasZ ? fmt((zRatio - 1) * 100, 3, '%') : '—';
+  document.getElementById('resZErr').textContent    = zRes.hasZ ? fmt((zRes.zRatio - 1) * 100, 3, '%') : '—';
   document.getElementById('resZShrink').textContent = `${newSZ.toFixed(3)}%`;
-  document.getElementById('resZBias').textContent   = hasZ ? fmt(zBias, 3, ' mm') : '—';
+  document.getElementById('resZBias').textContent   = zRes.hasZ ? fmt(zRes.zBias, 3, ' mm') : '—';
   document.getElementById('resZMethod').textContent = zMethod;
   document.getElementById('outShrinkZ').textContent = `${newSZ.toFixed(3)}%`;
   document.getElementById('outScaleZ').textContent  = `Scale ×${(100 / newSZ).toFixed(5)}`;
+
+  // Pure Annealing Delta comparison when both Standard & Annealed tables have XY measurements
+  syncDOMToActiveTable();
+  const stdAvgs = computeTableAvgs(appState.readingsStandard, scale);
+  const annAvgs = computeTableAvgs(appState.readingsAnnealed, scale);
+  const deltaBar = document.getElementById('annealDeltaBar');
+  const bothHaveXY = stdAvgs.slice(0, 8).every(v => !isNaN(v)) && annAvgs.slice(0, 8).every(v => !isNaN(v));
+  // Ignore unedited nominal 100/50 defaults when checking if both tables are real measurements
+  const annHasReal = countMeasuredRows(appState.readingsAnnealed) >= 8;
+  if (bothHaveXY && annHasReal) {
+    const xStd = (stdAvgs[0]+stdAvgs[1]+stdAvgs[2]+stdAvgs[3]) / (targs[0]+targs[1]+targs[2]+targs[3]);
+    const yStd = (stdAvgs[4]+stdAvgs[5]+stdAvgs[6]+stdAvgs[7]) / (targs[4]+targs[5]+targs[6]+targs[7]);
+    const xAnn = (annAvgs[0]+annAvgs[1]+annAvgs[2]+annAvgs[3]) / (targs[0]+targs[1]+targs[2]+targs[3]);
+    const yAnn = (annAvgs[4]+annAvgs[5]+annAvgs[6]+annAvgs[7]) / (targs[4]+targs[5]+targs[6]+targs[7]);
+    const wStd = ((stdAvgs[0]-stdAvgs[2]) + (stdAvgs[1]-stdAvgs[3]) + (stdAvgs[4]-stdAvgs[6]) + (stdAvgs[5]-stdAvgs[7])) / 16;
+    const wAnn = ((annAvgs[0]-annAvgs[2]) + (annAvgs[1]-annAvgs[3]) + (annAvgs[4]-annAvgs[6]) + (annAvgs[5]-annAvgs[7])) / 16;
+    const dX = (xAnn / xStd - 1) * 100;
+    const dY = (yAnn / yStd - 1) * 100;
+    const dW = wAnn - wStd;
+    deltaBar.classList.add('show');
+    document.getElementById('annealDeltaText').textContent =
+      `ΔX ${fmt(dX, 3, '%')} · ΔY ${fmt(dY, 3, '%')} · ΔWall ${fmt(dW, 3, ' mm/wall')}`;
+  } else {
+    deltaBar.classList.remove('show');
+  }
 
   // Legacy Python XY Skew script preview
   const py = document.getElementById('pyPath').value.trim() || 'python';
   document.getElementById('pathErr').style.display = py.includes(' ') ? 'block' : 'none';
   const cx = parseFloat(document.getElementById('bedCX').value) || 128;
   const cy = parseFloat(document.getElementById('bedCY').value) || 128;
-  const skArg = document.getElementById('useSkew').checked ? skew.toFixed(3) : '0';
+  const skArg = document.getElementById('useSkew').checked ? newSkewDeg.toFixed(3) : '0';
   const finalSX = 100.0 / appState.computed.newShrinkX;
   const finalSY = 100.0 / appState.computed.newShrinkY;
   const inline = `${py} -c exec('import~sys,math@sx,sy,sk,p=float(sys.argv[1]),float(sys.argv[2]),math.tan(math.radians(float(sys.argv[3]))),sys.argv[-1]@on,ab,cx,cy,o=0,1,${cx}.0,${cy}.0,[]@for~ln~in~open(p,errors=\\'ignore\\'):@~r=ln.rstrip()@~c,sp,cm=r.partition(chr(59))@~if~sp~and~(cm.startswith(\\'~CHANGE_LAYER\\')~or~cm.startswith(\\'LAYER_CHANGE\\')):on=1@~elif~on~and~sp~and~(cm.startswith(\\'~EXECUTABLE_BLOCK_END\\')~or~cm.startswith(\\'~filament~end~gcode\\')~or~cm.startswith(\\'~machine_end_gcode\\')):on=0@~t=c.split()@~if~t:@~~if~t[0]==\\'G91\\':ab=0@~~elif~t[0]==\\'G90\\':ab=1@~~elif~ab~and~t[0]~in~(\\'G0\\',\\'G1\\',\\'G00\\',\\'G01\\'):@~~~ix,iy=-1,-1@~~~for~i~in~range(1,len(t)):@~~~~w=t[i]@~~~~if~w[:1]==\\'X\\'~and~w[1:]:cx,ix=float(w[1:]),i@~~~~elif~w[:1]==\\'Y\\'~and~w[1:]:cy,iy=float(w[1:]),i@~~~if~on~and~(ix+iy+2)~and~int(cx)~in~range(5,251)~and~int(cy)~in~range(5,251):@~~~~nx=\\'X\\'+format(${cx}+(cx-${cx})*sx+(cy-${cy})*sk,\\'.4f\\')@~~~~ny=\\'Y\\'+format(${cy}+(cy-${cy})*sy,\\'.4f\\')@~~~~if~iy+1:t[iy]=ny@~~~~if~ix+1:t[ix]=nx@~~~~elif~sk:t.insert(1,nx)@~~~~r=\\'~\\'.join(t)+sp+cm@~o.append(r)@open(p,\\'w\\',encoding=\\'utf-8\\').write(chr(10).join(o)+chr(10))'.replace('~',chr(32)).replace('@',chr(10))) ${finalSX.toFixed(5)} ${finalSY.toFixed(5)} ${skArg};`;
@@ -1100,7 +1354,7 @@ function recalc() {
 
 function generateCalibrationPlate() {
   const scalePct = parseFloat(document.getElementById('scalePct').value) || 100;
-  setStatus('Generating calibration plate...');
+  setStatus('Generating calibration plate and locking Printed Baseline...');
   sendToHost({
     command: 'generate_plate',
     scalePct,
@@ -1120,11 +1374,27 @@ function applyFilamentShrinkage(annealed) {
   });
 }
 
+function applyFilamentWallComp(annealed) {
+  sendToHost({
+    command: annealed ? 'apply_filament_wall_ann' : 'apply_filament_wall_std',
+    contour: appState.computed.contour,
+    hole: appState.computed.hole
+  });
+}
+
+function applyPrinterSkewOnly() {
+  sendToHost({
+    command: 'apply_printer_skew',
+    skewDeg: appState.computed.newSkewDeg
+  });
+}
+
 function applyPrinterShrinkage() {
   sendToHost({
     command: 'apply_printer_shrinkage',
     x: appState.computed.printerX,
-    y: appState.computed.printerY
+    y: appState.computed.printerY,
+    skewDeg: appState.computed.newSkewDeg
   });
 }
 
@@ -1134,10 +1404,6 @@ function applyWallComp() {
     contour: appState.computed.contour,
     hole: appState.computed.hole
   });
-}
-
-function requestRefreshPresets() {
-  sendToHost({ command: 'refresh_presets' });
 }
 
 function copyGcode() {
@@ -1151,6 +1417,8 @@ function setRows(arr) {
   arr.forEach((v, idx) => {
     document.querySelectorAll(`input.reading[data-row="${idx}"]`).forEach(inp => inp.value = v.toFixed(2));
   });
+  syncDOMToActiveTable();
+  updateTableRowCounts();
   saveState();
   recalc();
 }
@@ -1162,28 +1430,39 @@ function loadRun1Sample() {
 
 function resetNominal() {
   setRows([100, 50, 100, 50, 100, 50, 100, 50, 100, 100, 100, 50]);
-  setStatus('Reset all 12 rows to nominal 100 / 50 mm.');
+  setStatus('Reset current table to nominal 100 / 50 mm.');
 }
 
 function clearAll() {
   document.querySelectorAll('input.reading').forEach(inp => inp.value = '');
+  syncDOMToActiveTable();
+  updateTableRowCounts();
   saveState();
   recalc();
-  setStatus('Cleared measurement inputs.');
+  setStatus('Cleared current mode measurement inputs.');
 }
 
 function collectSession() {
+  syncDOMToActiveTable();
   return {
-    version: 1,
+    version: 2,
     targetMode: appState.targetMode,
     scalePct: document.getElementById('scalePct').value,
     zSlopeMode: document.getElementById('zSlopeMode').checked,
     pyPath: document.getElementById('pyPath').value,
     useSkew: document.getElementById('useSkew').checked,
-    readings: FEATURES.map((_, idx) => [0, 1, 2].map(c => {
-      const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
-      return el ? el.value : '';
-    }))
+    baseline: {
+      locked: appState.baselineLocked,
+      lockedAt: appState.baselineLockedAt,
+      x: document.getElementById('prevShrinkX').value,
+      y: document.getElementById('prevShrinkY').value,
+      z: document.getElementById('prevShrinkZ').value,
+      skewDeg: document.getElementById('prevSkew').value,
+      contour: document.getElementById('prevContour').value,
+      hole: document.getElementById('prevHole').value
+    },
+    readingsStandard: appState.readingsStandard,
+    readingsAnnealed: appState.readingsAnnealed
   };
 }
 
@@ -1198,15 +1477,37 @@ function restoreSession(d) {
   if (d.zSlopeMode !== undefined) document.getElementById('zSlopeMode').checked = !!d.zSlopeMode;
   if (d.pyPath !== undefined) document.getElementById('pyPath').value = d.pyPath;
   if (d.useSkew !== undefined) document.getElementById('useSkew').checked = !!d.useSkew;
-  if (Array.isArray(d.readings)) {
-    d.readings.forEach((row, idx) => {
-      if (!Array.isArray(row)) return;
-      row.forEach((v, c) => {
-        const el = document.querySelector(`input.reading[data-row="${idx}"][data-col="${c}"]`);
-        if (el) el.value = v;
-      });
-    });
+
+  if (Array.isArray(d.readingsStandard)) {
+    appState.readingsStandard = d.readingsStandard;
   }
+  if (Array.isArray(d.readingsAnnealed)) {
+    appState.readingsAnnealed = d.readingsAnnealed;
+  }
+  // Migrate v1 single-table sessions without losing data
+  if (!Array.isArray(d.readingsStandard) && !Array.isArray(d.readingsAnnealed) && Array.isArray(d.readings)) {
+    if (appState.targetMode === 'annealed') {
+      appState.readingsAnnealed = d.readings;
+      appState.readingsStandard = makeDefaultReadings(true);
+    } else {
+      appState.readingsStandard = d.readings;
+      appState.readingsAnnealed = makeDefaultReadings(true);
+    }
+  }
+
+  if (d.baseline && typeof d.baseline === 'object') {
+    appState.baselineLocked   = !!d.baseline.locked;
+    appState.baselineLockedAt = d.baseline.lockedAt || '';
+    if (d.baseline.x !== undefined) document.getElementById('prevShrinkX').value = d.baseline.x;
+    if (d.baseline.y !== undefined) document.getElementById('prevShrinkY').value = d.baseline.y;
+    if (d.baseline.z !== undefined) document.getElementById('prevShrinkZ').value = d.baseline.z;
+    if (d.baseline.skewDeg !== undefined) document.getElementById('prevSkew').value = d.baseline.skewDeg;
+    if (d.baseline.contour !== undefined) document.getElementById('prevContour').value = d.baseline.contour;
+    if (d.baseline.hole !== undefined) document.getElementById('prevHole').value = d.baseline.hole;
+    updateBaselineLockUI();
+  }
+
+  loadActiveTableIntoDOM();
   return true;
 }
 
@@ -1227,23 +1528,34 @@ window.HandleShrinkageCalib = function (msg) {
     else document.body.classList.remove('light');
 
     const restored = restoreSession(msg.session);
-    if (msg.presets) applyPresetSnapshot(msg.presets, true);
-    if (!restored) recalc();
+    if (msg.presets) applyPresetSnapshot(msg.presets, !restored || !appState.baselineLocked);
+    else recalc();
     return;
   }
   if (msg.cmd === 'presets' && msg.presets) {
     applyPresetSnapshot(msg.presets, true);
-    showToast('Synced with active presets');
+    saveState();
+    showToast('Synced baseline with active presets');
     return;
   }
   if (msg.cmd === 'plate_result') {
-    if (msg.presets) applyPresetSnapshot(msg.presets, true);
+    if (msg.presets) {
+      appState.presets = msg.presets;
+      updateLegacyBanner(msg.presets);
+      if (msg.ok) {
+        populateBaselineFromPresets(msg.presets, !!msg.resetShrinkage);
+        setBaselineLocked(true, 'Plate Gen');
+        saveState();
+      }
+      applyPresetSnapshot(msg.presets, false);
+    }
     setStatus(msg.message || '');
-    showToast(msg.ok ? 'Calibration plate generated!' : 'Plate generation failed');
+    showToast(msg.ok ? 'Calibration plate generated & baseline locked!' : 'Plate generation failed');
     return;
   }
   if (msg.cmd === 'notify') {
-    if (msg.presets) applyPresetSnapshot(msg.presets, true);
+    // Never overwrite Step 3 baseline when applying calibrated results!
+    if (msg.presets) applyPresetSnapshot(msg.presets, false);
     setStatus(msg.message || '');
     showToast(msg.message || 'Applied!');
   }

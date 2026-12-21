@@ -180,8 +180,17 @@ public:
             };
             for (const char *pk : kPlateSyncKeys)
                 host_cfg.erase(pk);
-            if (!host_cfg.empty())
+            if (!host_cfg.empty()) {
                 dst.apply(host_cfg, true);
+                if (host_cfg.has("xy_contour_compensation")) {
+                    dst.set_key_value("filament_xy_contour_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                    dst.set_key_value("filament_annealed_xy_contour_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                }
+                if (host_cfg.has("xy_hole_compensation")) {
+                    dst.set_key_value("filament_xy_hole_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                    dst.set_key_value("filament_annealed_xy_hole_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                }
+            }
         }
         dst.apply(plate_config, true);
         if (dst.has("spiral_mode") && dst.opt_bool("spiral_mode"))

@@ -651,21 +651,34 @@ Transform3d Transformation::get_matrix_no_scaling_factor() const
     return copy.get_matrix();
 }
 
-// Orca: Implement prusa's filament shrink compensation approach
-Transform3d Transformation::get_matrix_with_applied_shrinkage_compensation(const Vec3d &shrinkage_compensation) const {
-     const Transform3d shrinkage_trafo = Geometry::scale_transform(shrinkage_compensation);
-     const Vec3d trafo_offset         = this->get_offset();
-     const Vec3d trafo_offset_xy      = Vec3d(trafo_offset.x(), trafo_offset.y(), 0.);
+// Orca: Implement prusa's filament shrink compensation approach (+ Godmode native XY skew)
+Transform3d Transformation::get_matrix_with_applied_shrinkage_compensation(
+    const Vec3d &shrinkage_compensation,
+    double       xy_skew_deg,
+    double       bed_center_y) const
+{
+    Transform3d comp_trafo = Geometry::scale_transform(shrinkage_compensation);
+    const double skew_tan = (std::abs(xy_skew_deg) > 1e-9) ? std::tan(Geometry::deg2rad(xy_skew_deg)) : 0.0;
+    if (std::abs(skew_tan) > 1e-9) {
+        Transform3d skew_trafo = Transform3d::Identity();
+        skew_trafo.matrix()(0, 1) = skew_tan;
+        comp_trafo = skew_trafo * comp_trafo;
+    }
 
-     Transformation copy(*this);
-     copy.set_offset(Axis::X, 0.);
-     copy.set_offset(Axis::Y, 0.);
+    const Vec3d trafo_offset = this->get_offset();
+    Vec3d trafo_offset_xy(trafo_offset.x(), trafo_offset.y(), 0.);
+    if (std::abs(skew_tan) > 1e-9)
+        trafo_offset_xy.x() += (trafo_offset.y() - bed_center_y) * skew_tan;
 
-     Transform3d trafo_after_shrinkage    = (shrinkage_trafo * copy.get_matrix());
-     trafo_after_shrinkage.translation() += trafo_offset_xy;
+    Transformation copy(*this);
+    copy.set_offset(Axis::X, 0.);
+    copy.set_offset(Axis::Y, 0.);
 
-     return trafo_after_shrinkage;
- }
+    Transform3d trafo_after_shrinkage    = (comp_trafo * copy.get_matrix());
+    trafo_after_shrinkage.translation() += trafo_offset_xy;
+
+    return trafo_after_shrinkage;
+}
 
 Transformation Transformation::operator * (const Transformation& other) const
 {
