@@ -538,10 +538,23 @@ ExtrusionLoopSloped::ExtrusionLoopSloped(ExtrusionPaths&   original_paths,
 {
     trim_seam_ends(original_paths, seam_path_tolerance);
     // The caller measured the loop before the trim; a scarf that covers the whole loop must still end at 1.
-    double trimmed_length = 0.;
-    for (const ExtrusionPath &path : original_paths)
-        trimmed_length += unscale_(path.length());
+    double trimmed_length   = 0.;
+    double supported_prefix = 0.;
+    bool   hit_overhang     = false;
+    for (const ExtrusionPath &path : original_paths) {
+        const double plen = unscale_(path.length());
+        trimmed_length += plen;
+        if (!hit_overhang) {
+            if (path.role() == erOverhangPerimeter)
+                hit_overhang = true;
+            else
+                supported_prefix += plen;
+        }
+    }
     slope_min_length = std::min(slope_min_length, trimmed_length);
+    // Never ramp a lowered-Z / two-pass scarf joint onto a mid-air erOverhangPerimeter segment.
+    if (hit_overhang && supported_prefix > 0.1)
+        slope_min_length = std::min(slope_min_length, std::max(0.1, supported_prefix - 1e-3));
 
     // create slopes
     const auto add_slop = [this, slope_max_segment_length, seam_gap](const ExtrusionPath &path, const Polyline3 &poly, double ratio_begin, double ratio_end) {

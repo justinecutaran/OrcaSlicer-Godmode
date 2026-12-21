@@ -1954,13 +1954,23 @@ void PerimeterGenerator::process_classic()
                     this->lower_slices,
                     overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
             WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
-            if (this->config->enable_geometry_overhangs.value &&
-                this->config->overhang_concave_inner_first.value &&
-                this->config->overhang_wall_order.value == owoDefault &&
-                island_wall_seq != WallSequence::InnerOuter) {
-                const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
-                if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
-                    island_wall_seq = WallSequence::InnerOuter;
+            if (this->config->overhang_wall_order.value == owoDefault && island_wall_seq != WallSequence::InnerOuter) {
+                if (island_wall_seq == WallSequence::InnerOuterInner &&
+                    (this->config->unsupported_wall_last.value ||
+                     (this->config->enable_geometry_overhangs.value && this->config->overhang_concave_inner_first.value))) {
+                    const double steep_thresh_mm = std::max(
+                        0.5 * double(this->ext_perimeter_flow.nozzle_diameter()),
+                        overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
+                    if (island_exceeds_overhang_threshold(surface.expolygon, this->lower_slices, steep_thresh_mm))
+                        island_wall_seq = WallSequence::InnerOuter;
+                }
+                if (island_wall_seq != WallSequence::InnerOuter &&
+                    this->config->enable_geometry_overhangs.value &&
+                    this->config->overhang_concave_inner_first.value) {
+                    const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
+                    if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
+                        island_wall_seq = WallSequence::InnerOuter;
+                }
             }
 
             // if brim will be printed, reverse the order of perimeters so that
@@ -3041,13 +3051,23 @@ void PerimeterGenerator::process_arachne()
                     this->lower_slices,
                     overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
             WallSequence island_wall_seq = effective_island_wall_sequence(*this->config, island_has_overhang);
-            if (this->config->enable_geometry_overhangs.value &&
-                this->config->overhang_concave_inner_first.value &&
-                this->config->overhang_wall_order.value == owoDefault &&
-                island_wall_seq != WallSequence::InnerOuter) {
-                const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
-                if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
-                    island_wall_seq = WallSequence::InnerOuter;
+            if (this->config->overhang_wall_order.value == owoDefault && island_wall_seq != WallSequence::InnerOuter) {
+                if (island_wall_seq == WallSequence::InnerOuterInner &&
+                    (this->config->unsupported_wall_last.value ||
+                     (this->config->enable_geometry_overhangs.value && this->config->overhang_concave_inner_first.value))) {
+                    const double steep_thresh_mm = std::max(
+                        0.5 * double(this->ext_perimeter_flow.nozzle_diameter()),
+                        overhang_wall_threshold_mm(*this->config, this->layer_height, this->ext_perimeter_flow.width()));
+                    if (island_exceeds_overhang_threshold(surface.expolygon, this->lower_slices, steep_thresh_mm))
+                        island_wall_seq = WallSequence::InnerOuter;
+                }
+                if (island_wall_seq != WallSequence::InnerOuter &&
+                    this->config->enable_geometry_overhangs.value &&
+                    this->config->overhang_concave_inner_first.value) {
+                    const double min_ov_mm = (this->config->overhang_geometry_min_overhang.value / 100.0) * this->ext_perimeter_flow.width();
+                    if (island_has_concave_overhang(surface.expolygon, this->lower_slices, min_ov_mm, this->config->overhang_geometry_max_radius.value))
+                        island_wall_seq = WallSequence::InnerOuter;
+                }
             }
 
             int start_perimeter = int(perimeters.size()) - 1;

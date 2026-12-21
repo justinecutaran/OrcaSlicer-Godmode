@@ -194,6 +194,9 @@ public:
     bool z_preserve_flow = false;
     int8_t bridge_tier = -1; // -1 = untiered/legacy, 0 = Short, 1 = Medium, 2 = Long
     float  bridge_span_mm = -1.f; // >= 0: exact unsupported strand span (mm) for smooth per-strand interpolation
+    // True when an Arachne erOverhangPerimeter path was converted with flow.with_width() (thick_bridges == false),
+    // meaning bridge_flow was NOT baked into path.mm3_per_mm and must not be divided out again in GCode.cpp.
+    bool   unscaled_bridge_flow = false;
 
     ExtrusionPath() : mm3_per_mm(-1), width(-1), height(-1), m_role(erNone), m_no_extrusion(false) {}
     ExtrusionPath(ExtrusionRole role) : mm3_per_mm(-1), width(-1), height(-1), m_role(role), m_no_extrusion(false) {}
@@ -212,6 +215,7 @@ public:
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , bridge_span_mm(rhs.bridge_span_mm)
+        , unscaled_bridge_flow(rhs.unscaled_bridge_flow)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -229,6 +233,7 @@ public:
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , bridge_span_mm(rhs.bridge_span_mm)
+        , unscaled_bridge_flow(rhs.unscaled_bridge_flow)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -246,6 +251,7 @@ public:
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , bridge_span_mm(rhs.bridge_span_mm)
+        , unscaled_bridge_flow(rhs.unscaled_bridge_flow)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -263,6 +269,7 @@ public:
         , z_preserve_flow(rhs.z_preserve_flow)
         , bridge_tier(rhs.bridge_tier)
         , bridge_span_mm(rhs.bridge_span_mm)
+        , unscaled_bridge_flow(rhs.unscaled_bridge_flow)
         , m_can_reverse(rhs.m_can_reverse)
         , m_role(rhs.m_role)
         , m_no_extrusion(rhs.m_no_extrusion)
@@ -281,6 +288,7 @@ public:
         this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
         this->bridge_span_mm = rhs.bridge_span_mm;
+        this->unscaled_bridge_flow = rhs.unscaled_bridge_flow;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = rhs.polyline;
@@ -299,6 +307,7 @@ public:
         this->z_preserve_flow = rhs.z_preserve_flow;
         this->bridge_tier = rhs.bridge_tier;
         this->bridge_span_mm = rhs.bridge_span_mm;
+        this->unscaled_bridge_flow = rhs.unscaled_bridge_flow;
         this->overhang_degree = rhs.overhang_degree;
         this->curve_degree = rhs.curve_degree;
         this->polyline = std::move(rhs.polyline);

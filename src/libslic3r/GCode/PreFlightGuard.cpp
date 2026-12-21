@@ -77,7 +77,9 @@ PreFlightReport evaluate_preflight_guard(
                     mv.extrusion_role == erSupportMaterial ||
                     mv.extrusion_role == erSupportMaterialInterface;
 
-                if (mv.layer_id <= 1 && is_brim_or_support) {
+                const double z_val = mv.print_z > 0.f ? double(mv.print_z) : double(mv.position.z());
+                const bool   is_bed_layer = (mv.layer_id <= 1 || z_val <= 0.45);
+                if (is_bed_layer && is_brim_or_support) {
                     has_brim_or_raft_l1 = true;
                     brim_min_x = std::min({ brim_min_x, double(prev_pos.x()), double(mv.position.x()) });
                     brim_max_x = std::max({ brim_max_x, double(prev_pos.x()), double(mv.position.x()) });
@@ -89,12 +91,11 @@ PreFlightReport evaluate_preflight_guard(
                     const int oid = mv.object_label_id >= 0 ? mv.object_label_id : 0;
                     ObjectFootprintStats &st = obj_stats[oid];
                     st.has_any  = true;
-                    const double z_val = mv.print_z > 0.f ? double(mv.print_z) : double(mv.position.z());
                     st.min_z     = std::min(st.min_z, z_val);
                     st.max_z     = std::max(st.max_z, z_val);
                     st.vol_sum  += seg_vol;
                     st.z_vol_sum += seg_vol * z_val;
-                    if (mv.layer_id <= 1) {
+                    if (is_bed_layer) {
                         st.has_l1      = true;
                         st.min_x_l1    = std::min({ st.min_x_l1, double(prev_pos.x()), double(mv.position.x()) });
                         st.max_x_l1    = std::max({ st.max_x_l1, double(prev_pos.x()), double(mv.position.x()) });

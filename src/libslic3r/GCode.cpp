@@ -9295,6 +9295,25 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
     // if polyline was shorter than the clipping distance we'd get a null polyline, so
     // we discard it in that case
     const double seam_gap = scale_(m_config.seam_gap.get_abs_value(nozzle_diameter));
+    double scarf_supported_prefix_mm = std::numeric_limits<double>::max();
+    if (enable_seam_slope) {
+        double prefix_mm    = 0.0;
+        bool   saw_overhang = false;
+        for (const ExtrusionPath &p : loop.paths) {
+            if (p.role() == erOverhangPerimeter) {
+                saw_overhang = true;
+                break;
+            }
+            prefix_mm += unscale_(p.length());
+        }
+        if (saw_overhang) {
+            const double min_viable_scarf_mm = std::max(1.5, unscale_(seam_gap) + 0.5);
+            if (prefix_mm - 0.05 < min_viable_scarf_mm)
+                enable_seam_slope = false;
+            else
+                scarf_supported_prefix_mm = prefix_mm - 0.05;
+        }
+    }
     const bool seam_gap_applied = enable_seam_slope || m_enable_loop_clipping;
     const double seam_gap_distance_mm = seam_gap_applied ? unscale_(seam_gap) : 0.0;
     double seam_scarf_distance_mm = 0.0;
@@ -9448,7 +9467,8 @@ std::string GCode::extrude_loop(const ExtrusionLoop&                       loop_
         }
 
         const bool   slope_entire_loop        = m_config.seam_slope_entire_loop;
-        const double slope_min_length         = slope_entire_loop ? loop_length : std::min(m_config.seam_slope_min_length.value, loop_length);
+        const double requested_slope_length   = slope_entire_loop ? loop_length : std::min(m_config.seam_slope_min_length.value, loop_length);
+        const double slope_min_length         = std::min(requested_slope_length, scarf_supported_prefix_mm);
         const int    slope_steps              = m_config.seam_slope_steps;
         const double slope_max_segment_length = scale_(slope_min_length / slope_steps);
         seam_scarf_distance_mm = slope_min_length;
@@ -10967,45 +10987,87 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     gcode += this->unretract();
     m_config.apply(m_calib_config);
 
-    const bool is_interp_bridge = (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
-                                  path.bridge_span_mm >= 0.f &&
-                                  m_config.enable_length_tiered_bridges.value &&
-                                  m_config.bridge_tier_interpolate.value;
+    double free_span_perim_mm = -1.0;
+    if (path.role() == erOverhangPerimeter &&
+        m_config.enable_length_tiered_bridges.value &&
+        !path_on_first_layer && !object_layer_over_raft() &&
+        m_layer != nullptr && path.polyline.points.size() >= 2) {
+        const double len_mm = unscale<double>(path.length());
+        if (len_mm >= 1.5) {
+            const Vec2d p_first(unscale<double>(path.first_point().x()), unscale<double>(path.first_point().y()));
+            const Vec2d p_last (unscale<double>(path.last_point().x()),  unscale<double>(path.last_point().y()));
+            const double chord_mm = (p_last - p_first).norm();
+            if (chord_mm >= 0.95 * len_mm) {
+                const auto &prev_bounds = m_extrusion_quality_estimator.previous_layer_boundaries();
+                if (!prev_bounds.get_lines().empty()) {
+                    const double w_mm          = std::max(0.2, double(path.width));
+                    const double anchor_max_mm = std::max(1.5 * w_mm, 0.75);
+                    const double d_start = prev_bounds.distance_from_lines<true>(Vec3d(p_first.x(), p_first.y(), 0.0));
+                    const double d_end   = prev_bounds.distance_from_lines<true>(Vec3d(p_last.x(),  p_last.y(),  0.0));
+                    if (std::isfinite(d_start) && std::isfinite(d_end) &&
+                        d_start <= anchor_max_mm && d_end <= anchor_max_mm) {
+                        double max_air_mm = 0.0;
+                        for (double frac : { 0.25, 0.50, 0.75 }) {
+                            const Vec2d  q  = p_first + frac * (p_last - p_first);
+                            const double dq = prev_bounds.distance_from_lines<true>(Vec3d(q.x(), q.y(), 0.0));
+                            if (std::isfinite(dq))
+                                max_air_mm = std::max(max_air_mm, dq);
+                        }
+                        if (max_air_mm > std::max(1.6 * w_mm, 0.85))
+                            // PerimeterGenerator clips erOverhangPerimeter against lower_slices offset by +0.5 * nozzle_diameter
+                            // at each pillar, so add 1.0 * nozzle_diameter back to recover the true clear span between pillars.
+                            free_span_perim_mm = chord_mm + EXTRUDER_CONFIG(nozzle_diameter);
+                    }
+                }
+            }
+        }
+    }
+    const bool is_free_span_perimeter_bridge = free_span_perim_mm > 0.0;
+    const double eff_bridge_span_mm = is_free_span_perimeter_bridge ? free_span_perim_mm : double(path.bridge_span_mm);
+    const int8_t eff_bridge_tier = is_free_span_perimeter_bridge
+        ? ((free_span_perim_mm <= m_config.bridge_tier_short_max_len.value)  ? int8_t(0) :
+           (free_span_perim_mm <= m_config.bridge_tier_medium_max_len.value) ? int8_t(1) : int8_t(2))
+        : path.bridge_tier;
+
+    const bool is_interp_bridge = ((path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill || is_free_span_perimeter_bridge) &&
+                                   eff_bridge_span_mm >= 0.0 &&
+                                   m_config.enable_length_tiered_bridges.value &&
+                                   m_config.bridge_tier_interpolate.value);
     const bool is_tiered_bridge = !is_interp_bridge &&
-                                  (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill) &&
-                                  path.bridge_tier >= 0 && path.bridge_tier <= 2 &&
+                                  (path.role() == erBridgeInfill || path.role() == erInternalBridgeInfill || is_free_span_perimeter_bridge) &&
+                                  eff_bridge_tier >= 0 && eff_bridge_tier <= 2 &&
                                   m_config.enable_length_tiered_bridges.value;
     const bool is_any_length_bridge = is_interp_bridge || is_tiered_bridge;
     const BridgeInterpolatedParams interp_bridge_params = is_interp_bridge
-        ? eval_bridge_curve(resolve_bridge_length_curve(m_config), double(path.bridge_span_mm))
+        ? eval_bridge_curve(resolve_bridge_length_curve(m_config), eff_bridge_span_mm)
         : BridgeInterpolatedParams{};
     const auto bridge_tier_speed_override = [&]() -> double {
         if (is_interp_bridge) return interp_bridge_params.speed;
         if (!is_tiered_bridge) return 0.;
-        return (path.bridge_tier == 0) ? m_config.bridge_short_speed.value :
-               (path.bridge_tier == 1) ? m_config.bridge_medium_speed.value :
-                                         m_config.bridge_long_speed.value;
+        return (eff_bridge_tier == 0) ? m_config.bridge_short_speed.value :
+               (eff_bridge_tier == 1) ? m_config.bridge_medium_speed.value :
+                                        m_config.bridge_long_speed.value;
     };
     const auto bridge_tier_accel_override = [&]() -> double {
         if (is_interp_bridge) return interp_bridge_params.accel;
         if (!is_tiered_bridge) return 0.;
-        return (path.bridge_tier == 0) ? m_config.bridge_short_acceleration.value :
-               (path.bridge_tier == 1) ? m_config.bridge_medium_acceleration.value :
-                                         m_config.bridge_long_acceleration.value;
+        return (eff_bridge_tier == 0) ? m_config.bridge_short_acceleration.value :
+               (eff_bridge_tier == 1) ? m_config.bridge_medium_acceleration.value :
+                                        m_config.bridge_long_acceleration.value;
     };
     const auto bridge_tier_flow_override = [&]() -> double {
         if (is_interp_bridge) return interp_bridge_params.flow;
         if (!is_tiered_bridge) return 0.;
-        return (path.bridge_tier == 0) ? m_config.bridge_short_flow.value :
-               (path.bridge_tier == 1) ? m_config.bridge_medium_flow.value :
-                                         m_config.bridge_long_flow.value;
+        return (eff_bridge_tier == 0) ? m_config.bridge_short_flow.value :
+               (eff_bridge_tier == 1) ? m_config.bridge_medium_flow.value :
+                                        m_config.bridge_long_flow.value;
     };
     const auto bridge_tier_fan_override = [&]() -> int {
         if (is_interp_bridge) return interp_bridge_params.fan;
         if (!is_tiered_bridge) return -2;
-        return (path.bridge_tier == 0) ? m_config.bridge_short_fan_speed.value :
-               (path.bridge_tier == 1) ? m_config.bridge_medium_fan_speed.value :
-                                         m_config.bridge_long_fan_speed.value;
+        return (eff_bridge_tier == 0) ? m_config.bridge_short_fan_speed.value :
+               (eff_bridge_tier == 1) ? m_config.bridge_medium_fan_speed.value :
+                                        m_config.bridge_long_fan_speed.value;
     };
 
     const PrintObjectConfig &sup_cfg = this->active_support_config();
@@ -11103,6 +11165,14 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
     } else if (path.role() == erInternalBridgeInfill) {
         if (!(is_any_length_bridge && bridge_tier_flow_override() > 0.))
             _mm3_per_mm *= m_config.internal_bridge_flow;
+    } else if (path.role() == erOverhangPerimeter && is_free_span_perimeter_bridge) {
+        const double tier_flow   = bridge_tier_flow_override();
+        const double target_flow = (tier_flow > EPSILON) ? tier_flow : m_config.bridge_flow.value;
+        const double baked_flow  = (!path.unscaled_bridge_flow && m_config.bridge_flow.value > EPSILON)
+            ? m_config.bridge_flow.value
+            : 1.0;
+        if (target_flow > EPSILON && baked_flow > EPSILON)
+            _mm3_per_mm *= (target_flow / baked_flow);
     } else if (path.role() == erBrim) {
         _mm3_per_mm *= m_config.brim_flow_ratio;
     } else if (sloped) {
@@ -11115,7 +11185,8 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         } else if (path.role() == erPerimeter) {
             _mm3_per_mm *= m_config.inner_wall_flow_ratio;
         } else if (path.role() == erOverhangPerimeter) {
-            _mm3_per_mm *= m_config.overhang_flow_ratio;
+            if (!is_free_span_perimeter_bridge)
+                _mm3_per_mm *= m_config.overhang_flow_ratio;
         } else if (path.role() == erInternalInfill) {
             _mm3_per_mm *= m_config.sparse_infill_flow_ratio;
         } else if (path.role() == erSolidInfill) {
@@ -11464,7 +11535,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 // On erOverhangPerimeter, allow geometry speed overrides up to wall speed (decoupled from bridge_speed),
                 // and undo bridge_flow before applying geometry flow so straight-bridge calibration never starves curved overhangs.
                 const double max_geom_speed = (path.role() == erOverhangPerimeter) ? std::max(ref_speed, speed) : speed;
-                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && m_config.bridge_flow.value > EPSILON)
+                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && !path.unscaled_bridge_flow && m_config.bridge_flow.value > EPSILON)
                     ? m_config.bridge_flow.value
                     : 1.0;
                 const bool has_default_accel = m_config.default_acceleration.get_at(nozzle) > 0;
@@ -11536,7 +11607,7 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
                 const std::vector<OverhangGeometryType> wall_types =
                     classify_polyline_wall_geometry(pts_mm, curr_boundaries, wall_cfg.max_radius_mm);
 
-                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && m_config.bridge_flow.value > EPSILON)
+                const double bridge_flow_undiv = (path.role() == erOverhangPerimeter && !path.unscaled_bridge_flow && m_config.bridge_flow.value > EPSILON)
                     ? m_config.bridge_flow.value
                     : 1.0;
                 const bool has_default_accel = m_config.default_acceleration.get_at(nozzle) > 0;

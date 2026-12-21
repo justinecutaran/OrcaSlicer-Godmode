@@ -537,6 +537,13 @@ public:
         return *cached_curr_boundaries;
     }
 
+    // Returns the cached unscaled boundary AABB tree of the previous layer for the active PrintObject.
+    const Boundaries &previous_layer_boundaries() const
+    {
+        const auto it = prev_layer_boundaries.find(current_object);
+        return it != prev_layer_boundaries.end() ? or_empty(it->second) : or_empty<Boundaries>(nullptr);
+    }
+
     // Measures the layer against the layer prepared before it.
     void prepare_for_new_layer(const PrintObject * obj, const Layer *layer)
     {

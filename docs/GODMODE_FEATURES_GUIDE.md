@@ -266,7 +266,7 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 | **Overhang wall min angle** | `Quality → Overhangs` | `overhang_wall_min_angle` | `30°` | Degrees from vertical |
 | **Overhang wall flow ratio** | `Quality → Overhangs` | `overhang_wall_flow_ratio` | `0` (standard) | Flow multiplier |
 
-**How it works:** Evaluates every island independently (in both Classic and Arachne): islands exceeding `max(min_width, layer_height * tan(min_angle))` switch automatically to `inner_outer` (and optional overhang flow), while vertical islands on the exact same layer keep your global `Inner/Outer/Inner` quality.
+**How it works:** Evaluates every island independently (in both Classic and Arachne): islands exceeding `max(min_width, layer_height * tan(min_angle))` switch automatically to `inner_outer` (and optional overhang flow), while vertical islands on the exact same layer keep your global `Inner/Outer/Inner` quality. Even when `overhang_wall_order` is left at `default`, enabling `Print unsupported walls last` or `Enable geometry-aware overhangs` automatically switches steep overhanging `Inner/Outer/Inner` islands (`>= 0.5 × nozzle_diameter`) to `Inner/Outer` so thin 2-wall arches and pillars never print outer overhangs in mid-air first, and scarf joint seams automatically terminate on supported wall segments before stepping onto mid-air overhangs.
 
 ---
 
@@ -312,7 +312,7 @@ Selectable in **`Strength → Top surface pattern`**, **`Strength → Bottom sur
 | **Fan speed** | `bridge_<tier>_fan_speed` | `-1` (keep base fan) | `80%` | `100%` |
 | **Thick bridges** | `bridge_<tier>_thick_bridges` | `false` | `true` | `true` |
 
-**How it works:** Rotates each unsupported bridge along its detected `bridge_angle`, measures local chord spans along scanlines with hysteresis + minimum-band smoothing (leaving uniform single-tier bridges geometrically untouched), and emits independent fill spacing, speed, acceleration, and parameterized cooling markers (`;_BRIDGE_TIER_FAN_START`) with optional lookahead pre-spin.  
+**How it works:** Rotates each unsupported bridge along its detected `bridge_angle`, measures local chord spans along scanlines with hysteresis + minimum-band smoothing (leaving uniform single-tier bridges geometrically untouched), and emits independent fill spacing, speed, acceleration, and parameterized cooling markers (`;_BRIDGE_TIER_FAN_START`) with optional lookahead pre-spin. Straight free-spanning perimeter bridges (`erOverhangPerimeter` chords anchored on two pillars across open air, such as thin-walled window or port lintels that have zero bridge infill) also automatically receive your length-tiered / curve-interpolated bridge speed, flow, acceleration, and cooling while sloped or curved overhang walls stay on overhang profiles.  
 *(Full design doc: [`docs/HLSD/length-tiered-bridges.md`](HLSD/length-tiered-bridges.md) · Pairs directly with **Feature 21's Multi-Length Bridges** Bayesian template for 1-click auto-tuning!)*
 
 ---

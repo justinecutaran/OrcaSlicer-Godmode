@@ -468,3 +468,103 @@ TEST_CASE("Outer wall geometry profiles apply on 0% overhang walls and obey Feat
         REQUIRE(stats.saw_accel_concave);
     }
 }
+
+TEST_CASE("Arachne unscaled erOverhangPerimeter does not divide geometry flow by bridge_flow", "[OverhangGeometry]")
+{
+    TriangleMesh concave_bore = make_tapered_tube(40.0, 40.0, 0.0, 3.0, 14.0, 14.0, 8.0, 3.2, 48);
+
+    DynamicPrintConfig cfg_bf_low = make_base_config();
+    cfg_bf_low.set_deserialize_strict("wall_generator", "arachne");
+    cfg_bf_low.set_deserialize_strict("thick_bridges", "0");
+    cfg_bf_low.set_deserialize_strict("outer_wall_line_width", "0.5");
+    cfg_bf_low.set_deserialize_strict("inner_wall_line_width", "0.5");
+    cfg_bf_low.set_deserialize_strict("bridge_flow", "0.65");
+    cfg_bf_low.set_deserialize_strict("enable_geometry_overhangs", "1");
+    cfg_bf_low.set_deserialize_strict("overhang_concave_speed", "12");
+    cfg_bf_low.set_deserialize_strict("overhang_concave_flow", "1.0");
+
+    DynamicPrintConfig cfg_bf_unit = cfg_bf_low;
+    cfg_bf_unit.set_deserialize_strict("bridge_flow", "1.0");
+
+    const auto st_low  = inspect_gcode(Test::slice({concave_bore}, cfg_bf_low),  12.0 * 60.0, 35.0 * 60.0, 25.0 * 60.0, 0, -1, -1);
+    const auto st_unit = inspect_gcode(Test::slice({concave_bore}, cfg_bf_unit), 12.0 * 60.0, 35.0 * 60.0, 25.0 * 60.0, 0, -1, -1);
+
+    REQUIRE(st_low.saw_speed_concave);
+    REQUIRE(st_unit.saw_speed_concave);
+    // Must stay invariant to bridge_flow (not inflated by 1 / 0.65 = +53.8% over-extrusion!).
+    REQUIRE(std::abs(st_low.max_e_per_mm_at_concave_speed - st_unit.max_e_per_mm_at_concave_speed) < 0.0015);
+}
+
+TEST_CASE("Inner/Outer/Inner switches thin overhanging pillars to Inner/Outer and clamps scarf seams before mid-air overhangs", "[OverhangGeometry]")
+{
+    // Thin 1.9 mm pillar along X=[20, 21.9] whose +Y doorway arch overhangs from Y=26 at Z=0..2 to Y=33.5 at Z=4.0 (~75 deg doorway arch step).
+    indexed_triangle_set its;
+    its.vertices = {
+        {20.0f, 20.0f, 0.0f}, {21.9f, 20.0f, 0.0f}, {21.9f, 26.0f, 0.0f}, {20.0f, 26.0f, 0.0f},
+        {20.0f, 20.0f, 2.0f}, {21.9f, 20.0f, 2.0f}, {21.9f, 26.0f, 2.0f}, {20.0f, 26.0f, 2.0f},
+        {20.0f, 20.0f, 4.0f}, {21.9f, 20.0f, 4.0f}, {21.9f, 33.5f, 4.0f}, {20.0f, 33.5f, 4.0f},
+    };
+    its.indices = {
+        {0, 2, 1}, {0, 3, 2}, // bottom
+        {8, 9, 10}, {8, 10, 11}, // top
+        {0, 1, 5}, {0, 5, 4}, {4, 5, 9}, {4, 9, 8}, // front (vertical)
+        {2, 3, 7}, {2, 7, 6}, {6, 7, 11}, {6, 11, 10}, // back (vertical then steep overhang)
+        {0, 4, 7}, {0, 7, 3}, {4, 8, 11}, {4, 11, 7}, // left
+        {1, 2, 6}, {1, 6, 5}, {5, 6, 10}, {5, 10, 9}, // right
+    };
+    TriangleMesh pillar(std::move(its));
+
+    DynamicPrintConfig cfg = make_base_config();
+    cfg.set_deserialize_strict("wall_generator", "arachne");
+    cfg.set_deserialize_strict("wall_loops", "3");
+    cfg.set_deserialize_strict("outer_wall_line_width", "0.5");
+    cfg.set_deserialize_strict("inner_wall_line_width", "0.5");
+    cfg.set_deserialize_strict("wall_sequence", "inner-outer-inner wall");
+    cfg.set_deserialize_strict("overhang_wall_order", "default");
+    cfg.set_deserialize_strict("unsupported_wall_last", "1");
+    cfg.set_deserialize_strict("seam_slope_type", "all");
+    cfg.set_deserialize_strict("seam_slope_min_length", "12");
+    cfg.set_deserialize_strict("seam_position", "aligned");
+    cfg.set_deserialize_strict("use_relative_e_distances", "1");
+    cfg.set_deserialize_strict("gcode_comments", "1");
+
+    const std::string gcode = Test::slice({pillar}, cfg);
+
+    // On overhanging upper layers (Z in [2.6, 4.8]):
+    // 1. Inner wall MUST print before Outer wall / Overhang wall (not Outer/Inner fallback).
+    // 2. Zero sloped Z-extrusion scarf moves (`G1 ... Z... E...`) may occur inside `;TYPE:Overhang wall`.
+    double cur_z = 0.0;
+    std::string cur_type;
+    std::string first_wall_type_on_oh_layer;
+    int overhang_sloped_z_moves = 0;
+    int overhang_blocks = 0;
+
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            cur_z = std::stod(line.substr(3));
+            cur_type.clear();
+            continue;
+        }
+        if (cur_z < 2.6 || cur_z > 3.8)
+            continue;
+        if (line.rfind(";TYPE:", 0) == 0) {
+            cur_type = line.substr(6);
+            while (!cur_type.empty() && (cur_type.back() == '\r' || cur_type.back() == ' '))
+                cur_type.pop_back();
+            if (first_wall_type_on_oh_layer.empty() &&
+                (cur_type == "Inner wall" || cur_type == "Outer wall" || cur_type == "Overhang wall"))
+                first_wall_type_on_oh_layer = cur_type;
+            if (cur_type == "Overhang wall")
+                ++overhang_blocks;
+        } else if (cur_type == "Overhang wall" && line.rfind("G1 ", 0) == 0) {
+            if (line.find(" Z") != std::string::npos && line.find(" E") != std::string::npos)
+                ++overhang_sloped_z_moves;
+        }
+    }
+
+    REQUIRE(overhang_blocks > 0);
+    CHECK(first_wall_type_on_oh_layer == "Inner wall");
+    CHECK(overhang_sloped_z_moves == 0);
+}

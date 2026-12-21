@@ -860,3 +860,125 @@ TEST_CASE("Continuous per-strand bridge interpolation smoothly transitions speed
     // Zero internal fan markers may leak into exported G-code.
     CHECK(gcode.find(";_BRIDGE_TIER_FAN") == std::string::npos);
 }
+
+TEST_CASE("Thin-wall window lintel composed solely of erOverhangPerimeter applies length-tiered bridge curve speed, flow, and fan", "[LengthTieredBridges]")
+{
+    // 2.0 mm thick wall (Y in [0, 2.0]) with a 10.0 mm clear window opening (X in [5, 15], Z in [0, 4.0])
+    // and a 1.6 mm lintel header above it (Z in [4.0, 5.6]). With 3 walls x 0.50 mm, the 2.0 mm lintel
+    // has ZERO erBridgeInfill — 100% of the 10 mm free-spanning lintel is erOverhangPerimeter.
+    auto box = [](double x0, double y0, double z0, double x1, double y1, double z1) {
+        TriangleMesh m = make_cube(x1 - x0, y1 - y0, z1 - z0);
+        m.translate(float(x0), float(y0), float(z0));
+        return m;
+    };
+    TriangleMesh window_frame = box(0.0, 0.0, 0.0, 5.0, 2.0, 4.05);   // left pillar
+    window_frame.merge(box(15.0, 0.0, 0.0, 20.0, 2.0, 4.05));         // right pillar (10 mm clear opening)
+    window_frame.merge(box(0.0, 0.0, 4.0, 20.0, 2.0, 5.6));           // 2.0 mm thick window header
+
+    const std::string curve_json =
+        R"([{"span":5,"speed":85,"flow":0.88,"density":90,"fan":100},)"
+        R"({"span":10,"speed":10,"flow":0.67,"density":140,"fan":100},)"
+        R"({"span":30,"speed":10,"flow":0.72,"density":140,"fan":100}])";
+
+    DynamicPrintConfig cfg = DynamicPrintConfig::full_print_config();
+    cfg.set_deserialize_strict({
+        { "wall_generator", "arachne" },
+        { "layer_height", 0.2 },
+        { "initial_layer_print_height", 0.2 },
+        { "enable_support", false },
+        { "skirt_loops", 0 },
+        { "brim_type", "no_brim" },
+        { "wall_loops", 3 },
+        { "outer_wall_line_width", 0.5 },
+        { "inner_wall_line_width", 0.5 },
+        { "bridge_flow", 0.81 },
+        { "bridge_speed", 50.0 },
+        { "enable_length_tiered_bridges", true },
+        { "bridge_tier_interpolate", true },
+        { "bridge_length_curve", curve_json },
+        { "enable_geometry_overhangs", true },
+        { "overhang_straight_speed", 25.0 },
+        { "overhang_straight_flow", 1.0 },
+        { "overhang_fan_speed", 75 },
+        { "fan_min_speed", 60 },
+        { "fan_max_speed", 60 },
+        { "close_fan_the_first_x_layers", 1 },
+        { "full_fan_speed_layer", 2 },
+        { "slow_down_for_layer_cooling", false },
+        { "filament_max_volumetric_speed", 25.0 },
+        { "use_relative_e_distances", true },
+        { "gcode_comments", true }
+    });
+
+    const std::string gcode = Test::slice({ window_frame }, cfg);
+    CHECK(gcode.find(";_BRIDGE_TIER_FAN") == std::string::npos);
+
+    bool in_lintel_layer = false;
+    std::string cur_type;
+    double cx = 0.0, cy = 0.0, cur_f = 0.0;
+    int cur_fan_s = 0;
+    int bridge_infill_moves = 0;
+    int lintel_strands = 0;
+    double max_lintel_speed = 0.0;
+    double max_lintel_e_per_mm = 0.0;
+    int min_lintel_fan_s = 999;
+
+    auto parse = [](const std::string &l, const char *k, double &o) {
+        const size_t p = l.find(k);
+        if (p == std::string::npos) return false;
+        o = std::atof(l.c_str() + p + 2);
+        return true;
+    };
+
+    std::istringstream iss(gcode);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind(";Z:", 0) == 0) {
+            const double z = std::stod(line.substr(3));
+            in_lintel_layer = (std::abs(z - 4.2) < 0.05);
+            cur_type.clear();
+            continue;
+        }
+        if (line.rfind("M106 ", 0) == 0) {
+            const size_t sp = line.find(" S");
+            if (sp != std::string::npos)
+                cur_fan_s = std::atoi(line.c_str() + sp + 2);
+        }
+        if (!in_lintel_layer) continue;
+        if (line.rfind(";TYPE:", 0) == 0) {
+            cur_type = line.substr(6);
+            while (!cur_type.empty() && (cur_type.back() == '\r' || cur_type.back() == ' '))
+                cur_type.pop_back();
+        } else if (line.rfind("G1 ", 0) == 0 || line.rfind("G0 ", 0) == 0) {
+            parse(line, " F", cur_f);
+            const double px = cx, py = cy;
+            const bool hx = parse(line, " X", cx);
+            const bool hy = parse(line, " Y", cy);
+            const size_t ep = line.find(" E");
+            if (ep != std::string::npos && (hx || hy)) {
+                const double de = std::atof(line.c_str() + ep + 2);
+                const double dx = std::abs(cx - px);
+                const double dy = std::abs(cy - py);
+                if (de > 0.0) {
+                    if (cur_type == "Bridge")
+                        ++bridge_infill_moves;
+                    if (cur_type == "Overhang wall" && dx >= 5.0 && dy < 0.2) {
+                        ++lintel_strands;
+                        max_lintel_speed    = std::max(max_lintel_speed, cur_f / 60.0);
+                        max_lintel_e_per_mm = std::max(max_lintel_e_per_mm, de / dx);
+                        min_lintel_fan_s    = std::min(min_lintel_fan_s, cur_fan_s);
+                    }
+                }
+            }
+        }
+    }
+
+    // Confirm zero erBridgeInfill and all 10 mm lintel strands received curve speed (~10 mm/s), ~0.67x flow, and 100% fan (S255).
+    CHECK(bridge_infill_moves == 0);
+    REQUIRE(lintel_strands >= 4);
+    CHECK(max_lintel_speed <= 12.0);
+    // Nominal 1.0x flow for 0.50 x 0.20 mm is ~0.0380 E/mm; 0.67x is ~0.0255 E/mm (and 0.54 mm medial is ~0.0278 E/mm).
+    CHECK(max_lintel_e_per_mm < 0.030);
+    CHECK(max_lintel_e_per_mm > 0.022);
+    CHECK(min_lintel_fan_s >= 254);
+}

@@ -75,6 +75,7 @@ ExtrusionMultiPath thick_polyline_to_multi_path(const ThickPolyline& thick_polyl
         }
 
         const double w        = fmax(line.a_width, line.b_width);
+        const bool   unscaled_overhang = (role == erOverhangPerimeter && !flow.bridge());
         const Flow   new_flow = (role == erOverhangPerimeter && flow.bridge()) ? flow : flow.with_width(unscale<float>(w) + flow.height() * float(1. - 0.25 * PI));
         if (path.polyline.points.empty()) {
             path.polyline.append(Point3(line.a));
@@ -84,9 +85,10 @@ ExtrusionMultiPath thick_polyline_to_multi_path(const ThickPolyline& thick_polyl
             #ifdef SLIC3R_DEBUG
             printf("  filling %f gap\n", flow.width);
             #endif
-            path.mm3_per_mm  = new_flow.mm3_per_mm();
-            path.width       = new_flow.width();
-            path.height      = new_flow.height();
+            path.mm3_per_mm           = new_flow.mm3_per_mm();
+            path.width                = new_flow.width();
+            path.height               = new_flow.height();
+            path.unscaled_bridge_flow = unscaled_overhang;
         } else {
             assert(path.width >= EPSILON);
             thickness_delta = scaled<double>(fabs(path.width - new_flow.width()));

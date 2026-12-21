@@ -57,6 +57,7 @@ expansion in `LayerRegion.cpp`:
   - Emits parameterized cooling markers `;_BRIDGE_TIER_FAN_START <pct>` and
     `;_BRIDGE_TIER_FAN_END` around tiered bridge extrusions instead of the binary
     overhang fan marker.
+  - Detects straight two-pillar free-spanning `erOverhangPerimeter` lintels (`chord >= 0.95 * len`, both endpoints anchored within `max(1.5 * width, 0.75 mm)` of `prev_layer_boundaries`, interior open-air clearance `> max(1.6 * width, 0.85 mm)`), recovers the true clear pillar gap (`chord + nozzle_diameter`), and applies discrete tier or continuous curve speed, flow, acceleration, and `;_BRIDGE_TIER_FAN_START` cooling even on thin walls that contain zero `erBridgeInfill`, while leaving sloped and curved overhangs on overhang profiles.
 
 ## Parameterized fan control & lookahead pre-spin (`CoolingBuffer`)
 
