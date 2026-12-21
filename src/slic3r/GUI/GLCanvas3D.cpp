@@ -5479,8 +5479,10 @@ void GLCanvas3D::on_mouse(wxMouseEvent& evt)
         // do not process the dragging if the left mouse was set down in another canvas
         else if (is_nav_orbit) {
             // Smoothly handle mid-drag switch from another camera action (e.g. Shift+MMB Pan -> MMB Orbit).
+            // Preserve the exact MouseDown coordinate (start_position_2D) when starting a fresh orbit from None!
             if (m_active_camera_action != CameraNavAction::Orbit) {
-                m_mouse.set_start_position_2D_as_invalid();
+                if (m_active_camera_action != CameraNavAction::None)
+                    m_mouse.set_start_position_2D_as_invalid();
                 m_mouse.drag.camera_pan_anchor.reset();
                 m_active_zoom_anchor.reset();
                 m_active_orbit_pivot.reset();
@@ -12857,9 +12859,11 @@ std::optional<Vec3d> GLCanvas3D::_raycast_nav_surface_at(const Camera& camera, c
     const bool          bed_visible    = include_bed && is_bed_visible();
 
     if (m_canvas_type == ECanvasType::CanvasPreview) {
-        // Step 1 (S7): Pick visible G-code toolpaths under cursor (clipped to active layer/move range & section plane).
+        // Step 1 (S7): Pick visible G-code toolpaths under cursor across ALL rendered layers
+        // (matching ViewerImpl::update_enabled_entities when top_layer_only_view_range is active).
         if (m_gcode_viewer.has_data()) {
-            if (auto tp_hit = m_gcode_viewer.pick_visible_toolpath_point(sp, camera, 12.0);
+            const double tol_px = 14.0 * std::max(1.0, double(m_gcode_viewer.m_scale));
+            if (auto tp_hit = m_gcode_viewer.pick_visible_toolpath_point(sp, camera, tol_px);
                 tp_hit.has_value() && is_valid_hit(*tp_hit))
                 return tp_hit;
         }
@@ -12873,26 +12877,7 @@ std::optional<Vec3d> GLCanvas3D::_raycast_nav_surface_at(const Camera& camera, c
                 return p;
         }
 
-        // Step 3 (S7): G-code AABB fallback clamped to the active layer-slider Z range.
-        if (m_gcode_viewer.has_data()) {
-            const BoundingBoxf3 gbox = m_gcode_viewer.get_visible_paths_bounding_box();
-            if (gbox.defined) {
-                Vec3d ray_o, ray_d;
-                CameraUtils::ray_from_screen_pos(camera, sp, ray_o, ray_d);
-                if (ray_o.allFinite() && ray_d.allFinite()) {
-                    double t_min = 0.0;
-                    double t_max = 0.0;
-                    if (ray_intersects_aabb(ray_o, ray_d, gbox, 0.0, t_min, t_max) && t_max > EPSILON) {
-                        const double t_hit = t_min > EPSILON ? t_min : 0.5 * (t_min + t_max);
-                        const Vec3d  p     = ray_o + t_hit * ray_d;
-                        if (is_valid_hit(p))
-                            return p;
-                    }
-                }
-            }
-        }
-
-        // Step 4 (S7): Visible bed surface fallback.
+        // Step 3 (S7): Visible bed surface fallback (never intersect an invisible AABB box in mid-air).
         if (bed_visible) {
             const SceneRaycaster::HitResult bed_hit = m_scene_raycaster.hit(
                 sp, camera, &clipping_plane, SceneRaycaster::EHitMode::SceneOnly, printable_nav_filter);

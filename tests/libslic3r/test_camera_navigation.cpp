@@ -193,6 +193,23 @@ TEST_CASE("Preview toolpath picker hits nearest visible extrusion, ignores hidde
         auto clipped_hit = grid.pick(ray_o, ray_d, sp_layer2, cam.view_matrix, proj, viewport, 12.0, &clip_z_le_7);
         if (clipped_hit.has_value())
             CHECK(clipped_hit->z() <= 7.01);
+
+        // Zoomed-in wide extrusion bead test: camera close to z=10 segment so 0.2 mm half_width
+        // spans > 15 pixels on screen -> clicking 14 px off centerline (inside bead edge, > 6 px tol) MUST hit!
+        PureCameraOrbitModel close_cam;
+        close_cam.look_at(Vec3d(100.0, 100.0, 22.0), Vec3d(100.0, 100.0, 10.0), Vec3d::UnitY());
+        const Transform3d close_proj = make_perspective_proj(1280.0, 720.0, 40.0, close_cam.distance, 1.0, 500.0);
+        Vec2d center_px, edge_world_px;
+        double z_ndc = 0.0;
+        REQUIRE(project_world_to_screen(Vec3d(100.0, 100.0, 10.0), close_cam.view_matrix, close_proj, viewport, center_px, z_ndc));
+        REQUIRE(project_world_to_screen(Vec3d(100.0, 100.18, 10.0), close_cam.view_matrix, close_proj, viewport, edge_world_px, z_ndc));
+        REQUIRE((edge_world_px - center_px).norm() > 6.0); // 7.2 px > 4.0 px centerline tolerance!
+
+        Vec3d close_ray_o, close_ray_d;
+        ray_from_screen(edge_world_px, close_cam.view_matrix, close_proj, viewport, close_ray_o, close_ray_d);
+        auto wide_bead_hit = grid.pick(close_ray_o, close_ray_d, edge_world_px, close_cam.view_matrix, close_proj, viewport, 4.0);
+        REQUIRE(wide_bead_hit.has_value());
+        CHECK(wide_bead_hit->z() == Approx(10.0).margin(0.2));
     }
 }
 

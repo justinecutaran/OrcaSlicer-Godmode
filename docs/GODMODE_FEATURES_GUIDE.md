@@ -1051,8 +1051,8 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 **Problem solved:** Slicing previously gave zero warning when a plate carried mechanical or extrusion failure traps — such as tall narrow Y-base towers prone to bed-detachment on bedslingers, tiny unbrimmed first-layer islands, stacked legacy + native shrinkage scripts, `> 2.2×` volumetric flow shocks entering outer walls, or vanished thin walls.
 
 #### Capabilities in 3D Preview
-- Every slice automatically updates the color-coded **`Pre-Flight`** pill in the top-left of **Preview** (`All Clear` / `Warning(s)` / `Critical`).
-- Click the pill (or run **`Pre-Flight Printability & Bedslinger Failure Guard`** from **SpeedDial**) to inspect `CoM Z`, `Min Y Contact`, `Tip-Over Ratio`, and `Outer-Wall Flow Step`, jump straight to any flagged layer, or apply **1-click fixes** (`Enable 6mm Brim + Z-Dynamics`, `Enable 6mm Outer Brim`, `Use Arachne + Thin Walls`, `Remove Legacy Script`, `Open Slice Audit`).
+- Every slice automatically updates the **`Pre-Flight`** button in the unified top-left Preview bar right beside the `< >` collapse icon (`Pre-Flight` or `Pre-Flight (N)`).
+- Click the button (or run **`Pre-Flight Printability & Bedslinger Failure Guard`** from **SpeedDial**) to inspect `CoM Z`, `Min Y Contact`, `Tip-Over Ratio`, and `Outer-Wall Flow Step`, jump straight to any flagged layer, or apply **1-click fixes** (`Enable 6mm Brim + Z-Dynamics`, `Enable 6mm Outer Brim`, `Use Arachne + Thin Walls`, `Remove Legacy Script`, `Open Slice Audit`).
 
 *(Full design doc: [`docs/HLSD/preflight-guard.md`](HLSD/preflight-guard.md))*
 
@@ -1063,7 +1063,7 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 **Problem solved:** Parts rarely snap in random places — they fail along predictable Z-planes where cross-sectional area drops abruptly, long-layer cooling + high fan creates a cold weld, or seams stack vertically up a thin boss.
 
 #### Capabilities in 3D Preview
-1. Click the **`Weak Z-Planes`** pill in the top-left of **Preview** (or run **`Weak Z-Plane & Thermal Bonding Heatmap`** from **SpeedDial**).
+1. Click the **`Weak Z-Planes`** button in the unified top-left Preview bar right beside the `< >` collapse icon (or run **`Weak Z-Plane & Thermal Bonding Heatmap`** from **SpeedDial**).
 2. Enable **`Show 3D Thermal & Structural Z-Plane Halo Overlay`** to highlight elevated-risk Z planes (`Green → Amber → Crimson`) directly on the 3D sliced model alongside the bottom-to-top Z-risk profile bar.
 3. Click **`Inspect Band`** to isolate any flagged Z band on the layer slider, or click **`1-Click Reinforce Z-Band`** to automatically create an Undo-safe Plate Height-Range Modifier (`[z_low, z_high]`) with extra `wall_loops`, `Stagger Perimeters`, `Interlocking Solid`, `Random` seams, or outer-wall speed throttling tailored to that failure mode.
 

@@ -5902,8 +5902,17 @@ std::optional<Vec3d> GCodeViewer::pick_visible_toolpath_point(
         return std::nullopt;
 
     const libvgcode::Interval visible_range = m_viewer.get_view_visible_range();
-    const size_t              min_v         = std::min(visible_range[0], total_verts - 1);
-    const size_t              max_v         = std::min(visible_range[1], total_verts - 1);
+    const libvgcode::Interval full_range    = m_viewer.get_view_full_range();
+    // Match ViewerImpl::update_enabled_entities(): when seq_top_layer_only (top_layer_only_view_range)
+    // is enabled, visible_range[0] is only the single top layer while full_range[0]..visible_range[1]
+    // are ALL rendered on screen!
+    size_t raw_min_v = m_viewer.is_top_layer_only_view_range() ? full_range[0] : visible_range[0];
+    if (m_layers_slider && m_layers_slider->GetLowerValue() > 1 &&
+        m_layers_slider->GetLowerValue() == m_layers_slider->GetHigherValue() && raw_min_v > 0) {
+        --raw_min_v;
+    }
+    const size_t min_v = std::min(raw_min_v, total_verts - 1);
+    const size_t max_v = std::min(visible_range[1], total_verts - 1);
     if (max_v <= min_v)
         return std::nullopt;
 
@@ -5943,9 +5952,13 @@ std::optional<Vec3d> GCodeViewer::pick_visible_toolpath_point(
                 const bool extrude_vis = curr.is_extrusion() && m_viewer.is_extrusion_role_visible(curr.role);
                 const bool travel_vis  = travels_visible && curr.is_travel();
                 if (extrude_vis || travel_vis) {
+                    // Match ViewerImpl::extract_pos_and_or_hwa: rendered extrusion tubes are shifted
+                    // down by 0.5 * height so their 3D tube centerline sits at z - 0.5*h.
+                    const float z0_off = extrude_vis ? (0.5f * std::max(0.0f, prev->height)) : 0.0f;
+                    const float z1_off = extrude_vis ? (0.5f * std::max(0.0f, curr.height)) : 0.0f;
                     ToolpathSegment3D seg;
-                    seg.p0         = Vec3f(prev->position[0], prev->position[1], prev->position[2]);
-                    seg.p1         = Vec3f(curr.position[0], curr.position[1], curr.position[2]);
+                    seg.p0         = Vec3f(prev->position[0], prev->position[1], prev->position[2] - z0_off);
+                    seg.p1         = Vec3f(curr.position[0], curr.position[1], curr.position[2] - z1_off);
                     seg.half_width = extrude_vis ? std::max(0.1f, 0.5f * curr.width) : 0.1f;
                     seg.layer_id   = curr.layer_id;
                     seg.is_travel  = travel_vis;
@@ -6161,18 +6174,80 @@ void GCodeViewer::render_caliper_and_diff_overlay(int canvas_width, int canvas_h
         }
     }
 
-    imgui.set_next_window_pos(14.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
-    if (!m_caliper_panel_open) {
-        if (imgui.begin(std::string("PreviewCaliperPill"),
-                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            if (ImGui::Button("Caliper & A/B Layer Diff")) {
-                m_caliper_panel_open = true;
+    // Unified, neutral monochrome Preview tools bar docked flush beside the top-left `< >` collapse icon
+    GLCanvas3D *canvas     = wxGetApp().plater() ? wxGetApp().plater()->get_current_canvas3D() : nullptr;
+    const float collapse_w = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_width() : 0.0f;
+    const float collapse_h = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_height() : (24.0f * m_scale);
+    const float bar_x      = collapse_w + 4.0f * m_scale;
+    const float bar_y      = 0.0f;
+    const bool  is_dark    = wxGetApp().dark_mode();
+
+    const ImVec4 btn_idle   = is_dark ? ImVec4(0.21f, 0.21f, 0.23f, 0.92f) : ImVec4(0.93f, 0.94f, 0.95f, 0.94f);
+    const ImVec4 btn_open   = is_dark ? ImVec4(0.30f, 0.31f, 0.35f, 0.98f) : ImVec4(0.82f, 0.84f, 0.88f, 0.98f);
+    const ImVec4 btn_hover  = is_dark ? ImVec4(0.27f, 0.28f, 0.31f, 0.96f) : ImVec4(0.87f, 0.89f, 0.92f, 0.97f);
+    const ImVec4 btn_active = is_dark ? ImVec4(0.34f, 0.35f, 0.39f, 1.00f) : ImVec4(0.78f, 0.80f, 0.85f, 1.00f);
+    const ImVec4 btn_border = is_dark ? ImVec4(0.32f, 0.33f, 0.36f, 0.70f) : ImVec4(0.74f, 0.76f, 0.80f, 0.80f);
+    const ImVec4 btn_text   = is_dark ? ImVec4(0.90f, 0.91f, 0.93f, 1.00f) : ImVec4(0.14f, 0.15f, 0.18f, 1.00f);
+
+    {
+        imgui.set_next_window_pos(bar_x, bar_y, ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 1.0f * m_scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * m_scale, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f * m_scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * m_scale, std::max(2.0f * m_scale, 0.5f * (collapse_h - ImGui::GetFontSize()) - 1.0f)));
+        ImGui::PushStyleColor(ImGuiCol_Border, btn_border);
+        ImGui::PushStyleColor(ImGuiCol_Text, btn_text);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, btn_hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, btn_active);
+
+        if (imgui.begin(std::string("##PreviewToolsTopBar"),
+                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+            auto draw_bar_toggle = [&](const char *label, bool &is_open) {
+                ImGui::PushStyleColor(ImGuiCol_Button, is_open ? btn_open : btn_idle);
+                if (ImGui::Button(label))
+                    is_open = !is_open;
+                ImGui::PopStyleColor(1);
+            };
+
+            draw_bar_toggle("Caliper & A/B Diff", m_caliper_panel_open);
+
+            if (m_preflight_report.analyzed) {
+                ImGui::SameLine();
+                char pf_lbl[64];
+                const int total_pf = m_preflight_report.critical_count + m_preflight_report.warning_count;
+                if (total_pf > 0)
+                    std::snprintf(pf_lbl, sizeof(pf_lbl), "Pre-Flight (%d)", total_pf);
+                else
+                    std::snprintf(pf_lbl, sizeof(pf_lbl), "Pre-Flight");
+                draw_bar_toggle(pf_lbl, m_preflight_panel_open);
+            }
+
+            if (m_weak_z_report.analyzed) {
+                ImGui::SameLine();
+                char wz_lbl[64];
+                const size_t nb = m_weak_z_report.bands.size();
+                if (nb > 0)
+                    std::snprintf(wz_lbl, sizeof(wz_lbl), "Weak Z-Planes (%zu)", nb);
+                else
+                    std::snprintf(wz_lbl, sizeof(wz_lbl), "Weak Z-Planes");
+                draw_bar_toggle(wz_lbl, m_weak_z_panel_open);
             }
         }
         imgui.end();
-        return;
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(6);
     }
 
+    if (!m_caliper_panel_open)
+        return;
+
+    imgui.set_next_window_pos(std::max(bar_x, 124.0f * m_scale), collapse_h + 6.0f * m_scale, ImGuiCond_FirstUseEver);
+    ImGui::PushStyleColor(ImGuiCol_Button, btn_idle);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, btn_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, btn_active);
     if (imgui.begin(std::string("Preview Caliper & Layer/Slice Diff"), &m_caliper_panel_open,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::Checkbox("Click Toolpaths to Measure (Point A -> B)", &m_caliper_probe_enabled);
@@ -6257,6 +6332,7 @@ void GCodeViewer::render_caliper_and_diff_overlay(int canvas_width, int canvas_h
         }
     }
     imgui.end();
+    ImGui::PopStyleColor(3);
 }
 
 void GCodeViewer::apply_preflight_fix(PreFlightFixAction action)
@@ -6314,38 +6390,21 @@ void GCodeViewer::apply_preflight_fix(PreFlightFixAction action)
 
 void GCodeViewer::render_preflight_guard_overlay(int canvas_width, int canvas_height)
 {
-    if (!has_data() || !m_preflight_report.analyzed)
+    if (!has_data() || !m_preflight_report.analyzed || !m_preflight_panel_open)
         return;
     (void)canvas_width;
     (void)canvas_height;
 
-    ImGuiWrapper &imgui = *wxGetApp().imgui();
-    imgui.set_next_window_pos(205.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
+    ImGuiWrapper &imgui    = *wxGetApp().imgui();
+    GLCanvas3D   *canvas   = wxGetApp().plater() ? wxGetApp().plater()->get_current_canvas3D() : nullptr;
+    const float collapse_w = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_width() : 0.0f;
+    const float collapse_h = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_height() : (24.0f * m_scale);
+    const bool  is_dark    = wxGetApp().dark_mode();
 
-    if (!m_preflight_panel_open) {
-        if (imgui.begin(std::string("PreFlightGuardPill"),
-                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImVec4 col = ImVec4(0.09f, 0.55f, 0.27f, 0.95f);
-            char pill_txt[96];
-            if (m_preflight_report.critical_count > 0) {
-                col = ImVec4(0.82f, 0.16f, 0.16f, 0.95f);
-                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: %d Critical, %d Warn",
-                    m_preflight_report.critical_count, m_preflight_report.warning_count);
-            } else if (m_preflight_report.warning_count > 0) {
-                col = ImVec4(0.80f, 0.45f, 0.05f, 0.95f);
-                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: %d Warning(s)", m_preflight_report.warning_count);
-            } else {
-                std::snprintf(pill_txt, sizeof(pill_txt), "Pre-Flight: All Clear");
-            }
-            ImGui::PushStyleColor(ImGuiCol_Button, col);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(std::min(1.0f, col.x + 0.1f), std::min(1.0f, col.y + 0.1f), std::min(1.0f, col.z + 0.1f), 1.0f));
-            if (ImGui::Button(pill_txt))
-                m_preflight_panel_open = true;
-            ImGui::PopStyleColor(2);
-        }
-        imgui.end();
-        return;
-    }
+    imgui.set_next_window_pos(std::max(collapse_w + 4.0f * m_scale, 124.0f * m_scale), collapse_h + 6.0f * m_scale, ImGuiCond_FirstUseEver);
+    ImGui::PushStyleColor(ImGuiCol_Button, is_dark ? ImVec4(0.23f, 0.24f, 0.27f, 0.95f) : ImVec4(0.90f, 0.91f, 0.94f, 0.96f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, is_dark ? ImVec4(0.30f, 0.31f, 0.35f, 0.98f) : ImVec4(0.84f, 0.86f, 0.90f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, is_dark ? ImVec4(0.36f, 0.37f, 0.41f, 1.00f) : ImVec4(0.78f, 0.80f, 0.85f, 1.00f));
 
     if (imgui.begin(std::string("Pre-Flight Printability & Bedslinger Guard"), &m_preflight_panel_open,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
@@ -6399,6 +6458,7 @@ void GCodeViewer::render_preflight_guard_overlay(int canvas_width, int canvas_he
         }
     }
     imgui.end();
+    ImGui::PopStyleColor(3);
 }
 
 void GCodeViewer::apply_weak_z_band_reinforcement(const WeakZBand &band)
@@ -6540,28 +6600,18 @@ void GCodeViewer::render_weak_z_heatmap_overlay(int canvas_width, int canvas_hei
         }
     }
 
-    imgui.set_next_window_pos(385.0f * m_scale, 54.0f * m_scale, ImGuiCond_FirstUseEver);
-    if (!m_weak_z_panel_open) {
-        if (imgui.begin(std::string("WeakZPlaneHeatmapPill"),
-                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            const size_t nb = m_weak_z_report.bands.size();
-            ImVec4 col = nb == 0
-                ? ImVec4(0.12f, 0.48f, 0.35f, 0.92f)
-                : (m_weak_z_report.max_risk >= 0.70f ? ImVec4(0.82f, 0.18f, 0.22f, 0.95f) : ImVec4(0.78f, 0.46f, 0.08f, 0.95f));
-            char txt[96];
-            if (nb == 0)
-                std::snprintf(txt, sizeof(txt), "Weak Z-Planes: Nominal");
-            else
-                std::snprintf(txt, sizeof(txt), "Weak Z-Planes: %zu Band(s)", nb);
-            ImGui::PushStyleColor(ImGuiCol_Button, col);
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(std::min(1.0f, col.x + 0.1f), std::min(1.0f, col.y + 0.1f), std::min(1.0f, col.z + 0.1f), 1.0f));
-            if (ImGui::Button(txt))
-                m_weak_z_panel_open = true;
-            ImGui::PopStyleColor(2);
-        }
-        imgui.end();
+    if (!m_weak_z_panel_open)
         return;
-    }
+
+    GLCanvas3D *canvas     = wxGetApp().plater() ? wxGetApp().plater()->get_current_canvas3D() : nullptr;
+    const float collapse_w = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_width() : 0.0f;
+    const float collapse_h = (canvas && canvas->is_collapse_toolbar_on_left()) ? canvas->get_collapse_toolbar_height() : (24.0f * m_scale);
+    const bool  is_dark    = wxGetApp().dark_mode();
+
+    imgui.set_next_window_pos(std::max(collapse_w + 4.0f * m_scale, 124.0f * m_scale), collapse_h + 6.0f * m_scale, ImGuiCond_FirstUseEver);
+    ImGui::PushStyleColor(ImGuiCol_Button, is_dark ? ImVec4(0.23f, 0.24f, 0.27f, 0.95f) : ImVec4(0.90f, 0.91f, 0.94f, 0.96f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, is_dark ? ImVec4(0.30f, 0.31f, 0.35f, 0.98f) : ImVec4(0.84f, 0.86f, 0.90f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, is_dark ? ImVec4(0.36f, 0.37f, 0.41f, 1.00f) : ImVec4(0.78f, 0.80f, 0.85f, 1.00f));
 
     if (imgui.begin(std::string("Weak Z-Plane & Thermal Bonding Heatmap"), &m_weak_z_panel_open,
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
@@ -6625,6 +6675,7 @@ void GCodeViewer::render_weak_z_heatmap_overlay(int canvas_width, int canvas_hei
         }
     }
     imgui.end();
+    ImGui::PopStyleColor(3);
 }
 
 } // namespace GUI

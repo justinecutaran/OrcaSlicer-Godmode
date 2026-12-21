@@ -334,8 +334,13 @@ inline std::optional<Vec3d> pick_closest_visible_toolpath_point(
     const double rd_len = ray_dir_raw.norm();
     if (rd_len <= EPSILON || !ray_origin.allFinite() || !ray_dir_raw.allFinite() || segments.empty())
         return std::nullopt;
-    const Vec3d  ray_d    = ray_dir_raw / rd_len;
-    const double tol_sq   = tolerance_px * tolerance_px;
+    const Vec3d  ray_d             = ray_dir_raw / rd_len;
+    const double proj_00           = std::max(std::abs(proj_matrix.matrix()(0, 0)), 1e-6);
+    const double proj_11           = std::max(std::abs(proj_matrix.matrix()(1, 1)), 1e-6);
+    const double vp_w              = std::max(double(viewport[2]), 1.0);
+    const double vp_h              = std::max(double(viewport[3]), 1.0);
+    const bool   is_persp          = std::abs(proj_matrix.matrix()(3, 2)) > 1e-6;
+    const double world_per_px_base = std::max(2.0 / (vp_w * proj_00), 2.0 / (vp_h * proj_11));
 
     bool   found   = false;
     double best_t  = std::numeric_limits<double>::max();
@@ -362,10 +367,13 @@ inline std::optional<Vec3d> pick_closest_visible_toolpath_point(
         if (!project_world_to_screen(seg_pt, view_matrix, proj_matrix, viewport, proj_px, ndc_z))
             continue;
 
-        const double dx = proj_px.x() - screen_pos.x();
-        const double dy = proj_px.y() - screen_pos.y();
-        const double d2 = dx * dx + dy * dy;
-        if (d2 > tol_sq)
+        const double denom_wpp = is_persp ? std::max(1.0, t_ray) * world_per_px_base : world_per_px_base;
+        const double seg_hw_px = denom_wpp > 1e-9 ? double(std::max(0.0f, seg.half_width)) / denom_wpp : 0.0;
+        const double eff_tol   = tolerance_px + seg_hw_px;
+        const double dx        = proj_px.x() - screen_pos.x();
+        const double dy        = proj_px.y() - screen_pos.y();
+        const double d2        = dx * dx + dy * dy;
+        if (d2 > eff_tol * eff_tol)
             continue;
 
         // Prefer the nearest segment along the camera ray (with small depth tie-break
@@ -535,7 +543,6 @@ public:
         std::sort(hit_cells.begin(), hit_cells.end(),
                   [](const HitCell& a, const HitCell& b) { return a.t_enter < b.t_enter; });
 
-        const double tol_sq  = tolerance_px * tolerance_px;
         bool         found   = false;
         double       best_t  = std::numeric_limits<double>::max();
         double       best_px = std::numeric_limits<double>::max();
@@ -565,10 +572,13 @@ public:
                 if (!project_world_to_screen(seg_pt, view_matrix, proj_matrix, viewport, proj_px, ndc_z))
                     continue;
 
-                const double dx = proj_px.x() - screen_pos.x();
-                const double dy = proj_px.y() - screen_pos.y();
-                const double d2 = dx * dx + dy * dy;
-                if (d2 > tol_sq)
+                const double denom_wpp = is_persp ? std::max(1.0, t_ray) * world_per_px_base : world_per_px_base;
+                const double seg_hw_px = denom_wpp > 1e-9 ? double(std::max(0.0f, seg.half_width)) / denom_wpp : 0.0;
+                const double eff_tol   = tolerance_px + seg_hw_px;
+                const double dx        = proj_px.x() - screen_pos.x();
+                const double dy        = proj_px.y() - screen_pos.y();
+                const double d2        = dx * dx + dy * dy;
+                if (d2 > eff_tol * eff_tol)
                     continue;
 
                 if (!found || t_ray < best_t - 0.15 || (std::abs(t_ray - best_t) <= 0.15 && d2 < best_px)) {
@@ -599,11 +609,24 @@ public:
         const double rd_len = ray_dir_raw.norm();
         if (rd_len <= EPSILON || !ray_origin.allFinite() || !ray_dir_raw.allFinite())
             return std::nullopt;
-        const Vec3d  ray_d  = ray_dir_raw / rd_len;
-        const double tol_sq = tolerance_px * tolerance_px;
+        const Vec3d  ray_d             = ray_dir_raw / rd_len;
+        const double proj_00           = std::max(std::abs(proj_matrix.matrix()(0, 0)), 1e-6);
+        const double proj_11           = std::max(std::abs(proj_matrix.matrix()(1, 1)), 1e-6);
+        const double vp_w              = std::max(double(viewport[2]), 1.0);
+        const double vp_h              = std::max(double(viewport[3]), 1.0);
+        const bool   is_persp          = std::abs(proj_matrix.matrix()(3, 2)) > 1e-6;
+        const double world_per_px_base = std::max(2.0 / (vp_w * proj_00), 2.0 / (vp_h * proj_11));
+        const double tol_factor        = (tolerance_px + 2.0) * world_per_px_base;
+
+        auto cell_expand_for_box = [&](const BoundingBoxf3& box) -> double {
+            if (!is_persp)
+                return tol_factor;
+            const double dist = std::max(1.0, (box.center() - ray_origin).norm() + box.radius());
+            return dist * tol_factor;
+        };
 
         double b_enter = 0.0, b_exit = 0.0;
-        if (!ray_intersects_aabb(ray_origin, ray_d, m_bounds, 2.0, b_enter, b_exit))
+        if (!ray_intersects_aabb(ray_origin, ray_d, m_bounds, cell_expand_for_box(m_bounds), b_enter, b_exit))
             return std::nullopt;
 
         bool              found    = false;
@@ -614,7 +637,7 @@ public:
 
         for (const Cell& cell : m_cells) {
             double c_enter = 0.0, c_exit = 0.0;
-            if (!ray_intersects_aabb(ray_origin, ray_d, cell.bbox, 1.0, c_enter, c_exit))
+            if (!ray_intersects_aabb(ray_origin, ray_d, cell.bbox, cell_expand_for_box(cell.bbox), c_enter, c_exit))
                 continue;
             if (found && c_enter > best_t + 0.25)
                 continue;
@@ -635,10 +658,13 @@ public:
                 if (!project_world_to_screen(seg_pt, view_matrix, proj_matrix, viewport, proj_px, ndc_z))
                     continue;
 
-                const double dx = proj_px.x() - screen_pos.x();
-                const double dy = proj_px.y() - screen_pos.y();
-                const double d2 = dx * dx + dy * dy;
-                if (d2 > tol_sq)
+                const double denom_wpp = is_persp ? std::max(1.0, t_ray) * world_per_px_base : world_per_px_base;
+                const double seg_hw_px = denom_wpp > 1e-9 ? double(std::max(0.0f, seg.half_width)) / denom_wpp : 0.0;
+                const double eff_tol   = tolerance_px + seg_hw_px;
+                const double dx        = proj_px.x() - screen_pos.x();
+                const double dy        = proj_px.y() - screen_pos.y();
+                const double d2        = dx * dx + dy * dy;
+                if (d2 > eff_tol * eff_tol)
                     continue;
 
                 if (!found || t_ray < best_t - 0.15 || (std::abs(t_ray - best_t) <= 0.15 && d2 < best_px)) {
