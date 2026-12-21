@@ -86,6 +86,7 @@ class FlowRateCalibrationDialog;
 class Temp_Calibration_Dlg;
 class TopSurfaceOptimizerDialog;
 class ShrinkageCalibrationDialog;
+class BoltBearingStudioDialog;
 class CalibZOffsetDialog;
 class MaxVolumetricSpeed_Test_Dlg;
 class VFA_Test_Dlg;
@@ -156,6 +157,7 @@ enum class CalibKind : int
     VFA,
     TopSurfaceOptimizer,
     ShrinkageCalibration,
+    BoltBearingClearance,
     ZOffset
 };
 
@@ -510,6 +512,7 @@ public:
     Temp_Calibration_Dlg* m_temp_calib_dlg{ nullptr };
     TopSurfaceOptimizerDialog* m_top_surface_opt_dlg{ nullptr };
     ShrinkageCalibrationDialog* m_shrinkage_calib_dlg{ nullptr };
+    BoltBearingStudioDialog* m_bolt_bearing_dlg{ nullptr };
     CalibZOffsetDialog* m_z_offset_calib_dlg{ nullptr };
     MaxVolumetricSpeed_Test_Dlg* m_vol_test_dlg { nullptr };
     VFA_Test_Dlg* m_vfa_test_dlg { nullptr };

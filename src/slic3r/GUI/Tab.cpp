@@ -3108,6 +3108,10 @@ void TabPrint::build()
         optgroup->append_single_option_line("enable_arc_fitting", "quality_settings_precision#arc-fitting");
         optgroup->append_single_option_line("xy_hole_compensation", "quality_settings_precision#x-y-compensation");
         optgroup->append_single_option_line("xy_contour_compensation", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("enable_small_hole_compensation", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("small_hole_compensation_boost", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("small_hole_min_diameter", "quality_settings_precision#x-y-compensation");
+        optgroup->append_single_option_line("small_hole_max_diameter", "quality_settings_precision#x-y-compensation");
         optgroup->append_single_option_line("elefant_foot_compensation", "quality_settings_precision#elephant-foot-compensation");
         optgroup->append_single_option_line("elefant_foot_layers_density", "quality_settings_precision#elephant-foot-compensation-density");
         optgroup->append_single_option_line("elefant_foot_compensation_layers", "quality_settings_precision#elephant-foot-compensation");
@@ -5877,6 +5881,8 @@ void TabFilament::add_filament_overrides_page()
             return "xy_contour_compensation";
         if (opt_key == "filament_annealed_xy_hole_compensation")
             return "xy_hole_compensation";
+        if (opt_key == "filament_small_hole_boost" || opt_key == "filament_annealed_small_hole_boost")
+            return "small_hole_compensation_boost";
         return opt_key.substr(strlen("filament_"));
     };
 
@@ -5971,7 +5977,9 @@ void TabFilament::add_filament_overrides_page()
     for (const std::string opt_key : {  "filament_xy_contour_compensation",
                                         "filament_xy_hole_compensation",
                                         "filament_annealed_xy_contour_compensation",
-                                        "filament_annealed_xy_hole_compensation"
+                                        "filament_annealed_xy_hole_compensation",
+                                        "filament_small_hole_boost",
+                                        "filament_annealed_small_hole_boost"
                                      })
         append_process_override_option(precision_optgroup, opt_key, extruder_idx);
 }
@@ -6117,7 +6125,9 @@ void TabFilament::update_filament_overrides_page(const DynamicPrintConfig* print
             { "filament_xy_contour_compensation",          "xy_contour_compensation" },
             { "filament_xy_hole_compensation",             "xy_hole_compensation" },
             { "filament_annealed_xy_contour_compensation", "xy_contour_compensation" },
-            { "filament_annealed_xy_hole_compensation",    "xy_hole_compensation" }
+            { "filament_annealed_xy_hole_compensation",    "xy_hole_compensation" },
+            { "filament_small_hole_boost",                 "small_hole_compensation_boost" },
+            { "filament_annealed_small_hole_boost",        "small_hole_compensation_boost" }
         };
         const auto &process_config = m_preset_bundle->prints.get_edited_preset().config;
         for (const auto &[opt_key, process_opt_key] : precision_keys) {

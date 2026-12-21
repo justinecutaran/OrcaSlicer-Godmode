@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bolt &amp; Bearing Clearance Studio</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171c23; --panel-2: #1e252f; --border: #2a3340;
+    --text: #e6edf3; --muted: #8b98a8; --accent: #38bdf8;
+    --purple: #a855f7; --purple-bg: rgba(168, 85, 247, 0.16);
+    --green: #22c55e; --green-bg: rgba(34, 197, 94, 0.15);
+    --amber: #f59e0b; --amber-bg: rgba(245, 158, 11, 0.16);
+    --red: #ef4444; --red-bg: rgba(239, 68, 68, 0.18);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  }
+  body.light {
+    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #f1f5f9; --border: #d5dde7;
+    --text: #111827; --muted: #5b6778; --accent: #0284c7;
+    --green: #16a34a; --green-bg: rgba(22, 163, 74, 0.12);
+    --amber: #d97706; --amber-bg: rgba(217, 119, 6, 0.14);
+    --red: #dc2626; --red-bg: rgba(220, 38, 38, 0.14);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.45; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 14px 18px 32px; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 10px; padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.22rem; letter-spacing: -0.02em; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 0.82rem; }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 11px; font-size: 0.8rem; font-weight: 600; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #07131c; border-color: var(--accent); }
+  button.anneal-btn { background: var(--purple); color: #fff; border-color: var(--purple); }
+  button.green-btn { background: var(--green); color: #041d0d; border-color: var(--green); }
+
+  .mode-bar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 14px; margin-bottom: 14px;
+  }
+  .seg-group { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }
+  .seg-btn { border: none; background: transparent; color: var(--muted); padding: 5px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; }
+  .seg-btn.active { background: var(--accent); color: #07131c; }
+  .seg-btn.active.anneal { background: var(--purple); color: #fff; }
+  .pchip { background: var(--panel-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; font-family: var(--mono); font-size: 0.76rem; }
+
+  .grid-main { display: grid; grid-template-columns: minmax(380px, 490px) 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 1020px) { .grid-main { grid-template-columns: 1fr; } }
+
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 14px; margin-bottom: 14px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .card-head h2 { margin: 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+
+  .plate-card { background: linear-gradient(135deg, rgba(56, 189, 248, 0.09), rgba(168, 85, 247, 0.07)); border: 1px solid rgba(56, 189, 248, 0.35); }
+  .svg-stage { background: #11151b; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; width: 100%; }
+  .svg-stage svg { width: 100%; height: auto; display: block; }
+  .chart-wrap { background: #11151b; border: 1px solid var(--border); border-radius: 11px; padding: 8px; margin-top: 10px; }
+  canvas { width: 100%; height: 190px; display: block; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th { text-align: left; color: var(--muted); font-size: 0.69rem; text-transform: uppercase; padding: 5px 4px; border-bottom: 1px solid var(--border); }
+  th.num, td.num { text-align: right; }
+  tbody tr { border-bottom: 1px solid rgba(128, 145, 168, 0.16); }
+  tbody tr:hover, tbody tr.row-active { background: rgba(56, 189, 248, 0.1); }
+  td { padding: 4px 4px; vertical-align: middle; }
+
+  .fit-btns { display: inline-flex; gap: 3px; }
+  .fit-btn { padding: 3px 6px; font-size: 0.7rem; border-radius: 5px; font-family: var(--mono); }
+  .fit-btn.sel-tight { background: var(--red-bg); border-color: var(--red); color: #fca5a5; }
+  .fit-btn.sel-snug  { background: var(--amber-bg); border-color: var(--amber); color: #fcd34d; }
+  .fit-btn.sel-ok    { background: var(--green-bg); border-color: var(--green); color: #86efac; }
+  .fit-btn.sel-loose { background: rgba(56, 189, 248, 0.18); border-color: var(--accent); color: #7dd3fc; }
+
+  input.cfg-input, input.meas-input {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 6px; font-family: var(--mono); font-size: 0.79rem; text-align: right;
+  }
+  input.meas-input { width: 74px; }
+  .cfg-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .field label { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 2px; }
+  .field input { width: 100%; }
+
+  .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin-bottom: 10px; }
+  .mini-metric { background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; }
+  .mini-metric .lbl { font-size: 0.69rem; color: var(--muted); }
+  .mini-metric .val { font-family: var(--mono); font-size: 1.04rem; font-weight: 800; margin-top: 2px; }
+  .mini-metric .sub { font-size: 0.68rem; color: var(--accent); margin-top: 1px; }
+
+  .apply-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 8px; margin-top: 8px; }
+  .status-bar { margin-top: 10px; padding: 8px 12px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; background: #10b981; color: #052e16;
+    font-weight: 700; font-size: 0.82rem; padding: 8px 14px; border-radius: 9px;
+    opacity: 0; transform: translateY(10px); pointer-events: none; transition: all 0.2s ease; z-index: 999;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Bolt &amp; Bearing Clearance Studio</h1>
+      <p>Radius-Dependent Small-Hole Curve Fitter · M2–M8 Tap &amp; Clearance + Hex Nut Traps + 608 / 625 / MR105 Bearings</p>
+    </div>
+    <div style="display:flex; gap:7px; flex-wrap:wrap;">
+      <button onclick="loadSampleMeasurements()">Load Sample Fit</button>
+      <button onclick="clearCurrentTable()">Clear Current</button>
+    </div>
+  </header>
+
+  <div class="mode-bar">
+    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <span style="font-size:0.78rem; font-weight:700; color:var(--muted);">CALIBRATING FOR:</span>
+      <div class="seg-group">
+        <button id="modeStdBtn" class="seg-btn active" onclick="setTargetMode('standard')">As-Printed (Standard)</button>
+        <button id="modeAnnBtn" class="seg-btn" onclick="setTargetMode('annealed')">Post-Annealing Override</button>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:0.76rem; color:var(--muted);">
+      <span>Filament: <strong class="pchip" id="chipFilament">—</strong></span>
+      <span>Process: <strong class="pchip" id="chipProcess">—</strong></span>
+      <button onclick="requestSyncPresets()">Sync Presets</button>
+    </div>
+  </div>
+
+  <div class="grid-main">
+    <div>
+      <div class="card plate-card">
+        <div class="card-head">
+          <h2 style="color:var(--accent);">1. Generate 1-Plate Gauge Block</h2>
+          <button class="primary" onclick="generatePlate()">Generate Gauge Plate</button>
+        </div>
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center; font-size:0.8rem; margin-bottom:8px;">
+          <label>Thickness (mm): <input class="cfg-input" id="plateThick" type="number" step="0.5" min="2" max="20" value="6.0" style="width:62px;" /></label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="optBearings" checked /> Include Hex &amp; 608/625 Bearings</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="optNewPlate" checked /> New plate</label>
+        </div>
+        <div style="font-size:0.75rem; color:var(--muted);">
+          Generates a single watertight <code>96×64 mm</code> block (top-left orientation chamfer) with M2–M8 tap &amp; clearance holes, M3/M4 hex nut traps, and Ø10/Ø16/Ø22 (608) bearing bores.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Interactive Gauge Block Map (#1–#19)</h2>
+          <span id="hoverLabel" style="font-size:0.74rem; font-family:var(--mono); color:var(--accent);">Hover any hole</span>
+        </div>
+        <div class="svg-stage">
+          <svg id="gaugeSvg" viewBox="-4 -4 104 72" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+
+        <div class="card-head" style="margin-top:12px; margin-bottom:4px;">
+          <h2>Fitted Radial Hole Compensation Curve</h2>
+          <span style="font-size:0.72rem; font-family:var(--mono); color:var(--muted);">r_comp(D) = Base + Boost·f(D)</span>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="curveCanvas" width="460" height="190"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>2. Bolt / Bearing Fit Scores or Caliper Readings</h2>
+          <span style="font-size:0.74rem; color:var(--muted);">Click a fit button OR type caliper ID (mm) — leave untested rows blank</span>
+        </div>
+        <div style="max-height: 410px; overflow-y: auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Feature</th>
+                <th class="num">Nominal</th>
+                <th>Hardware Fit Test (Quick Score)</th>
+                <th class="num">Measured Ø</th>
+                <th class="num">Err (mm)</th>
+              </tr>
+            </thead>
+            <tbody id="featureBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 style="color:var(--accent);">3. Curve Parameters &amp; Direct Preset Apply</h2>
+        </div>
+
+        <div class="cfg-subgrid">
+          <div class="field">
+            <label for="prevHole">Base Hole Used (mm)</label>
+            <input class="cfg-input" id="prevHole" type="number" step="0.005" value="0.000" />
+          </div>
+          <div class="field">
+            <label for="prevBoost">Small-Hole Boost Used (mm)</label>
+            <input class="cfg-input" id="prevBoost" type="number" step="0.005" value="0.000" />
+          </div>
+          <div class="field">
+            <label for="minDiam">Full-Boost Ø D_min (mm)</label>
+            <input class="cfg-input" id="minDiam" type="number" step="0.5" min="0.5" max="30" value="2.0" />
+          </div>
+          <div class="field">
+            <label for="maxDiam">Cutoff Ø D_max (mm)</label>
+            <input class="cfg-input" id="maxDiam" type="number" step="0.5" min="1.0" max="100" value="12.0" />
+          </div>
+        </div>
+
+        <div class="metric-grid">
+          <div class="mini-metric">
+            <div class="lbl">Fitted X-Y Hole Comp.</div>
+            <div class="val" id="outBaseHole">+0.000 mm</div>
+            <div class="sub">Large-Bore Asymptote (≥ D_max)</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">Small-Hole Radial Boost</div>
+            <div class="val" id="outBoost">+0.000 mm</div>
+            <div class="sub">Extra Radius @ ≤ D_min</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">Effective M3 (Ø3.2) Comp.</div>
+            <div class="val" id="outM3">+0.000 mm</div>
+            <div class="sub">Total Radial Enlargement</div>
+          </div>
+          <div class="mini-metric">
+            <div class="lbl">Fit Residual (RMSE)</div>
+            <div class="val" id="outRmse">0.000 mm</div>
+            <div class="sub" id="outCount">0 holes scored</div>
+          </div>
+        </div>
+
+        <div class="apply-grid">
+          <button class="primary" onclick="applyFilamentCurve(false)">Apply Curve → Filament (Standard)</button>
+          <button class="anneal-btn" onclick="applyFilamentCurve(true)">Apply Curve → Filament (Annealed)</button>
+          <button class="green-btn" onclick="applyProcessCurve()">Apply Curve → Process (Global)</button>
+        </div>
+
+        <div class="status-bar" id="statusBar">Ready. Score any subset of bolts/bearings (e.g. M3 + M5 + 608 bearing) to fit the exact compensation curve.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">Applied!</div>
+
+<script>
+const DEFAULT_FEATURES = [
+  { id: 1,  code: 'M2_TAP',  label: 'M2 Tap (Ø1.60)',        category: 'tap',       nominal: 1.60, cx: 10.0, cy: 53.0, isHex: false },
+  { id: 2,  code: 'M25_TAP', label: 'M2.5 Tap (Ø2.05)',      category: 'tap',       nominal: 2.05, cx: 21.0, cy: 53.0, isHex: false },
+  { id: 3,  code: 'M3_TAP',  label: 'M3 Tap (Ø2.50)',        category: 'tap',       nominal: 2.50, cx: 33.0, cy: 53.0, isHex: false },
+  { id: 4,  code: 'M4_TAP',  label: 'M4 Tap (Ø3.30)',        category: 'tap',       nominal: 3.30, cx: 46.0, cy: 53.0, isHex: false },
+  { id: 5,  code: 'M5_TAP',  label: 'M5 Tap (Ø4.20)',        category: 'tap',       nominal: 4.20, cx: 60.0, cy: 53.0, isHex: false },
+  { id: 6,  code: 'M6_TAP',  label: 'M6 Tap (Ø5.00)',        category: 'tap',       nominal: 5.00, cx: 74.0, cy: 53.0, isHex: false },
+  { id: 7,  code: 'M8_TAP',  label: 'M8 Tap (Ø6.80)',        category: 'tap',       nominal: 6.80, cx: 87.0, cy: 53.0, isHex: false },
+  { id: 8,  code: 'M2_CLR',  label: 'M2 Clearance (Ø2.20)',  category: 'clearance', nominal: 2.20, cx: 10.0, cy: 38.0, isHex: false },
+  { id: 9,  code: 'M25_CLR', label: 'M2.5 Clear. (Ø2.70)',   category: 'clearance', nominal: 2.70, cx: 21.0, cy: 38.0, isHex: false },
+  { id: 10, code: 'M3_CLR',  label: 'M3 Clearance (Ø3.20)',  category: 'clearance', nominal: 3.20, cx: 33.0, cy: 38.0, isHex: false },
+  { id: 11, code: 'M4_CLR',  label: 'M4 Clearance (Ø4.30)',  category: 'clearance', nominal: 4.30, cx: 46.0, cy: 38.0, isHex: false },
+  { id: 12, code: 'M5_CLR',  label: 'M5 Clearance (Ø5.30)',  category: 'clearance', nominal: 5.30, cx: 60.0, cy: 38.0, isHex: false },
+  { id: 13, code: 'M6_CLR',  label: 'M6 Clearance (Ø6.40)',  category: 'clearance', nominal: 6.40, cx: 74.0, cy: 38.0, isHex: false },
+  { id: 14, code: 'M8_CLR',  label: 'M8 Clearance (Ø8.40)',  category: 'clearance', nominal: 8.40, cx: 87.0, cy: 38.0, isHex: false },
+  { id: 15, code: 'M3_HEX',  label: 'M3 Nut Trap (5.50 AF)', category: 'hex',       nominal: 5.50, cx: 11.0, cy: 16.0, isHex: true  },
+  { id: 16, code: 'M4_HEX',  label: 'M4 Nut Trap (7.00 AF)', category: 'hex',       nominal: 7.00, cx: 24.5, cy: 16.0, isHex: true  },
+  { id: 17, code: 'B_10MM',  label: 'MR105 Bore (Ø10.00)',   category: 'bearing',   nominal: 10.0, cx: 40.0, cy: 16.0, isHex: false },
+  { id: 18, code: 'B_16MM',  label: '625 Bore (Ø16.00)',     category: 'bearing',   nominal: 16.0, cx: 58.5, cy: 16.0, isHex: false },
+  { id: 19, code: 'B_608',   label: '608 Bearing (Ø22.00)',  category: 'bearing',   nominal: 22.0, cx: 81.0, cy: 16.0, isHex: false }
+];
+
+// Diameter delta implied by hardware fit score (mm on diameter: negative = printed hole too tight)
+const FIT_DELTAS = { tight: -0.18, snug: -0.08, ok: 0.00, loose: +0.10 };
+const STORAGE_KEY = 'orca_bolt_bearing_studio_v1';
+
+const state = {
+  features: DEFAULT_FEATURES,
+  targetMode: 'standard',
+  activeId: null,
+  presets: null,
+  tableStd: {}, // code -> { fit: '', measured: '' }
+  tableAnn: {},
+  fitted: { holeComp: 0, boost: 0, rmse: 0, count: 0 }
+};
+
+function sendToHost(payload) {
+  const msg = JSON.stringify(payload);
+  if (window.wx && typeof window.wx.postMessage === 'function') window.wx.postMessage(msg);
+  else if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage(msg);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wx) window.webkit.messageHandlers.wx.postMessage(msg);
+}
+
+function showToast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2300);
+}
+
+function activeTable() {
+  return state.targetMode === 'annealed' ? state.tableAnn : state.tableStd;
+}
+
+function taperWeight(d, dMin, dMax) {
+  if (dMax <= dMin + 1e-6 || d >= dMax) return 0;
+  if (d <= dMin) return 1;
+  const u = (dMax - d) / (dMax - dMin);
+  return u * u;
+}
+
+function renderSvg() {
+  const svg = document.getElementById('gaugeSvg');
+  let html = `<path d="M 4.5 0 L 93 0 Q 96 0 96 3 L 96 61 Q 96 64 93 64 L 3 64 Q 0 64 0 61 L 0 4.5 Z" fill="#232b36" stroke="#475569" stroke-width="0.7" />`;
+  state.features.forEach(f => {
+    const sy = 64 - f.cy;
+    const isAct = state.activeId === f.id;
+    const col = f.category === 'tap' ? '#f59e0b' : f.category === 'clearance' ? '#38bdf8' : f.category === 'hex' ? '#a855f7' : '#22c55e';
+    const r = f.nominal / 2;
+    if (f.isHex) {
+      const rc = f.nominal / Math.sqrt(3);
+      const pts = [0,1,2,3,4,5].map(k => {
+        const a = Math.PI/6 + k*Math.PI/3;
+        return `${(f.cx + rc*Math.cos(a)).toFixed(2)},${(sy + rc*Math.sin(a)).toFixed(2)}`;
+      }).join(' ');
+      html += `<polygon points="${pts}" fill="#0f1216" stroke="${isAct ? '#fff' : col}" stroke-width="${isAct ? 1.1 : 0.65}" style="cursor:pointer" onmouseenter="highlight(${f.id})" onmouseleave="highlight(null)" onclick="focusFeature('${f.code}')" />`;
+    } else {
+      html += `<circle cx="${f.cx}" cy="${sy}" r="${r}" fill="#0f1216" stroke="${isAct ? '#fff' : col}" stroke-width="${isAct ? 1.1 : 0.65}" style="cursor:pointer" onmouseenter="highlight(${f.id})" onmouseleave="highlight(null)" onclick="focusFeature('${f.code}')" />`;
+    }
+    html += `<text x="${f.cx}" y="${sy - r - 1.3}" text-anchor="middle" fill="#cbd5e1" font-size="2.3" font-family="monospace">${f.id}</text>`;
+  });
+  svg.innerHTML = html;
+}
+
+function buildTable() {
+  const tbody = document.getElementById('featureBody');
+  tbody.innerHTML = '';
+  const tbl = activeTable();
+
+  state.features.forEach(f => {
+    const rec = tbl[f.code] || { fit: '', measured: '' };
+    const tr = document.createElement('tr');
+    tr.dataset.id = f.id;
+    tr.addEventListener('mouseenter', () => highlight(f.id));
+    tr.addEventListener('mouseleave', () => highlight(null));
+    tr.innerHTML = `
+      <td style="font-family:var(--mono);color:var(--muted);">${f.id}</td>
+      <td><strong>${f.label}</strong></td>
+      <td class="num" style="font-family:var(--mono);">${f.nominal.toFixed(2)}</td>
+      <td>
+        <div class="fit-btns">
+          <button class="fit-btn ${rec.fit==='tight'?'sel-tight':''}" onclick="setFit('${f.code}','tight')">Tight</button>
+          <button class="fit-btn ${rec.fit==='snug'?'sel-snug':''}" onclick="setFit('${f.code}','snug')">Snug</button>
+          <button class="fit-btn ${rec.fit==='ok'?'sel-ok':''}" onclick="setFit('${f.code}','ok')">Good</button>
+          <button class="fit-btn ${rec.fit==='loose'?'sel-loose':''}" onclick="setFit('${f.code}','loose')">Loose</button>
+        </div>
+      </td>
+      <td class="num"><input class="meas-input" id="meas-${f.code}" type="number" step="0.01" value="${rec.measured || ''}" placeholder="—" /></td>
+      <td class="num" id="err-${f.code}" style="font-family:var(--mono);">—</td>
+    `;
+    tbody.appendChild(tr);
+    const inp = tr.querySelector('input.meas-input');
+    inp.addEventListener('input', () => {
+      const cur = activeTable()[f.code] || { fit: '', measured: '' };
+      cur.measured = inp.value;
+      if (inp.value !== '') cur.fit = '';
+      activeTable()[f.code] = cur;
+      saveSession();
+      recalc();
+    });
+  });
+}
+
+function setFit(code, fitKey) {
+  const f = state.features.find(x => x.code === code);
+  if (!f) return;
+  const cur = activeTable()[code] || { fit: '', measured: '' };
+  if (cur.fit === fitKey) {
+    cur.fit = '';
+    cur.measured = '';
+  } else {
+    cur.fit = fitKey;
+    cur.measured = (f.nominal + FIT_DELTAS[fitKey]).toFixed(2);
+  }
+  activeTable()[code] = cur;
+  buildTable();
+  saveSession();
+  recalc();
+}
+
+function highlight(id) {
+  state.activeId = id;
+  document.querySelectorAll('#featureBody tr').forEach(tr => tr.classList.toggle('row-active', id !== null && +tr.dataset.id === id));
+  const f = state.features.find(x => x.id === id);
+  document.getElementById('hoverLabel').textContent = f ? `#${f.id} ${f.label}` : 'Hover any hole';
+  renderSvg();
+}
+
+function focusFeature(code) {
+  const el = document.getElementById(`meas-${code}`);
+  if (el) { el.focus(); el.select(); }
+}
+
+function drawCurve(baseHole, boost, dMin, dMax, obsList) {
+  const canvas = document.getElementById('curveCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  const padL = 46, padR = 14, padT = 14, padB = 26;
+  const xMaxD = 24.0;
+  const xOf = d => padL + (d / xMaxD) * (W - padL - padR);
+
+  let yMin = Math.min(-0.08, baseHole - 0.05, baseHole + boost - 0.05);
+  let yMax = Math.max(+0.16, baseHole + 0.05, baseHole + boost + 0.05);
+  obsList.forEach(o => {
+    const req = prevHoleVal() + prevBoostVal() * taperWeight(o.nominal, dMin, dMax) + 0.5 * (o.nominal - o.measured);
+    yMin = Math.min(yMin, req - 0.03);
+    yMax = Math.max(yMax, req + 0.03);
+  });
+  if (yMax - yMin < 0.1) { yMax += 0.05; yMin -= 0.05; }
+  const yOf = v => padT + (1 - (v - yMin) / (yMax - yMin)) * (H - padT - padB);
+
+  // Zero line & axes
+  ctx.strokeStyle = '#2a3340'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(padL, yOf(0)); ctx.lineTo(W - padR, yOf(0));
+  ctx.stroke();
+
+  ctx.fillStyle = '#8b98a8'; ctx.font = '10px monospace';
+  [2, 5, 8, 12, 16, 22].forEach(d => {
+    const x = xOf(d);
+    ctx.fillText(`Ø${d}`, x - 8, H - 8);
+  });
+  [yMin, 0, yMax].forEach(v => {
+    ctx.fillText(`${v >= 0 ? '+' : ''}${v.toFixed(2)}`, 4, yOf(v) + 3);
+  });
+
+  // Fitted curve
+  ctx.strokeStyle = state.targetMode === 'annealed' ? '#a855f7' : '#38bdf8';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  for (let d = 1.0; d <= xMaxD; d += 0.25) {
+    const val = baseHole + boost * taperWeight(d, dMin, dMax);
+    const x = xOf(d), y = yOf(val);
+    if (d === 1.0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Measured points
+  ctx.fillStyle = '#22c55e';
+  obsList.forEach(o => {
+    const usedAtD = prevHoleVal() + prevBoostVal() * taperWeight(o.nominal, dMin, dMax);
+    const idealAtD = usedAtD + 0.5 * (o.nominal - o.measured);
+    ctx.beginPath();
+    ctx.arc(xOf(Math.min(xMaxD, o.nominal)), yOf(idealAtD), 4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function prevHoleVal()  { return parseFloat(document.getElementById('prevHole').value) || 0; }
+function prevBoostVal() { return parseFloat(document.getElementById('prevBoost').value) || 0; }
+
+function recalc() {
+  const dMin = parseFloat(document.getElementById('minDiam').value) || 2.0;
+  const dMax = Math.max(dMin + 0.5, parseFloat(document.getElementById('maxDiam').value) || 12.0);
+  const prevHole  = prevHoleVal();
+  const prevBoost = prevBoostVal();
+  const tbl = activeTable();
+
+  const obs = [];
+  state.features.forEach(f => {
+    const rec = tbl[f.code];
+    const errEl = document.getElementById(`err-${f.code}`);
+    const m = rec ? parseFloat(rec.measured) : NaN;
+    if (!isNaN(m) && m > 0.1) {
+      const diff = m - f.nominal;
+      if (errEl) errEl.textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)}`;
+      obs.push({ nominal: f.nominal, measured: m, weight: 1.0 });
+    } else if (errEl) {
+      errEl.textContent = '—';
+    }
+  });
+
+  // Client-side exact closed-form WLS preview (mirrors SmallHoleCompensation.cpp)
+  let newHole = prevHole, newBoost = prevBoost, rmse = 0;
+  if (obs.length > 0) {
+    let sw = 0, swf = 0, swff = 0, swy = 0, swfy = 0;
+    obs.forEach(o => {
+      const f = taperWeight(o.nominal, dMin, dMax);
+      const y = 0.5 * (o.nominal - o.measured);
+      sw += o.weight; swf += o.weight * f; swff += o.weight * f * f;
+      swy += o.weight * y; swfy += o.weight * f * y;
+    });
+    const det = sw * swff - swf * swf;
+    let dBase = 0, dBoost = 0;
+    if (obs.length >= 2 && Math.abs(det) > 1e-6 * sw * sw) {
+      dBase  = (swff * swy - swf * swfy) / det;
+      dBoost = (sw * swfy - swf * swy) / det;
+    } else {
+      const mf = swf / sw, my = swy / sw;
+      if (mf > 0.35) dBoost = my / mf; else dBase = my;
+    }
+    newHole  = Math.max(-2, Math.min(2, prevHole + dBase));
+    newBoost = Math.max(-2, Math.min(2, prevBoost + dBoost));
+    let sq = 0;
+    obs.forEach(o => {
+      const e = 0.5 * (o.nominal - o.measured) - (dBase + dBoost * taperWeight(o.nominal, dMin, dMax));
+      sq += e * e;
+    });
+    rmse = Math.sqrt(sq / obs.length);
+  }
+
+  state.fitted = { holeComp: newHole, boost: newBoost, rmse, count: obs.length };
+  const fmt = v => `${v >= 0 ? '+' : ''}${v.toFixed(3)} mm`;
+  document.getElementById('outBaseHole').textContent = fmt(newHole);
+  document.getElementById('outBoost').textContent    = fmt(newBoost);
+  const m3Comp = newHole + newBoost * taperWeight(3.2, dMin, dMax);
+  document.getElementById('outM3').textContent       = fmt(m3Comp);
+  document.getElementById('outRmse').textContent     = `${rmse.toFixed(3)} mm`;
+  document.getElementById('outCount').textContent    = `${obs.length} holes scored`;
+
+  drawCurve(newHole, newBoost, dMin, dMax, obs);
+}
+
+function setTargetMode(mode) {
+  state.targetMode = mode === 'annealed' ? 'annealed' : 'standard';
+  document.getElementById('modeStdBtn').className = 'seg-btn' + (state.targetMode === 'standard' ? ' active' : '');
+  document.getElementById('modeAnnBtn').className = 'seg-btn' + (state.targetMode === 'annealed' ? ' active anneal' : '');
+  buildTable();
+  recalc();
+  saveSession();
+}
+
+function generatePlate() {
+  sendToHost({
+    command: 'generate_plate',
+    thicknessMm: parseFloat(document.getElementById('plateThick').value) || 6.0,
+    includeBearings: document.getElementById('optBearings').checked,
+    clearPlate: document.getElementById('optNewPlate').checked
+  });
+}
+
+function applyFilamentCurve(annealed) {
+  sendToHost({
+    command: annealed ? 'apply_filament_ann' : 'apply_filament_std',
+    holeComp: state.fitted.holeComp,
+    boost: state.fitted.boost,
+    minDiam: parseFloat(document.getElementById('minDiam').value) || 2.0,
+    maxDiam: parseFloat(document.getElementById('maxDiam').value) || 12.0
+  });
+}
+
+function applyProcessCurve() {
+  sendToHost({
+    command: 'apply_process_curve',
+    holeComp: state.fitted.holeComp,
+    boost: state.fitted.boost,
+    minDiam: parseFloat(document.getElementById('minDiam').value) || 2.0,
+    maxDiam: parseFloat(document.getElementById('maxDiam').value) || 12.0
+  });
+}
+
+function requestSyncPresets() {
+  sendToHost({ command: 'refresh_presets' });
+}
+
+function loadSampleMeasurements() {
+  const tbl = activeTable();
+  // Realistic FDM small-hole inward drag: M2-M5 tight by 0.14..0.06 mm, 608 22mm bore nearly exact (-0.02 mm)
+  tbl['M2_CLR'] = { fit: 'tight', measured: '2.04' };
+  tbl['M3_CLR'] = { fit: 'snug',  measured: '3.07' };
+  tbl['M5_CLR'] = { fit: 'snug',  measured: '5.21' };
+  tbl['M8_CLR'] = { fit: 'ok',    measured: '8.36' };
+  tbl['B_16MM'] = { fit: 'ok',    measured: '15.98' };
+  tbl['B_608']  = { fit: 'ok',    measured: '21.98' };
+  buildTable();
+  saveSession();
+  recalc();
+}
+
+function clearCurrentTable() {
+  if (state.targetMode === 'annealed') state.tableAnn = {};
+  else state.tableStd = {};
+  buildTable();
+  saveSession();
+  recalc();
+}
+
+function collectSession() {
+  return {
+    version: 1,
+    targetMode: state.targetMode,
+    prevHole: document.getElementById('prevHole').value,
+    prevBoost: document.getElementById('prevBoost').value,
+    minDiam: document.getElementById('minDiam').value,
+    maxDiam: document.getElementById('maxDiam').value,
+    tableStd: state.tableStd,
+    tableAnn: state.tableAnn
+  };
+}
+
+function restoreSession(s) {
+  if (!s || typeof s !== 'object') return false;
+  if (s.targetMode) state.targetMode = s.targetMode === 'annealed' ? 'annealed' : 'standard';
+  document.getElementById('modeStdBtn').className = 'seg-btn' + (state.targetMode === 'standard' ? ' active' : '');
+  document.getElementById('modeAnnBtn').className = 'seg-btn' + (state.targetMode === 'annealed' ? ' active anneal' : '');
+  if (s.prevHole !== undefined) document.getElementById('prevHole').value = s.prevHole;
+  if (s.prevBoost !== undefined) document.getElementById('prevBoost').value = s.prevBoost;
+  if (s.minDiam !== undefined) document.getElementById('minDiam').value = s.minDiam;
+  if (s.maxDiam !== undefined) document.getElementById('maxDiam').value = s.maxDiam;
+  if (s.tableStd && typeof s.tableStd === 'object') state.tableStd = s.tableStd;
+  if (s.tableAnn && typeof s.tableAnn === 'object') state.tableAnn = s.tableAnn;
+  return true;
+}
+
+let saveTimer = null;
+function saveSession() {
+  const session = collectSession();
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(session)); } catch (e) {}
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => sendToHost({ command: 'save_session', session }), 250);
+}
+
+function applyPresets(p, fillBaseline) {
+  if (!p) return;
+  state.presets = p;
+  document.getElementById('chipFilament').textContent = p.filamentName || 'Active Filament';
+  document.getElementById('chipProcess').textContent  = p.processName  || 'Active Process';
+  if (fillBaseline) {
+    const useAnn = !!p.useAnnealed;
+    document.getElementById('prevHole').value  = (useAnn ? p.effHoleAnn : p.effHoleStd).toFixed(3);
+    document.getElementById('prevBoost').value = (useAnn ? p.effBoostAnn : p.effBoostStd).toFixed(3);
+    if (p.minDiam) document.getElementById('minDiam').value = p.minDiam;
+    if (p.maxDiam) document.getElementById('maxDiam').value = p.maxDiam;
+  }
+  recalc();
+}
+
+window.HandleBoltBearingCalib = function (msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.cmd === 'init') {
+    if (msg.darkMode === false) document.body.classList.add('light');
+    else document.body.classList.remove('light');
+    if (Array.isArray(msg.features) && msg.features.length) state.features = msg.features;
+    const restored = restoreSession(msg.session);
+    renderSvg();
+    buildTable();
+    if (msg.presets) applyPresets(msg.presets, !restored);
+    else recalc();
+    return;
+  }
+  if (msg.cmd === 'presets' && msg.presets) {
+    applyPresets(msg.presets, true);
+    saveSession();
+    showToast('Synced with active presets');
+    return;
+  }
+  if (msg.cmd === 'plate_result') {
+    if (msg.presets) applyPresets(msg.presets, true);
+    document.getElementById('statusBar').textContent = msg.message || '';
+    showToast(msg.ok ? 'Gauge block placed on plate!' : 'Failed to generate plate');
+    return;
+  }
+  if (msg.cmd === 'notify') {
+    if (msg.presets) applyPresets(msg.presets, false);
+    document.getElementById('statusBar').textContent = msg.message || '';
+    showToast(msg.message || 'Applied!');
+  }
+};
+
+['prevHole', 'prevBoost', 'minDiam', 'maxDiam'].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener('input', () => { saveSession(); recalc(); });
+  el.addEventListener('change', () => { saveSession(); recalc(); });
+});
+
+renderSvg();
+buildTable();
+recalc();
+sendToHost({ command: 'ready' });
+</script>
+</body>
+</html>

@@ -90,6 +90,7 @@
 #include "slic3r/GUI/CalibrationWizard.hpp"
 #include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
 #include "libslic3r/ConfigParamBridge.hpp"
+#include "libslic3r/SmallHoleCompensation.hpp"
 #include "slic3r/GUI/Monitor.hpp"
 #include <slic3r/plugin/PluginDescriptor.hpp>
 #include <slic3r/plugin/PluginManager.hpp>
@@ -17877,6 +17878,49 @@ bool Plater::calib_shrinkage_plate(double scale_pct, bool include_z_towers, bool
     }
 
     p->load_model_objects(new_objects, false, false);
+    update();
+    return true;
+}
+
+bool Plater::calib_bolt_bearing_plate(double thickness_mm, bool include_bearings, bool new_proj, std::string* error_out)
+{
+    if (new_proj) {
+        if (new_project(false, false, _L("Bolt & Bearing Clearance")) == wxID_CANCEL) {
+            if (error_out)
+                *error_out = "Cancelled by user.";
+            return false;
+        }
+    }
+
+    wxGetApp().mainframe->select_tab(TAB_ID_PREPARE);
+
+    Vec2d bed_center(128.0, 128.0);
+    if (wxGetApp().preset_bundle) {
+        if (const auto* bed_opt = wxGetApp().preset_bundle->printers.get_edited_preset().config.opt<ConfigOptionPoints>("printable_area");
+            bed_opt && !bed_opt->values.empty()) {
+            double min_x = bed_opt->values.front().x(), max_x = min_x;
+            double min_y = bed_opt->values.front().y(), max_y = min_y;
+            for (const Vec2d& pt : bed_opt->values) {
+                min_x = std::min(min_x, pt.x()); max_x = std::max(max_x, pt.x());
+                min_y = std::min(min_y, pt.y()); max_y = std::max(max_y, pt.y());
+            }
+            bed_center = Vec2d(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
+        }
+    }
+
+    TriangleMesh gauge_mesh = make_bolt_bearing_clearance_plate_mesh(thickness_mm, include_bearings);
+    const BoundingBoxf3 bb  = gauge_mesh.bounding_box();
+    gauge_mesh.translate(-bb.center().x(), -bb.center().y(), -bb.min.z());
+
+    Model temp_model;
+    ModelObject* mo = temp_model.add_object();
+    mo->name = "Bolt_Bearing_Clearance_Gauge";
+    mo->add_volume(std::move(gauge_mesh))->set_type(ModelVolumeType::MODEL_PART);
+    mo->config.set_key_value("enable_arc_fitting", new ConfigOptionBool(false));
+    ModelInstance* inst = mo->add_instance();
+    inst->set_offset(Vec3d(bed_center.x(), bed_center.y(), 0.0));
+
+    p->load_model_objects({ mo }, false, false);
     update();
     return true;
 }

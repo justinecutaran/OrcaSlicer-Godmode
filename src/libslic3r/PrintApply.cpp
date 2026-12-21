@@ -279,6 +279,22 @@ static void apply_filament_xy_compensation_overrides(
         else if (!print_cfg.filament_xy_hole_compensation.is_nil(ext_idx))
             cfg.xy_hole_compensation.value = print_cfg.filament_xy_hole_compensation.get_at(ext_idx);
     }
+    if (!mo.config.has("small_hole_compensation_boost")) {
+        bool has_fil_boost = false;
+        double boost_val   = 0.0;
+        if (cfg.use_annealed_shrinkage.value && !print_cfg.filament_annealed_small_hole_boost.is_nil(ext_idx)) {
+            has_fil_boost = true;
+            boost_val     = print_cfg.filament_annealed_small_hole_boost.get_at(ext_idx);
+        } else if (!print_cfg.filament_small_hole_boost.is_nil(ext_idx)) {
+            has_fil_boost = true;
+            boost_val     = print_cfg.filament_small_hole_boost.get_at(ext_idx);
+        }
+        if (has_fil_boost) {
+            cfg.small_hole_compensation_boost.value = boost_val;
+            if (!mo.config.has("enable_small_hole_compensation"))
+                cfg.enable_small_hole_compensation.value = (std::abs(boost_val) > EPSILON);
+        }
+    }
 }
 
 // Compare just the layer ranges and their layer heights, not the associated configs.
@@ -2044,7 +2060,9 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     return k == "filament_xy_contour_compensation" ||
                            k == "filament_xy_hole_compensation" ||
                            k == "filament_annealed_xy_contour_compensation" ||
-                           k == "filament_annealed_xy_hole_compensation";
+                           k == "filament_annealed_xy_hole_compensation" ||
+                           k == "filament_small_hole_boost" ||
+                           k == "filament_annealed_small_hole_boost";
                 }) ||
                 std::find(region_diff.begin(), region_diff.end(), "outer_wall_filament_id") != region_diff.end();
             if (! object_diff.empty() || object_config_changed || num_extruders_changed || print_spiral_changed || filament_xy_changed) {

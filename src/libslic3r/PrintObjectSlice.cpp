@@ -17,6 +17,7 @@
 #include "BoundingBox.hpp"
 #include "ClipperUtils.hpp"
 #include "ElephantFootCompensation.hpp"
+#include "SmallHoleCompensation.hpp"
 #include "ExPolygon.hpp"
 #include "Exception.hpp"
 #include "Flow.hpp"
@@ -1459,8 +1460,56 @@ void PrintObject::slice_volumes()
     {
         // Compensation value, scaled. Only applying the negative scaling here, as the positive scaling has already been applied during slicing.
         const size_t num_extruders = print->config().filament_diameter.size();
-        const auto   xy_hole_scaled = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_hole_compensation.value);
-        const auto   xy_contour_scaled            = (num_extruders > 1 && this->is_mm_painted()) ? scaled<float>(0.f) : scaled<float>(m_config.xy_contour_compensation.value);
+        const bool   mm_painted_disable = (num_extruders > 1 && this->is_mm_painted());
+        const auto   xy_hole_scaled     = mm_painted_disable ? scaled<float>(0.f) : scaled<float>(m_config.xy_hole_compensation.value);
+        const auto   xy_contour_scaled  = mm_painted_disable ? scaled<float>(0.f) : scaled<float>(m_config.xy_contour_compensation.value);
+        const double base_hole_mm       = mm_painted_disable ? 0.0 : m_config.xy_hole_compensation.value;
+        const bool   small_hole_active  = !mm_painted_disable &&
+                                          m_config.enable_small_hole_compensation.value &&
+                                          std::abs(m_config.small_hole_compensation_boost.value) > EPSILON;
+        const double small_hole_boost   = small_hole_active ? m_config.small_hole_compensation_boost.value : 0.0;
+        const double small_hole_d_min   = m_config.small_hole_min_diameter.value;
+        const double small_hole_d_max   = m_config.small_hole_max_diameter.value;
+
+        auto compensate_holes_curve = [base_hole_mm, small_hole_boost, small_hole_d_min, small_hole_d_max](
+            double contour_delta_scaled, int hole_sign_filter, const ExPolygons &polys) -> ExPolygons {
+            ExPolygons new_ex_polys;
+            for (const ExPolygon &ex_poly : polys) {
+                Polygons contours;
+                Polygons holes;
+                for (const Polygon &hole : ex_poly.holes) {
+                    const double d_mm     = Slic3r::effective_hole_diameter_mm(hole);
+                    double       delta_mm = base_hole_mm + Slic3r::small_hole_extra_compensation_mm(
+                        d_mm, small_hole_boost, small_hole_d_min, small_hole_d_max);
+                    if (hole_sign_filter < 0)
+                        delta_mm = std::min(0.0, delta_mm);
+                    else if (hole_sign_filter > 0)
+                        delta_mm = std::max(0.0, delta_mm);
+
+                    const double h_delta_s = scale_(delta_mm);
+                    if (std::abs(h_delta_s) > 0.0) {
+                        for (Polygon &newHole : offset(hole, -float(h_delta_s))) {
+                            newHole.make_counter_clockwise();
+                            holes.emplace_back(std::move(newHole));
+                        }
+                    } else {
+                        holes.push_back(hole);
+                        holes.back().make_counter_clockwise();
+                    }
+                }
+                if (contour_delta_scaled != 0.0) {
+                    Polygons new_contours = offset(ex_poly.contour, float(contour_delta_scaled));
+                    if (new_contours.empty())
+                        continue;
+                    contours.insert(contours.end(), std::make_move_iterator(new_contours.begin()), std::make_move_iterator(new_contours.end()));
+                } else {
+                    contours.push_back(ex_poly.contour);
+                }
+                ExPolygons temp = diff_ex(union_(contours), union_(holes));
+                new_ex_polys.insert(new_ex_polys.end(), std::make_move_iterator(temp.begin()), std::make_move_iterator(temp.end()));
+            }
+            return union_ex(new_ex_polys);
+        };
         const double elephant_foot_contour_mm = (m_config.raft_layers == 0) ?
             // Only enable Elephant foot compensation if printing directly on the print bed.
             m_config.elefant_foot_compensation.value :
@@ -1495,7 +1544,8 @@ void PrintObject::slice_volumes()
         //BBS: this part has been changed a lot to support seperated contour and hole size compensation
 	    tbb::parallel_for(
 	        tbb::blocked_range<size_t>(0, m_layers.size()),
-			[this, xy_hole_scaled, xy_contour_scaled, elephant_foot_separate,
+			[this, xy_hole_scaled, xy_contour_scaled, base_hole_mm, small_hole_active, small_hole_boost,
+             elephant_foot_separate, &compensate_holes_curve,
              &layer_elfoot_contour_mm, &layer_elfoot_hole_mm, &lslices_elfoot_uncompensated](const tbb::blocked_range<size_t>& range) {
 	            for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
 	                m_print->throw_if_canceled();
@@ -1512,15 +1562,19 @@ void PrintObject::slice_volumes()
                         if (apply_elfoot) {
 		                    // Apply the elephant foot compensation and store the original layer slices without the Elephant foot compensation applied.
                             ExPolygons expolygons_to_compensate = to_expolygons(std::move(layerm->slices.surfaces));
-                            if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
-                                expolygons_to_compensate = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
-                                                                   std::max(0.f, xy_hole_scaled),
-                                                                   expolygons_to_compensate);
-                            }
-                            if (xy_contour_scaled < 0 || xy_hole_scaled < 0) {
-                                expolygons_to_compensate = _shrink_contour_holes(std::min(0.f, xy_contour_scaled),
-                                                                   std::min(0.f, xy_hole_scaled),
-                                                                   expolygons_to_compensate);
+                            if (small_hole_active) {
+                                expolygons_to_compensate = compensate_holes_curve(xy_contour_scaled, 0, expolygons_to_compensate);
+                            } else {
+                                if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
+                                    expolygons_to_compensate = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
+                                                                       std::max(0.f, xy_hole_scaled),
+                                                                       expolygons_to_compensate);
+                                }
+                                if (xy_contour_scaled < 0 || xy_hole_scaled < 0) {
+                                    expolygons_to_compensate = _shrink_contour_holes(std::min(0.f, xy_contour_scaled),
+                                                                       std::min(0.f, xy_hole_scaled),
+                                                                       expolygons_to_compensate);
+                                }
                             }
                             lslices_elfoot_uncompensated[layer_id] = expolygons_to_compensate;
                             ExPolygons compensated = elephant_foot_separate
@@ -1531,7 +1585,11 @@ void PrintObject::slice_volumes()
 							layerm->slices.set(std::move(compensated), stInternal);
 	                    } else {
 	                        // Apply the XY contour and hole size compensation.
-                            if (xy_contour_scaled != 0.0f || xy_hole_scaled != 0.0f) {
+                            if (small_hole_active) {
+                                ExPolygons expolygons = to_expolygons(std::move(layerm->slices.surfaces));
+                                expolygons = compensate_holes_curve(xy_contour_scaled, 0, expolygons);
+                                layerm->slices.set(std::move(expolygons), stInternal);
+                            } else if (xy_contour_scaled != 0.0f || xy_hole_scaled != 0.0f) {
                                 ExPolygons expolygons = to_expolygons(std::move(layerm->slices.surfaces));
                                 if (xy_contour_scaled > 0 || xy_hole_scaled > 0) {
                                     expolygons = _shrink_contour_holes(std::max(0.f, xy_contour_scaled),
@@ -1548,19 +1606,24 @@ void PrintObject::slice_volumes()
 	                    }
 	                } else {
                         const float contour_grow_s    = std::max(0.f, xy_contour_scaled);
-                        const float hole_grow_solid_s = std::max(0.f, -xy_hole_scaled); // negative xy_hole_compensation shrinks holes -> grows solid
-                        const float max_solid_grow    = std::max(contour_grow_s, hole_grow_solid_s);
+                        const float max_neg_hole_s    = small_hole_active
+                            ? scaled<float>(std::max({ 0.0, -base_hole_mm, -(base_hole_mm + small_hole_boost) }))
+                            : std::max(0.f, -xy_hole_scaled);
+                        const float max_solid_grow    = std::max(contour_grow_s, max_neg_hole_s);
                         const float contour_shrink_s  = std::min(0.f, xy_contour_scaled);
-                        const float hole_shrink_s     = std::max(0.f, xy_hole_scaled);  // positive xy_hole_compensation enlarges holes -> shrinks solid
-                        const bool  has_solid_shrink  = (contour_shrink_s < 0.f) || (hole_shrink_s > 0.f);
+                        const float max_pos_hole_s    = small_hole_active
+                            ? scaled<float>(std::max({ 0.0, base_hole_mm, base_hole_mm + small_hole_boost }))
+                            : std::max(0.f, xy_hole_scaled);
+                        const bool  has_solid_shrink  = (contour_shrink_s < 0.f) || (max_pos_hole_s > 0.f);
 
                         if (max_solid_grow > 0.f) {
                             // Merge regions so internal seams are not treated as outer contours or holes, then grow
                             // only into the outer-contour / hole-shrink expansion rim while preserving internal region boundaries.
                             const float eps_s           = float(SCALED_EPSILON);
                             const ExPolygons pre_merged = offset_ex(layer->merged(eps_s), -eps_s);
-                            const ExPolygons grown_merged = _shrink_contour_holes(
-                                contour_grow_s, std::min(0.f, xy_hole_scaled), pre_merged);
+                            const ExPolygons grown_merged = small_hole_active
+                                ? compensate_holes_curve(contour_grow_s, -1, pre_merged)
+                                : _shrink_contour_holes(contour_grow_s, std::min(0.f, xy_hole_scaled), pre_merged);
                             const ExPolygons grown_rim  = diff_ex(grown_merged, offset_ex(pre_merged, -2.f * eps_s));
 
                             if (!grown_rim.empty()) {
@@ -1589,8 +1652,9 @@ void PrintObject::slice_volumes()
                             ExPolygons xy_compensated_merged = offset_ex(
                                 layer->merged(float(SCALED_EPSILON)), -float(SCALED_EPSILON));
                             if (has_solid_shrink) {
-                                xy_compensated_merged = _shrink_contour_holes(
-                                    contour_shrink_s, hole_shrink_s, xy_compensated_merged);
+                                xy_compensated_merged = small_hole_active
+                                    ? compensate_holes_curve(contour_shrink_s, +1, xy_compensated_merged)
+                                    : _shrink_contour_holes(contour_shrink_s, max_pos_hole_s, xy_compensated_merged);
                             }
                             ExPolygons trimming;
                             if (apply_elfoot) {

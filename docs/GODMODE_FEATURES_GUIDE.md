@@ -79,6 +79,7 @@ Every feature in OrcaSlicer Godmode is strictly opt-in or defaults to stock beha
   43. [Unified Typed Support Painting & Parametric Custom Supports](#43-unified-typed-support-painting--parametric-custom-supports)
   44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
   45. [Interlocking Strength Toolpaths (Stagger Perimeters, Interlocking Solid & Non-Planar Sine)](#45-interlocking-strength-toolpaths-stagger-perimeters-interlocking-solid--non-planar-sine)
+  46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio)
 
 ---
 
@@ -915,6 +916,29 @@ Modulates inner walls and internal infill with a small world-coherent Z sine wav
 | **Sine interlock wavelength** | `non_planar_sine_wavelength` | `8.0 mm` | Spatial wavelength (`2–40 mm`) of the world-coherent Z wave. |
 
 *(Full design doc: [`docs/HLSD/interlocking-toolpaths.md`](HLSD/interlocking-toolpaths.md))*
+
+---
+
+### 46. Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio
+
+**Problem solved:** A single flat `X-Y hole compensation` is always a compromise: small screw holes (`M2–M6`, `Ø1.6–6.8 mm`) shrink more per millimeter than large bearing bores (`608 Ø22 mm`, `625 Ø16 mm`) due to chordal discretization and inward nozzle hoop tension.
+
+#### Settings (`Quality → Precision` & `Filament → Setting Overrides → Dimensional precision`)
+
+| Setting | Config Key | Default | Notes |
+|---|---|---|---|
+| **Radius-dependent small-hole compensation** | `enable_small_hole_compensation` | `false` | Master switch for the diameter-dependent small-hole boost curve (Global / Plate / Per-Object). |
+| **Small-hole radial boost** | `small_hole_compensation_boost` | `0.08 mm` | Extra radial outward enlargement added on top of `xy_hole_compensation` at `<= small_hole_min_diameter`. |
+| **Small-hole full-boost diameter** | `small_hole_min_diameter` | `2.0 mm` | Hole diameter receiving 100% of `small_hole_compensation_boost`. |
+| **Small-hole cutoff diameter** | `small_hole_max_diameter` | `12.0 mm` | Diameter at and above which extra boost is strictly `0.0 mm` (leaves `Ø16–22+ mm` bearing bores untouched). |
+| **Small-hole / Annealed boost** *(Filament)* | `filament_small_hole_boost`, `filament_annealed_small_hole_boost` | `nil` | Optional per-filament standard & post-annealing curve overrides following `use_annealed_shrinkage`. |
+
+#### 1-Plate Calibration Workflow (`Calibration → Bolt & Bearing Clearance Studio (M2–M8 & Bearings)`)
+1. Open **Calibration → Bolt & Bearing Clearance Studio (M2–M8 & Bearings)** and click **`Generate Gauge Plate`** to place the procedural **`96 × 64 × 6 mm`** gauge block (`M2–M8` tap & clearance holes, `M3/M4` hex nut traps, and `MR105 Ø10 / 625 Ø16 / 608 Ø22 mm` bearing bores).
+2. Test your printed (or annealed) block with real bolts/bearings (`Tight / Snug / Good / Loose`) or caliper ID readings — the Studio solves both **`X-Y hole compensation`** (large-bore asymptote) and **`Small-hole radial boost`** in closed form via weighted least squares.
+3. Click **`Apply Curve → Filament (Standard / Annealed)`** or **`Apply Curve → Process (Global)`** to save the curve in one click.
+
+*(Full design doc: [`docs/HLSD/small-hole-compensation.md`](HLSD/small-hole-compensation.md))*
 
 ## Credits & License Summary
 

@@ -420,6 +420,7 @@ public:
     void calib_top_surface_tiles(const std::vector<TopSurfaceTileSpec>& tiles, double tile_size, double tile_height, bool new_proj = true);
     bool calib_bayesian_batch(const BoBatchPlateRequest& req, std::string* error_out = nullptr);
     bool calib_shrinkage_plate(double scale_pct, bool include_z_towers, bool add_tower_brim, bool reset_shrinkage_to_100, bool new_proj = true, std::string* error_out = nullptr);
+    bool calib_bolt_bearing_plate(double thickness_mm = 6.0, bool include_bearings = true, bool new_proj = true, std::string* error_out = nullptr);
     bool calib_z_offset_plate(double start_z, double end_z, double step_z, double patch_size_mm, bool add_label_tab, double safety_floor_mm, bool allow_below_floor, std::string* error_out = nullptr);
     void calib_temp(const Calib_Params& params);
     void calib_max_vol_speed(const Calib_Params& params);

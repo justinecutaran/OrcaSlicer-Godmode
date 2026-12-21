@@ -515,6 +515,8 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             || opt_key == "filament_xy_hole_compensation"
             || opt_key == "filament_annealed_xy_contour_compensation"
             || opt_key == "filament_annealed_xy_hole_compensation"
+            || opt_key == "filament_small_hole_boost"
+            || opt_key == "filament_annealed_small_hole_boost"
             || opt_key == "resolution"
             || opt_key == "precise_z_height"
             // Spiral Vase forces different kind of slicing than the normal model:

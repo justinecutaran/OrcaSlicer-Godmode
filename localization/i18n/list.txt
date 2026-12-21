@@ -403,3 +403,5 @@ src/slic3r/GUI/StartSequenceStudioDialog.cpp
 src/slic3r/GUI/TopSurfaceOptimizerDialog.cpp
 src/slic3r/GUI/TopSurfaceOptimizerDialog.hpp
 src/slic3r/GUI/CostEstimation.hpp
+src/slic3r/GUI/ShrinkageCalibrationDialog.cpp
+src/slic3r/GUI/BoltBearingStudioDialog.cpp

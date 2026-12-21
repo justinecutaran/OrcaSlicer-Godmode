@@ -58,6 +58,7 @@ All additions below preserve backward compatibility with stock `.3mf` project fi
 43. [Unified Typed Support Painting & Parametric Custom Supports](#43-unified-typed-support-painting--parametric-custom-supports-solidlinewall-triangularfin-wallgusset-localized-normaltree)
 44. [Process settings by feature (two-column navigation)](#44-process-settings-by-feature-two-column-navigation)
 45. [Interlocking Strength Toolpaths (`stagger_perimeters`, `interlocking_solid`, `non_planar_sine_interlock`)](#45-interlocking-strength-toolpaths-stagger_perimeters-interlocking_solid-non_planar_sine_interlock)
+46. [Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio (`enable_small_hole_compensation`, `BoltBearingStudioDialog`)](#46-radius-dependent-small-hole-compensation--boltbearing-clearance-studio-enable_small_hole_compensation-boltbearingstudiodialog)
 - [Verified Fixes](#verified-fixes)
 
 ---
@@ -860,6 +861,25 @@ Adds three opt-in, software-only interlocking toolpath modes in `PrintRegionConf
   - Modulates eligible inner walls and internal infill with a world-coherent Z sine wave \(\Delta z(x, y) = A \sin(2\pi(x+y)/\lambda)\) clamped to physical nozzle bevel clearance and safe slope, subdivided along paths with `z_contoured = true` / `z_preserve_flow = true` (auto-disabling arc fitting), while keeping external walls, skins, bridges, and supports completely planar.
 - Key files: `src/libslic3r/InterlockingToolpaths.{hpp,cpp}`, `src/libslic3r/ExtrusionEntity.{hpp,cpp}`, `src/libslic3r/GCode.cpp`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PrintRegion.cpp`, `src/libslic3r/PerimeterGenerator.cpp`, `src/libslic3r/Fill/Fill.cpp`, `src/libslic3r/Layer.hpp`, `src/libslic3r/PrintObject.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `docs/HLSD/interlocking-toolpaths.md`.
 - Tests: `tests/fff_print/test_interlocking_toolpaths.cpp` (`[InterlockingToolpaths]`).
+
+---
+
+## 46. Radius-Dependent Small-Hole Compensation & Bolt/Bearing Clearance Studio (`enable_small_hole_compensation`, `BoltBearingStudioDialog`)
+
+Eliminates the flat `xy_hole_compensation` compromise between tight `M2–M6` screw holes and large `Ø16–22+ mm` bearing bores by adding a smooth diameter-dependent radial compensation curve alongside a 1-plate procedural **Bolt & Bearing Clearance Studio** (100% inert and byte-identical when disabled):
+- **Process / Plate / Per-Object Settings (`Quality → Precision`, `comAdvanced`):**
+  - `Radius-dependent small-hole compensation` (`enable_small_hole_compensation`, `coBool`, default `false`).
+  - `Small-hole radial boost` (`small_hole_compensation_boost`, `coFloat`, default `0.08 mm`, range `-2.0..+2.0 mm`) — maximum extra radial outward enlargement added on top of `xy_hole_compensation` at and below `small_hole_min_diameter`.
+  - `Small-hole full-boost diameter` (`small_hole_min_diameter`, `coFloat`, default `2.0 mm`, range `0.5..30.0 mm`).
+  - `Small-hole cutoff diameter` (`small_hole_max_diameter`, `coFloat`, default `12.0 mm`, range `1.0..100.0 mm`) — holes at and above this diameter receive strictly `0.0 mm` extra boost so large bearing bores remain governed solely by `xy_hole_compensation`.
+- **Per-Filament Standard & Post-Annealing Overrides (`Filament → Setting Overrides → Dimensional precision`, `comAdvanced`):**
+  - `filament_small_hole_boost` & `filament_annealed_small_hole_boost` (`coFloatsNullable`, default `nil`). Automatically activate with `use_annealed_shrinkage` and honor **Object > Plate > Filament Annealed > Filament Standard > Global Process** precedence.
+- **Rotation-Invariant Polygon Diameter (`SmallHoleCompensation.{hpp,cpp}`, `PrintObjectSlice.cpp`):**
+  - Evaluates hydraulic diameter \(4A/P\) on circular, hexagonal nut-trap, and square cutouts and blends smoothly to exact stadium-slot width \((P - \sqrt{P^2 - 4\pi A})/\pi\) on elongated slots at any orientation.
+- **1-Plate Gauge Generator & Studio (`Calibration → Bolt & Bearing Clearance Studio (M2–M8 & Bearings)`):**
+  - Procedural watertight `96 × 64 × 6 mm` gauge block (`make_bolt_bearing_clearance_plate_mesh`, 19 features: `M2–M8` tap & clearance holes, `M3/M4` hex nut traps, and `MR105 Ø10 / 625 Ø16 / 608 Ø22 mm` bearing bores) + `WebViewHostDialog` (`BoltBearingStudioDialog.{hpp,cpp}`, `resources/web/dialog/BoltBearingClearance/index.html`) with quick pass/fail fit buttons (`Tight / Snug / Good / Loose`), caliper ID inputs, live Canvas curve plot, closed-form weighted least-squares curve solver, Standard/Annealed session persistence, and 1-click Apply to Filament or Process presets.
+- Key files: `src/libslic3r/SmallHoleCompensation.{hpp,cpp}`, `src/libslic3r/PrintConfig.{hpp,cpp}`, `src/libslic3r/Preset.cpp`, `src/libslic3r/PlateModifierHost.hpp`, `src/libslic3r/Print.cpp`, `src/libslic3r/PrintObject.cpp`, `src/libslic3r/PrintApply.cpp`, `src/libslic3r/PrintObjectSlice.cpp`, `src/slic3r/GUI/Tab.cpp`, `src/slic3r/GUI/ConfigManipulation.cpp`, `src/slic3r/GUI/Plater.{hpp,cpp}`, `src/slic3r/GUI/BoltBearingStudioDialog.{hpp,cpp}`, `src/slic3r/GUI/MainFrame.{hpp,cpp}`, `src/slic3r/GUI/NativeCommands.cpp`, `resources/web/dialog/BoltBearingClearance/index.html`, `docs/HLSD/small-hole-compensation.md`.
+- Tests: `tests/fff_print/test_small_hole_compensation.cpp` (`[SmallHoleCompensation]`).
 
 ---
 

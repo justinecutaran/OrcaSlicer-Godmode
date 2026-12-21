@@ -124,6 +124,8 @@ set(lisbslic3r_sources
     InterlockingToolpaths.cpp
     ShrinkageAudit.hpp
     ShrinkageAudit.cpp
+    SmallHoleCompensation.hpp
+    SmallHoleCompensation.cpp
     CustomGCode.cpp
     CustomGCode.hpp
     CutUtils.cpp

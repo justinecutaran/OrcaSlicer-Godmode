@@ -1071,6 +1071,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig *config, in
     toggle_line("elefant_foot_hole_compensation", config->opt_bool("elefant_foot_separate_contour_hole"), -1, _L("Enable Separate outer contour and hole compensation to adjust hole compensation independently."));
     toggle_line("elefant_foot_compensation_profile", have_efc_comp && (have_efc_height || config->opt_int("elefant_foot_compensation_layers") > 1), -1, _L("Set elephant foot compensation height > 0 or layers > 1 to choose a taper profile."));
 
+    const bool have_small_hole_comp = config->opt_bool("enable_small_hole_compensation");
+    const wxString small_hole_reason = _L("Enable Radius-dependent small-hole compensation to edit this setting.");
+    toggle_line("small_hole_compensation_boost", have_small_hole_comp, -1, small_hole_reason);
+    toggle_line("small_hole_min_diameter",       have_small_hole_comp, -1, small_hole_reason);
+    toggle_line("small_hole_max_diameter",       have_small_hole_comp, -1, small_hole_reason);
+
     bool have_raft = config->opt_int("raft_layers") > 0 && !is_belt_printer;
     if (is_belt_printer)
         toggle_field("raft_layers", false, -1, _L("Rafts are unavailable for belt printers."));

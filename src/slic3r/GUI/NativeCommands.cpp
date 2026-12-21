@@ -315,6 +315,8 @@ std::vector<NativeCommand> build_command_catalog()
     add_with_icon("calib_vfa", L("VFA Calibration"), L("Calibration"), "param_speed", [](const std::string&) { return calib_command(CalibKind::VFA); });
     add_with_icon("calib_top_surface_optimizer", L("Open Bayesian Parameter Studio"), L("Calibration"), "param_flow_ratio_and_pressure_advance",
         [](const std::string&) { return calib_command(CalibKind::TopSurfaceOptimizer); });
+    add_with_icon("calib_bolt_bearing_studio", L("Bolt & Bearing Clearance Studio"), L("Calibration"), "param_precision",
+        [](const std::string&) { return calib_command(CalibKind::BoltBearingClearance); });
 
     // ---- View ----
     // Titles are L("...")-marked here (not via a variable) so xgettext can extract them.

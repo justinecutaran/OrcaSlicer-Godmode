@@ -26,6 +26,7 @@
 #include "slic3r/GUI/CalibrationPanel.hpp"
 #include "slic3r/GUI/TopSurfaceOptimizerDialog.hpp"
 #include "slic3r/GUI/ShrinkageCalibrationDialog.hpp"
+#include "slic3r/GUI/BoltBearingStudioDialog.hpp"
 #include "slic3r/GUI/CalibZOffsetDialog.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
@@ -3749,6 +3750,11 @@ void MainFrame::init_menubar_as_editor()
         [this](wxCommandEvent&) { run_calibration(CalibKind::ShrinkageCalibration); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
+    append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Bolt && Bearing Clearance Studio (M2-M8 && Bearings)"),
+        _L("Generate a 1-plate M2-M8 screw & bearing bore gauge block and fit a radius-dependent small-hole compensation curve"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::BoltBearingClearance); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
     append_menu_item(m_topbar->GetCalibMenu(), wxID_ANY, _L("Z-Offset (Multi-Patch)"),
         _L("Generate a single 1-layer multi-patch Z-offset calibration plate printed By object from highest Z to lowest Z"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::ZOffset); }, "", nullptr,
@@ -3879,6 +3885,11 @@ void MainFrame::init_menubar_as_editor()
     append_menu_item(calib_menu, wxID_ANY, _L("Dimensional Shrinkage (X / Y / Z && Skew)"),
         _L("Calibrate X/Y/Z shrinkage, post-annealing overrides, XY skew, and contour/hole offsets with CaliFlower + Dual Z-Towers"),
         [this](wxCommandEvent&) { run_calibration(CalibKind::ShrinkageCalibration); }, "", nullptr,
+        [this]() { return m_plater != nullptr; }, this);
+
+    append_menu_item(calib_menu, wxID_ANY, _L("Bolt && Bearing Clearance Studio (M2-M8 && Bearings)"),
+        _L("Generate a 1-plate M2-M8 screw & bearing bore gauge block and fit a radius-dependent small-hole compensation curve"),
+        [this](wxCommandEvent&) { run_calibration(CalibKind::BoltBearingClearance); }, "", nullptr,
         [this]() { return m_plater != nullptr; }, this);
 
     append_menu_item(calib_menu, wxID_ANY, _L("Z-Offset (Multi-Patch)"),
@@ -4858,6 +4869,25 @@ void MainFrame::run_calibration(CalibKind calib_kind)
         }
         m_shrinkage_calib_dlg->Show();
         m_shrinkage_calib_dlg->Raise();
+        break;
+    }
+    case CalibKind::BoltBearingClearance: {
+        if (!m_plater)
+            break;
+        if (!m_bolt_bearing_dlg) {
+            m_bolt_bearing_dlg = new BoltBearingStudioDialog((wxWindow*)this, m_plater);
+            m_bolt_bearing_dlg->Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& evt) {
+                if (evt.CanVeto() && m_bolt_bearing_dlg) {
+                    m_bolt_bearing_dlg->Hide();
+                    evt.Veto();
+                } else {
+                    m_bolt_bearing_dlg = nullptr;
+                    evt.Skip();
+                }
+            });
+        }
+        m_bolt_bearing_dlg->Show();
+        m_bolt_bearing_dlg->Raise();
         break;
     }
     case CalibKind::ZOffset: {

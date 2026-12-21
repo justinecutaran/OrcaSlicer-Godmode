@@ -190,6 +190,10 @@ public:
                     dst.set_key_value("filament_xy_hole_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
                     dst.set_key_value("filament_annealed_xy_hole_compensation", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
                 }
+                if (host_cfg.has("small_hole_compensation_boost")) {
+                    dst.set_key_value("filament_small_hole_boost", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                    dst.set_key_value("filament_annealed_small_hole_boost", new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+                }
             }
         }
         dst.apply(plate_config, true);

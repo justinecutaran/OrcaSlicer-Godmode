@@ -141,6 +141,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/TopSurfaceOptimizerDialog.hpp
     GUI/ShrinkageCalibrationDialog.cpp
     GUI/ShrinkageCalibrationDialog.hpp
+    GUI/BoltBearingStudioDialog.cpp
+    GUI/BoltBearingStudioDialog.hpp
     GUI/BedTypeProfilesDialog.cpp
     GUI/BedTypeProfilesDialog.hpp
     GUI/CalibZOffsetDialog.cpp

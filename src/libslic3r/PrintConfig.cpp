@@ -138,7 +138,9 @@ bool is_filament_extruder_override_key(const std::string &opt_key)
            opt_key == "filament_xy_contour_compensation" ||
            opt_key == "filament_xy_hole_compensation" ||
            opt_key == "filament_annealed_xy_contour_compensation" ||
-           opt_key == "filament_annealed_xy_hole_compensation";
+           opt_key == "filament_annealed_xy_hole_compensation" ||
+           opt_key == "filament_small_hole_boost" ||
+           opt_key == "filament_annealed_small_hole_boost";
 }
 
 size_t get_extruder_index(const GCodeConfig& config, unsigned int filament_id)
@@ -4266,6 +4268,28 @@ void PrintConfigDef::init_fff_params()
     def->sidetext = L("mm");
     def->min = -5.0;
     def->max = 5.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_small_hole_boost", coFloats);
+    def->label = L("Small-hole compensation boost");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for small-hole radial compensation boost (standard / as-printed mode). When set, automatically enables radius-dependent small-hole compensation for this filament.");
+    def->sidetext = L("mm");
+    def->min = -2.0;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->nullable = true;
+    def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
+
+    def = this->add("filament_annealed_small_hole_boost", coFloats);
+    def->label = L("Annealed small-hole boost");
+    def->category = L("Quality");
+    def->tooltip = L("Optional per-filament override for small-hole radial compensation boost when 'Annealed shrinkage' is enabled.");
+    def->sidetext = L("mm");
+    def->min = -2.0;
+    def->max = 2.0;
     def->mode = comAdvanced;
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsNullable{ ConfigOptionFloatsNullable::nil_value() });
@@ -10449,6 +10473,43 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(0));
 
+    def = this->add("enable_small_hole_compensation", coBool);
+    def->label = L("Radius-dependent small-hole compensation");
+    def->category = L("Quality");
+    def->tooltip = L("Applies an extra radial outward compensation boost to small screw/clearance holes that tapers smoothly to zero at Small-hole cutoff diameter, leaving large bearing bores untouched.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("small_hole_compensation_boost", coFloat);
+    def->label = L("Small-hole radial boost");
+    def->category = L("Quality");
+    def->tooltip = L("Maximum extra radial hole enlargement (added on top of X-Y hole compensation) applied to holes at or below Small-hole full-boost diameter. Positive values enlarge tight small holes.");
+    def->sidetext = L("mm");
+    def->min = -2.0;
+    def->max = 2.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.08));
+
+    def = this->add("small_hole_min_diameter", coFloat);
+    def->label = L("Small-hole full-boost diameter");
+    def->category = L("Quality");
+    def->tooltip = L("Hole diameter at and below which 100% of Small-hole radial boost is applied (for example 2.0 mm for M2 holes).");
+    def->sidetext = L("mm");
+    def->min = 0.5;
+    def->max = 30.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(2.0));
+
+    def = this->add("small_hole_max_diameter", coFloat);
+    def->label = L("Small-hole cutoff diameter");
+    def->category = L("Quality");
+    def->tooltip = L("Hole diameter at and above which Small-hole radial boost reaches strictly zero, leaving larger bearing bores governed solely by X-Y hole compensation.");
+    def->sidetext = L("mm");
+    def->min = 1.0;
+    def->max = 100.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(12.0));
+
     def = this->add("hole_to_polyhole", coBool);
     def->label = L("Convert holes to polyholes");
     def->category = L("Quality");
@@ -12122,6 +12183,8 @@ std::set<std::string> filament_options_with_variant = {
     "filament_xy_hole_compensation",
     "filament_annealed_xy_contour_compensation",
     "filament_annealed_xy_hole_compensation",
+    "filament_small_hole_boost",
+    "filament_annealed_small_hole_boost",
     // Orca: pressure advance
     "enable_pressure_advance",
     "pressure_advance",
